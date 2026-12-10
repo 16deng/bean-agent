@@ -19,6 +19,7 @@ const (
 
 func VersionFile(id int) string   { return fmt.Sprintf("bean-deliveries/run-%d/%s", id, Report) }
 func CandidateFile(id int) string { return fmt.Sprintf("bean-candidates/run-%d/%s", id, Report) }
+func CodingFile(id int) string    { return fmt.Sprintf("bean-deliveries/run-%d/%s", id, coding.Path) }
 func EditHeading(src []byte, title string) ([]byte, error) {
 	i := bytes.IndexByte(src, '\n')
 	if len(src) > MaxReport || i < 2 || !bytes.HasPrefix(src, []byte("# ")) || !utf8.Valid(src) || bytes.IndexByte(src, 0) >= 0 || bytes.Contains(src, []byte{'\r'}) {
@@ -60,6 +61,12 @@ type ResultReceipt struct {
 	Attempt string `json:"attempt_id"`
 	Hash    string `json:"sha256"`
 	State   string `json:"status"`
+}
+type WriteReceipt struct {
+	Run     int    `json:"run_id"`
+	Attempt string `json:"attempt_id"`
+	Hash    string `json:"sha256"`
+	Path    string `json:"actual_path"`
 }
 type Inspection struct {
 	Delivery
