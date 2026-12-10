@@ -218,6 +218,9 @@ def phase(binary, box, step):
         check(delivery["issue_id"] == delivery["run_id"] == 1 and delivery["accepted_by"] == "main"
               and delivery["actual_path"] == str(DELIVERY) and delivery["accepted_sha256"] == saved["signed"]
               and digest(opened) == saved["signed"], "recovered delivery differs")
+    restored_report = (project / REPORT).read_bytes()
+    report_hash = digest(restored_report)
+    check(restored_report == SOURCE and report_hash == saved["input"], "recovered selected report differs")
     report_stat = os.stat(project / REPORT)
     delivery_stat = os.stat(project / DELIVERY)
     check((report_stat.st_mode & 0o777) == saved["input_mode"], "report mode changed")
@@ -226,7 +229,7 @@ def phase(binary, box, step):
     check((project / "unselected.txt").read_text() == "left alone\n", "unselected file changed")
     print(json.dumps({"source_stopped": True, "distinct_clusters": True, "same_bound_root": True,
                       "issue": 1, "run": 1, "plan_sha256": saved["plan"],
-                      "selected_sha256": digest(NOTE), "accepted_sha256": digest(opened),
+                      "selected_sha256": digest(NOTE), "report_sha256": report_hash, "accepted_sha256": digest(opened),
                       "unselected_preserved": True, "corrupt_rejected": True, "manual_preserved": True,
                       "db_archive_rejected": True, "db_clean_after_db_archive_refusal": True,
                       "db_clean_after_copy_refusal": True, "db_clean_after_manual_refusal": True,

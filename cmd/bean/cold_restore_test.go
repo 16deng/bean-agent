@@ -3,7 +3,9 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,6 +30,7 @@ func TestColdRestoreFixture(t *testing.T) {
 		t.Fatalf("cold restore: %v: %s", e, out)
 	}
 	var r struct {
+		Report              string `json:"report_sha256"`
 		Stopped             bool   `json:"source_stopped"`
 		Distinct            bool   `json:"distinct_clusters"`
 		SameRoot            bool   `json:"same_bound_root"`
@@ -47,6 +50,10 @@ func TestColdRestoreFixture(t *testing.T) {
 	}
 	if err := json.Unmarshal(out, &r); err != nil || !r.Stopped || !r.Distinct || !r.SameRoot || !r.Private || !r.CorruptRejected || !r.ManualPreserved || !r.DBArchiveRejected || !r.CleanAfterDBArchive || !r.CleanAfterCopy || !r.CleanAfterManual || !r.FreshBeforeSuccess || !r.ModesRestored || !r.UIDMatchesCurrent || r.Issue != 1 || r.Run != 1 || len(r.Signed) != 64 {
 		t.Fatalf("bad recovery receipt: %v %s", err, out)
+	}
+	expectedReport := fmt.Sprintf("%x", sha256.Sum256([]byte("# Local\n\nkeep\n")))
+	if r.Report != expectedReport {
+		t.Fatalf("restored selected report = %s, want %s", r.Report, expectedReport)
 	}
 	t.Logf("%s", out)
 }
