@@ -16,7 +16,7 @@ func (c Client) Knowledge(ctx context.Context, run int, attempt, hash string) (v
 		return v, domain.Invalid
 	}
 	path := fmt.Sprintf("/v1/runs/%d/attempts/%s/knowledge/%s", run, attempt, hash)
-	raw, err := c.call(ctx, "GET", path, nil, http.StatusOK)
+	raw, err := c.knowledgeCall(ctx, path)
 	if err != nil {
 		return v, err
 	}
@@ -31,6 +31,19 @@ func (c Client) Knowledge(ctx context.Context, run int, attempt, hash string) (v
 	}
 	v.Text = string(b)
 	return v, nil
+}
+
+// A model also sees tool errors. Only pass fixed protocol codes across that boundary.
+func (c Client) knowledgeCall(ctx context.Context, path string) (json.RawMessage, error) {
+	raw, err := c.call(ctx, "GET", path, nil, http.StatusOK)
+	switch err {
+	case nil:
+		return raw, nil
+	case domain.Invalid, domain.Denied, domain.Missing, domain.BadArtifact, domain.Fault("unauthenticated"), domain.Fault("internal_error"), ErrNoReply:
+		return nil, err
+	default:
+		return nil, domain.BadArtifact
+	}
 }
 
 func knowledgeBytes(raw json.RawMessage) ([]byte, bool) {

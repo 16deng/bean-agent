@@ -40,3 +40,24 @@ func TestKnowledgeRequiresBoundBytes(t *testing.T) {
 		}
 	}
 }
+
+func TestKnowledgeDoesNotForwardArbitraryErrorText(t *testing.T) {
+	for _, tc := range []struct {
+		code string
+		want error
+	}{
+		{"unknown synthetic relay explanation", domain.BadArtifact},
+		{"not_found", domain.Missing}, {"scope_denied", domain.Denied},
+	} {
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": tc.code})
+		}))
+		c := Client{Addr: strings.TrimPrefix(s.URL, "http://")}
+		v, err := c.Knowledge(t.Context(), 1, "a", domain.Hash([]byte("note")))
+		s.Close()
+		if v != (domain.KnowledgeRead{}) || err != tc.want {
+			t.Fatal("unexpected knowledge error", err)
+		}
+	}
+}
