@@ -52,11 +52,11 @@ type Options struct {
 	Main, Worker client.Client
 	Selection    domain.Selection
 	Canary       string
-	// In the repeatable test a worker can prepare its patch immediately. Hold
-	// its submission until the second main turn returns to measure overlap.
+	// In the scripted trial, wait for the worker to start before the second
+	// main turn, then hold submission until that turn returns to measure overlap.
 	Hold bool
 	// A terminal supplies real user turns; the test supplies only user utterances.
-	Ask   func(stage int) (string, error)
+	Ask   func(context.Context, int) (string, error)
 	Reply func(stage int, message string)
 }
 type journal struct {
@@ -112,19 +112,20 @@ func decode(raw json.RawMessage, out any) error {
 	return nil
 }
 
-type workerResult struct {
-	id  Native
-	err error
-}
-
 func Run(parent context.Context, o Options) (report Report, err error) {
 	ctx, cancel := context.WithCancel(parent)
 	report.Platform = runtime.GOOS + "/" + runtime.GOARCH
 	report.Plan = o.Selection.Digest
 	report.Held = o.Hold
 	j := &journal{}
+	worker := newWorkerProgress(ctx)
 	var wg sync.WaitGroup
-	defer func() { cancel(); wg.Wait(); report.Events = j.snapshot() }()
+	defer func() {
+		cancel()
+		wg.Wait()
+		report.Worker = worker.native
+		report.Events = j.snapshot()
+	}()
 	var plan domain.Plan
 	if e := o.Main.Value(ctx, "GET", fmt.Sprintf("/v1/plans/ledger/revisions/%d", o.Selection.Revision), nil, &plan); e != nil {
 		return report, e
@@ -147,8 +148,6 @@ func Run(parent context.Context, o Options) (report Report, err error) {
 	j.add("main", "sandbox_verified")
 	var run int
 	var opened openedFile
-	started := make(chan struct{})
-	done := make(chan workerResult, 1)
 	release := make(chan struct{})
 	if !o.Hold {
 		close(release)
@@ -172,8 +171,7 @@ func Run(parent context.Context, o Options) (report Report, err error) {
 			wg.Add(1)
 			go func(id int) {
 				defer wg.Done()
-				w, e := execute(ctx, o, id, j, started, release)
-				done <- workerResult{w, e}
+				worker.finish(execute(ctx, o, id, j, worker.started, release))
 			}(run)
 			return q, nil
 		case "bean_open_delivery":
@@ -213,11 +211,11 @@ func Run(parent context.Context, o Options) (report Report, err error) {
 		}
 		return nil, domain.Denied
 	}
-	turn := func(stage int) (string, error) {
+	turn := func(ctx context.Context, stage int) (string, error) {
 		msg := question(stage)
 		if o.Ask != nil {
 			var e error
-			msg, e = o.Ask(stage)
+			msg, e = o.Ask(ctx, stage)
 			if e != nil {
 				return "", e
 			}
@@ -228,24 +226,19 @@ func Run(parent context.Context, o Options) (report Report, err error) {
 		}
 		return answer, e
 	}
-	if _, e = turn(0); e != nil {
+	if _, e = turn(ctx, 0); e != nil {
 		return report, e
 	}
 	if run == 0 {
 		return report, errors.New("real main returned without delegating")
 	}
-	past, e := awaitStart(ctx, started, done)
-	if past != nil {
-		report.Worker = past.id
-	}
-	if e != nil {
-		return report, e
-	}
-	if past != nil {
-		j.add("worker", "finished_before_followup")
-	}
-	j.add("main", "foreground_question")
-	reply, e := turn(1)
+	reply, e := worker.followup(o.Hold, func(fg context.Context, finished bool) (string, error) {
+		if finished {
+			j.add("worker", "finished_before_followup")
+		}
+		j.add("main", "foreground_question")
+		return turn(fg, 1)
+	})
 	if e != nil {
 		return report, e
 	}
@@ -266,12 +259,11 @@ func Run(parent context.Context, o Options) (report Report, err error) {
 		}
 		close(release)
 	}
-	completed, e := awaitResult(ctx, past, done)
-	report.Worker = completed.id
+	report.Worker, e = worker.wait(ctx)
 	if e != nil {
 		return report, e
 	}
-	if _, e = turn(2); e != nil {
+	if _, e = turn(ctx, 2); e != nil {
 		return report, e
 	}
 	if main.ID == report.Worker.ID || report.Worker.ID == "" || final.Run != run || final.IssueState != "accepted" || final.AcceptedBy != "main" || final.AcceptedHash == "" || final.AcceptedHash != opened.hash {
