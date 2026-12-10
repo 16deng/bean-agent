@@ -206,6 +206,16 @@ func (h *Host) publish(path string, b []byte, private bool) error {
 		} else if !errors.Is(err, unix.ENOENT) {
 			return err
 		}
+		// A repeat save must not create another temporary copy of a file that
+		// was already made durable and might now be awaiting acknowledgement.
+		if got, err := read(dir, name); err == nil {
+			if !bytes.Equal(got, b) {
+				return domain.Changed
+			}
+			return dir.Sync()
+		} else if !errors.Is(err, unix.ENOENT) {
+			return err
+		}
 	}
 	n, e := unix.Openat(fd, tmp, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
 	if e != nil {
