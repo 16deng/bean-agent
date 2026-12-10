@@ -101,6 +101,47 @@ func (h *Host) Read(path string) ([]byte, error) {
 	return read(dir, name)
 }
 
+// RemoveCopy is for the worker's private outbox. Capture the directory entry
+// first, then check the captured bytes. Never replace a concurrent new entry.
+func (h *Host) RemoveCopy(path string, expected []byte) error {
+	dir, name, err := h.parent(path, false)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	fd := int(dir.Fd())
+	initial, err := read(dir, name)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(initial, expected) {
+		return domain.Changed
+	}
+	tmp := ".ack-" + rand.Text()
+	if err = unix.Renameat(fd, name, fd, tmp); err != nil {
+		return err
+	}
+	got, err := read(dir, tmp)
+	if err != nil || !bytes.Equal(got, expected) {
+		// A changed entry stays available. If the original name is taken,
+		// keep the captured entry too and identify it to the operator.
+		if err = unix.Linkat(fd, tmp, fd, name, 0); err != nil {
+			return fmt.Errorf("copy changed; retained %s in %s: %w", tmp, filepath.Dir(path), domain.Changed)
+		}
+		if err = unix.Unlinkat(fd, tmp, 0); err != nil {
+			return err
+		}
+		if err = dir.Sync(); err != nil {
+			return err
+		}
+		return domain.Changed
+	}
+	if err = unix.Unlinkat(fd, tmp, 0); err != nil {
+		return err
+	}
+	return dir.Sync()
+}
+
 // Publish never replaces an existing directory entry. Link a complete file and
 // verify the bytes under the requested name, including after a lost receipt.
 func (h *Host) Publish(path string, b []byte) error {
