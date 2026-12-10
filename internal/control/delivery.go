@@ -79,6 +79,17 @@ func (h handler) publish(_ http.ResponseWriter, r *http.Request, _ string) (any,
 	}
 	return h.store.Publish(r.Context(), id, h.host)
 }
+func (h handler) publishResult(w http.ResponseWriter, r *http.Request, _ string) (any, error) {
+	id, e := runNumber(r)
+	if e != nil {
+		return nil, e
+	}
+	hash, e := hashBody(w, r)
+	if e != nil {
+		return nil, e
+	}
+	return h.store.PublishResult(r.Context(), id, h.host, r.PathValue("attempt"), hash)
+}
 func (h handler) accept(w http.ResponseWriter, r *http.Request, a string) (any, error) {
 	id, e := runNumber(r)
 	if e != nil {
