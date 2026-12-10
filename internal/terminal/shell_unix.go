@@ -9,15 +9,31 @@ import (
 	"os"
 	"syscall"
 
+	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 )
 
 func Shell() error {
-	if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
-		return fmt.Errorf("bean shell requires a foreground terminal")
+	if err := requireForegroundTTY(); err != nil {
+		return err
 	}
 	// Replacing the foreground process preserves normal terminal input,
 	// Ctrl-C handling and the exit status of the interactive shell.
 	const shell = "/bin/sh"
 	return syscall.Exec(shell, []string{shell, "-i"}, os.Environ())
+}
+
+func requireForegroundTTY() error {
+	group := unix.Getpgrp()
+	for _, file := range []*os.File{os.Stdin, os.Stdout} {
+		fd := int(file.Fd())
+		if !term.IsTerminal(fd) {
+			return fmt.Errorf("bean shell requires a foreground terminal")
+		}
+		foreground, err := unix.IoctlGetInt(fd, unix.TIOCGPGRP)
+		if err != nil || group != foreground {
+			return fmt.Errorf("bean shell requires a foreground terminal")
+		}
+	}
+	return nil
 }
