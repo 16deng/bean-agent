@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -20,6 +21,10 @@ var httpClient = &http.Client{Timeout: 160 * time.Second, Transport: &http.Trans
 var noReply = errors.New("did not receive a complete reply from local BeanAgent control")
 
 func (c Client) Call(ctx context.Context, method, path string, body any) (json.RawMessage, error) {
+	return c.call(ctx, method, path, body, 0)
+}
+
+func (c Client) call(ctx context.Context, method, path string, body any, wantStatus int) (json.RawMessage, error) {
 	timeout := 10 * time.Second
 	if method == "POST" && strings.HasPrefix(path, "/v1/runs/") && strings.HasSuffix(path, "/complete") {
 		timeout = 160 * time.Second
@@ -44,10 +49,10 @@ func (c Client) Call(ctx context.Context, method, path string, body any) (json.R
 	}
 	defer res.Body.Close()
 	raw, e := io.ReadAll(io.LimitReader(res.Body, 1<<20))
-	if e != nil {
-		return nil, noReply
-	}
 	if res.StatusCode/100 != 2 {
+		if e != nil {
+			return nil, fmt.Errorf("BeanAgent returned HTTP %d with an incomplete error response", res.StatusCode)
+		}
 		var f struct {
 			Error domain.Fault `json:"error"`
 		}
@@ -56,7 +61,19 @@ func (c Client) Call(ctx context.Context, method, path string, body any) (json.R
 		}
 		return nil, errors.New("invalid BeanAgent error response")
 	}
+	if e != nil || (wantStatus != 0 && res.StatusCode != wantStatus) {
+		return nil, noReply
+	}
 	return raw, nil
+}
+
+func queued(d domain.Delivery, sel domain.Selection) bool {
+	if d.Run < 1 || d.Issue < 1 || !domain.ValidDigest(d.InputHash) {
+		return false
+	}
+	// An enqueue receipt cannot carry tests, an artifact or an acceptance.
+	return d == (domain.Delivery{Thread: domain.Thread, Run: d.Run, Issue: d.Issue, Revision: sel.Revision,
+		RunState: "queued", IssueState: "open", WriteState: "pending", InputHash: d.InputHash})
 }
 
 // Dispatch may resend once after a missing receipt. Both sends use the same
@@ -67,10 +84,8 @@ func (c Client) Dispatch(ctx context.Context, key string, sel domain.Selection) 
 		return d, domain.Invalid
 	}
 	for range 2 {
-		b, e := c.Call(ctx, "PUT", "/v1/threads/ledger/run-requests/"+key, sel)
-		if e == nil && json.Unmarshal(b, &d) == nil &&
-			d.Thread == domain.Thread && d.Run > 0 && d.Issue > 0 && d.Revision == sel.Revision &&
-			d.RunState == "queued" && d.IssueState == "open" && d.WriteState == "pending" && domain.ValidDigest(d.InputHash) {
+		b, e := c.call(ctx, "PUT", "/v1/threads/ledger/run-requests/"+key, sel, http.StatusOK)
+		if e == nil && json.Unmarshal(b, &d) == nil && queued(d, sel) {
 			return d, nil
 		}
 		if e != nil && !errors.Is(e, noReply) {

@@ -17,6 +17,7 @@ func TestDispatchStopsWithoutLegacyFallback(t *testing.T) {
 	}
 	bad := receipt(strings.Repeat("g", 64))
 	good := receipt(domain.Hash(nil))
+	preSigned := strings.TrimSuffix(good, "}") + `,"accepted_by":"main","accepted_sha256":"` + domain.Hash(nil) + `"}`
 	for _, tc := range []struct {
 		name   string
 		status int
@@ -28,6 +29,9 @@ func TestDispatchStopsWithoutLegacyFallback(t *testing.T) {
 		{"incomplete", 200, []string{`{"run_id":1}`, `{}`}, false},
 		{"both digests invalid", 200, []string{bad, receipt(strings.ToUpper(domain.Hash(nil)))}, false},
 		{"valid second digest", 200, []string{bad, good}, true},
+		{"contradictory", 200, []string{preSigned, preSigned}, false},
+		{"corrected receipt", 200, []string{preSigned, good}, true},
+		{"wrong success status", 201, []string{good, good}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
@@ -46,6 +50,26 @@ func TestDispatchStopsWithoutLegacyFallback(t *testing.T) {
 			d, err := c.Dispatch(t.Context(), "fix", domain.Selection{Revision: 1, Digest: domain.Hash(nil)})
 			if (err == nil) != tc.wantOK || int(calls.Load()) != len(tc.bodies) || (tc.wantOK && d.InputHash != domain.Hash(nil)) {
 				t.Fatal(err, calls.Load())
+			}
+		})
+	}
+}
+
+func TestTruncatedRejectionIsFinal(t *testing.T) {
+	for _, status := range []int{404, 409} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			var calls atomic.Int32
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				calls.Add(1)
+				w.Header().Set("Content-Length", "90")
+				w.WriteHeader(status)
+				fmt.Fprint(w, "{")
+			}))
+			defer s.Close()
+			c := Client{Addr: strings.TrimPrefix(s.URL, "http://"), Token: "fixture"}
+			_, err := c.Dispatch(t.Context(), "fix", domain.Selection{Revision: 1, Digest: domain.Hash(nil)})
+			if err == nil || !strings.Contains(err.Error(), fmt.Sprint(status)) || calls.Load() != 1 {
+				t.Fatal(status, err, calls.Load())
 			}
 		})
 	}
