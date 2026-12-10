@@ -9,3 +9,5 @@
 - [软件设计说明书](docs/references/aw-v1.3/aw-v1-sdd.md)
 
 BeanAgent 的第一项可运行功能和复测方法见 [BA-01 单机方案批准](docs/ba-01.md)。
+
+[BA-02 单机交付与签收](docs/ba-02.md)提供两个固定程序、真实 PostgreSQL 和可打开的报告，可在没有模型密钥的环境中复测。

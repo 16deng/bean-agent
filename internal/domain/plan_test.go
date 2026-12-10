@@ -3,7 +3,7 @@ package domain
 import "testing"
 
 func TestScopeAndDigest(t *testing.T) {
-	s := Spec{Report, FirstLine, "三月账本导出", "main"}
+	s := Spec{Path: Report, Operation: FirstLine, Title: "三月账本导出", Acceptor: "main"}
 	if e := s.Validate(); e != nil {
 		t.Fatal(e)
 	}
