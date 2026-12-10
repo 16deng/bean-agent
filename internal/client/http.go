@@ -18,7 +18,8 @@ import (
 type Client struct{ Addr, Token string }
 
 var httpClient = &http.Client{Timeout: 160 * time.Second, Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-var noReply = errors.New("did not receive a complete reply from local BeanAgent control")
+var ErrNoReply = errors.New("did not receive a complete reply from local BeanAgent control")
+var invalidReply = errors.New("invalid BeanAgent success response")
 
 const maxReply = 1 << 20
 
@@ -47,7 +48,7 @@ func (c Client) call(ctx context.Context, method, path string, body any, wantSta
 	req.Header.Set("Content-Type", "application/json")
 	res, e := httpClient.Do(req)
 	if e != nil {
-		return nil, noReply
+		return nil, ErrNoReply
 	}
 	defer res.Body.Close()
 	raw, e := io.ReadAll(io.LimitReader(res.Body, maxReply+1))
@@ -63,39 +64,61 @@ func (c Client) call(ctx context.Context, method, path string, body any, wantSta
 		}
 		return nil, errors.New("invalid BeanAgent error response")
 	}
-	if e != nil || len(raw) > maxReply || (wantStatus != 0 && res.StatusCode != wantStatus) {
-		return nil, noReply
+	if len(raw) > maxReply || (wantStatus != 0 && res.StatusCode != wantStatus) {
+		return nil, invalidReply
+	}
+	if e != nil {
+		return nil, ErrNoReply
 	}
 	return raw, nil
 }
 
-// The enqueue contract has eight fields. Decode each exactly once so a document
-// for a later stage (including candidate bytes) cannot masquerade as a receipt.
-func queued(raw []byte, sel domain.Selection) (d domain.Delivery, ok bool) {
+// A receipt must carry each specified field exactly once and nothing else.
+func exactFields(raw []byte, fields map[string]any) bool {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	tok, err := dec.Token()
 	if err != nil || tok != json.Delim('{') {
-		return d, false
+		return false
 	}
-	fields := map[string]any{"thread_id": &d.Thread, "run_id": &d.Run, "issue_id": &d.Issue, "revision": &d.Revision,
-		"run_state": &d.RunState, "issue_state": &d.IssueState, "write_state": &d.WriteState, "input_sha256": &d.InputHash}
 	for dec.More() {
 		k, err := dec.Token()
 		name, isString := k.(string)
 		v, exists := fields[name]
 		if err != nil || !isString || !exists || dec.Decode(v) != nil {
-			return d, false
+			return false
 		}
 		delete(fields, name)
 	}
 	tok, err = dec.Token()
 	if len(fields) != 0 || err != nil || tok != json.Delim('}') {
-		return d, false
+		return false
 	}
 	_, err = dec.Token()
-	return d, err == io.EOF && d.Thread == domain.Thread && d.Run > 0 && d.Issue > 0 &&
+	return err == io.EOF
+}
+func queued(raw []byte, sel domain.Selection) (d domain.Delivery, ok bool) {
+	ok = exactFields(raw, map[string]any{"thread_id": &d.Thread, "run_id": &d.Run, "issue_id": &d.Issue, "revision": &d.Revision,
+		"run_state": &d.RunState, "issue_state": &d.IssueState, "write_state": &d.WriteState, "input_sha256": &d.InputHash})
+	return d, ok && d.Thread == domain.Thread && d.Run > 0 && d.Issue > 0 &&
 		d.Revision == sel.Revision && d.RunState == "queued" && d.IssueState == "open" &&
 		d.WriteState == "pending" && domain.ValidDigest(d.InputHash)
+}
+
+// Report submits existing bytes once. On error the caller keeps its local copy.
+func (c Client) Report(ctx context.Context, run int, attempt, hash string, code []byte) (r domain.ResultReceipt, err error) {
+	if run < 1 || !domain.ValidRequestKey(attempt) || len(code) == 0 || len(code) > domain.MaxReport || domain.Hash(code) != hash {
+		return r, domain.Invalid
+	}
+	path := fmt.Sprintf("/v1/runs/%d/attempts/%s/complete", run, attempt)
+	raw, err := c.call(ctx, "PUT", path, map[string]any{"candidate": code, "sha256": hash}, http.StatusOK)
+	if err != nil {
+		return r, err
+	}
+	if !exactFields(raw, map[string]any{"run_id": &r.Run, "attempt_id": &r.Attempt, "sha256": &r.Hash, "status": &r.State}) ||
+		r.Run != run || r.Attempt != attempt || r.Hash != hash || (r.State != "applied" && r.State != "already_applied") {
+		return domain.ResultReceipt{}, domain.BadArtifact
+	}
+	return r, nil
 }
 
 // Dispatch may resend once after a missing receipt. Both sends use the same
@@ -112,14 +135,14 @@ func (c Client) Dispatch(ctx context.Context, key string, sel domain.Selection) 
 				return q, nil
 			}
 		}
-		if e != nil && !errors.Is(e, noReply) {
+		if e != nil && !errors.Is(e, ErrNoReply) && !errors.Is(e, invalidReply) {
 			return domain.Delivery{}, e
 		}
 		if ctx.Err() != nil {
 			return domain.Delivery{}, ctx.Err()
 		}
 	}
-	return d, noReply
+	return d, ErrNoReply
 }
 func (c Client) Value(ctx context.Context, method, path string, body, out any) error {
 	b, e := c.Call(ctx, method, path, body)
