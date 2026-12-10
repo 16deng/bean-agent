@@ -28,7 +28,7 @@ func (c Client) Call(ctx context.Context, method, path string, body any) (json.R
 
 func (c Client) call(ctx context.Context, method, path string, body any, wantStatus int) (json.RawMessage, error) {
 	timeout := 10 * time.Second
-	if method == "POST" && strings.HasPrefix(path, "/v1/runs/") && strings.HasSuffix(path, "/complete") {
+	if (method == "POST" || method == "PUT") && strings.HasPrefix(path, "/v1/runs/") && strings.HasSuffix(path, "/complete") {
 		timeout = 160 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)

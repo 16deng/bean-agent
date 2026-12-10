@@ -8,12 +8,13 @@ import (
 )
 
 const (
-	VersionPath       = "bean-deliveries/run-{run_id}/reports/monthly.md"
-	Pending     Fault = "artifact_pending"
-	Changed     Fault = "preimage_changed"
-	WrongState  Fault = "invalid_state"
-	BadArtifact Fault = "artifact_mismatch"
-	MaxReport         = 8192
+	VersionPath        = "bean-deliveries/run-{run_id}/reports/monthly.md"
+	Pending      Fault = "artifact_pending"
+	Changed      Fault = "preimage_changed"
+	WrongState   Fault = "invalid_state"
+	BadArtifact  Fault = "artifact_mismatch"
+	WrongAttempt Fault = "attempt_mismatch"
+	MaxReport          = 8192
 )
 
 func VersionFile(id int) string   { return fmt.Sprintf("bean-deliveries/run-%d/%s", id, Report) }
@@ -31,6 +32,7 @@ func EditHeading(src []byte, title string) ([]byte, error) {
 }
 
 type Delivery struct {
+	Attempt       string         `json:"attempt_id,omitempty"`
 	Tests         *coding.Checks `json:"tests,omitempty"`
 	Thread        string         `json:"thread_id"`
 	Run           int            `json:"run_id"`
@@ -47,10 +49,17 @@ type Delivery struct {
 	AcceptedHash  string         `json:"accepted_sha256,omitempty"`
 }
 type Work struct {
+	Attempt   string `json:"attempt_id,omitempty"`
 	Run       int    `json:"run_id"`
 	Spec      Spec   `json:"spec"`
 	Input     []byte `json:"input"`
 	InputHash string `json:"input_sha256"`
+}
+type ResultReceipt struct {
+	Run     int    `json:"run_id"`
+	Attempt string `json:"attempt_id"`
+	Hash    string `json:"sha256"`
+	State   string `json:"status"`
 }
 type Inspection struct {
 	Delivery

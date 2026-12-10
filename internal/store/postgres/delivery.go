@@ -3,6 +3,7 @@ package postgres
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -109,8 +110,8 @@ func lookup(ctx context.Context, q queryer, id int) (record, error) {
 	v.Thread = domain.Thread
 	var grade []byte
 	err := q.QueryRow(ctx, `SELECT r.id,i.id,r.revision,r.state,i.state,r.input_digest,coalesce(r.candidate_digest,''),i.candidate_path,i.actual_path,i.write_state,coalesce(i.accepted_by,''),coalesce(i.accepted_digest,''),
-  r.input_body,r.candidate,p.title,p.acceptor,p.output_path,coalesce(t.active=p.revision,false),p.source_path,p.operation,p.goal,p.suite_digest,r.test_result
-  FROM bean_runs r JOIN bean_issues i ON i.run_id=r.id JOIN bean_specs p ON p.revision=r.revision CROSS JOIN bean_thread t WHERE r.id=$1`, id).Scan(&v.Run, &v.Issue, &v.Revision, &v.RunState, &v.IssueState, &v.InputHash, &v.OutputHash, &v.CandidatePath, &v.ActualPath, &v.WriteState, &v.AcceptedBy, &v.AcceptedHash, &v.Input, &v.Candidate, &v.Spec.Title, &v.Spec.Acceptor, &v.Spec.Output, &v.active, &v.Spec.Path, &v.Spec.Operation, &v.Spec.Goal, &v.Spec.Suite, &grade)
+  r.input_body,r.candidate,p.title,p.acceptor,p.output_path,coalesce(t.active=p.revision,false),p.source_path,p.operation,p.goal,p.suite_digest,r.test_result,coalesce(r.attempt_id,'')
+  FROM bean_runs r JOIN bean_issues i ON i.run_id=r.id JOIN bean_specs p ON p.revision=r.revision CROSS JOIN bean_thread t WHERE r.id=$1`, id).Scan(&v.Run, &v.Issue, &v.Revision, &v.RunState, &v.IssueState, &v.InputHash, &v.OutputHash, &v.CandidatePath, &v.ActualPath, &v.WriteState, &v.AcceptedBy, &v.AcceptedHash, &v.Input, &v.Candidate, &v.Spec.Title, &v.Spec.Acceptor, &v.Spec.Output, &v.active, &v.Spec.Path, &v.Spec.Operation, &v.Spec.Goal, &v.Spec.Suite, &grade, &v.Attempt)
 	if err == nil && len(grade) > 0 {
 		err = json.Unmarshal(grade, &v.Tests)
 	}
@@ -148,10 +149,10 @@ func (s *Store) Claim(ctx context.Context, id int) (domain.Work, error) {
 		if v.RunState != "queued" {
 			return domain.WrongState
 		}
-		_, e := tx.Exec(ctx, "UPDATE bean_runs SET state='preparing' WHERE id=$1", id)
+		_, e := tx.Exec(ctx, "UPDATE bean_runs SET state='preparing',attempt_id=$2 WHERE id=$1", id, rand.Text())
 		return e
 	})
-	return domain.Work{Run: v.Run, Spec: v.Spec, Input: v.Input, InputHash: v.InputHash}, e
+	return domain.Work{Run: v.Run, Attempt: v.Attempt, Spec: v.Spec, Input: v.Input, InputHash: v.InputHash}, e
 }
 func (s *Store) Start(ctx context.Context, id int, hash string) (domain.Delivery, error) {
 	v, e := s.change(ctx, id, func(tx pgx.Tx, v record) error {
@@ -172,9 +173,16 @@ func (s *Store) Start(ctx context.Context, id int, hash string) (domain.Delivery
 	return v.Delivery, e
 }
 func (s *Store) Complete(ctx context.Context, id int, candidate []byte) (domain.Delivery, error) {
+	return s.complete(ctx, id, candidate, "")
+}
+
+func (s *Store) complete(ctx context.Context, id int, candidate []byte, attempt string) (domain.Delivery, error) {
 	original, err := lookup(ctx, s.Pool, id)
 	if err != nil {
 		return domain.Delivery{}, err
+	}
+	if attempt != "" && original.Attempt != attempt {
+		return domain.Delivery{}, domain.WrongAttempt
 	}
 	if original.RunState != "running" {
 		return domain.Delivery{}, domain.WrongState
@@ -201,6 +209,9 @@ func (s *Store) Complete(ctx context.Context, id int, candidate []byte) (domain.
 		grade, _ = json.Marshal(coding.Checks{Before: red, After: green, Suite: original.Spec.Suite})
 	}
 	v, e := s.change(ctx, id, func(tx pgx.Tx, v record) error {
+		if attempt != "" && v.Attempt != attempt {
+			return domain.WrongAttempt
+		}
 		if v.RunState != "running" {
 			return domain.WrongState
 		}

@@ -224,7 +224,7 @@ func serve(a string) error {
 	normal := http.TimeoutHandler(h, 10*time.Second, "timeout")
 	grade := http.TimeoutHandler(h, 160*time.Second, "timeout")
 	timed := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == "POST" && strings.HasPrefix(r.URL.Path, "/v1/runs/") && strings.HasSuffix(r.URL.Path, "/complete") {
+		if (r.Method == "POST" || r.Method == "PUT") && strings.HasPrefix(r.URL.Path, "/v1/runs/") && strings.HasSuffix(r.URL.Path, "/complete") {
 			grade.ServeHTTP(w, r)
 			return
 		}
