@@ -28,15 +28,24 @@ func TestColdRestoreFixture(t *testing.T) {
 		t.Fatalf("cold restore: %v: %s", e, out)
 	}
 	var r struct {
-		Stopped  bool   `json:"source_stopped"`
-		Distinct bool   `json:"distinct_clusters"`
-		SameRoot bool   `json:"same_bound_root"`
-		Private  bool   `json:"unselected_preserved"`
-		Issue    int    `json:"issue"`
-		Run      int    `json:"run"`
-		Signed   string `json:"accepted_sha256"`
+		Stopped             bool   `json:"source_stopped"`
+		Distinct            bool   `json:"distinct_clusters"`
+		SameRoot            bool   `json:"same_bound_root"`
+		Private             bool   `json:"unselected_preserved"`
+		CorruptRejected     bool   `json:"corrupt_rejected"`
+		ManualPreserved     bool   `json:"manual_preserved"`
+		DBArchiveRejected   bool   `json:"db_archive_rejected"`
+		CleanAfterDBArchive bool   `json:"db_clean_after_db_archive_refusal"`
+		CleanAfterCopy      bool   `json:"db_clean_after_copy_refusal"`
+		CleanAfterManual    bool   `json:"db_clean_after_manual_refusal"`
+		FreshBeforeSuccess  bool   `json:"db_fresh_before_success"`
+		ModesRestored       bool   `json:"selected_modes_restored"`
+		UIDMatchesCurrent   bool   `json:"selected_uid_matches_current"`
+		Issue               int    `json:"issue"`
+		Run                 int    `json:"run"`
+		Signed              string `json:"accepted_sha256"`
 	}
-	if err := json.Unmarshal(out, &r); err != nil || !r.Stopped || !r.Distinct || !r.SameRoot || !r.Private || r.Issue != 1 || r.Run != 1 || len(r.Signed) != 64 {
+	if err := json.Unmarshal(out, &r); err != nil || !r.Stopped || !r.Distinct || !r.SameRoot || !r.Private || !r.CorruptRejected || !r.ManualPreserved || !r.DBArchiveRejected || !r.CleanAfterDBArchive || !r.CleanAfterCopy || !r.CleanAfterManual || !r.FreshBeforeSuccess || !r.ModesRestored || !r.UIDMatchesCurrent || r.Issue != 1 || r.Run != 1 || len(r.Signed) != 64 {
 		t.Fatalf("bad recovery receipt: %v %s", err, out)
 	}
 	t.Logf("%s", out)

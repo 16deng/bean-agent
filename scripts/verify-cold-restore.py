@@ -69,27 +69,76 @@ def service(binary, project, dsn):
         server.stderr.close()
 
 
-def restore_selected(box, project, saved):
+def dump_schema(dsn):
+    result = subprocess.run([pg_tool("pg_dump"), "--schema-only", "--no-owner", "--no-privileges",
+                             "--dbname", dsn], capture_output=True, check=True, timeout=45)
+    # Supported pg_dump versions can generate a fresh psql restriction key per dump.
+    excluded = (b"\\restrict ", b"\\unrestrict ")
+    return [line for line in result.stdout.splitlines() if not line.startswith(excluded)]
+
+
+def stage_selected(box, project, saved):
     files = []
-    for rel, name, expected in ((REPORT, "input", saved["input"]), (DELIVERY, "signed", saved["signed"])):
+    for rel, name, expected, mode in ((REPORT, "input", saved["input"], saved["input_mode"]),
+                                      (DELIVERY, "signed", saved["signed"], saved["signed_mode"])):
         dest = project / rel
         check(not os.path.lexists(dest), "refusing to overwrite a project file")
         body = (box / name).read_bytes()
         check(digest(body) == expected, "backup bytes differ")
-        files.append((dest, body))
-    for dest, body in files:
-        with dest.open("xb") as target:
-            target.write(body)
+        files.append((dest, body, mode))
+    return files
 
 
-def reject_restore(box, project, saved, expected):
+def cleanup_created(created):
+    for path in reversed(created):
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def write_selected(files):
+    created = []
     try:
-        restore_selected(box, project, saved)
+        for dest, body, mode in files:
+            fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            created.append(dest)
+            try:
+                with os.fdopen(fd, "wb", closefd=False) as target:
+                    target.write(body)
+                    target.flush()
+                os.fchmod(fd, mode)
+            finally:
+                os.close(fd)
+    except Exception:
+        cleanup_created(created)
+        raise
+    return created
+
+
+def restore_selected(box, project, saved, dsn, archive):
+    files = stage_selected(box, project, saved)
+    created = write_selected(files)
+    try:
+        subprocess.run([pg_tool("pg_restore"), "--single-transaction", "--exit-on-error", "--no-owner",
+                        "--no-privileges", "--dbname", dsn, archive], check=True, capture_output=True, timeout=45)
+    except Exception:
+        cleanup_created(created)
+        raise
+
+
+def reject_restore(box, project, saved, dsn, archive, expected):
+    try:
+        restore_selected(box, project, saved, dsn, archive)
     except RuntimeError as error:
         if str(error) == expected:
             return
         raise
     raise RuntimeError("unsafe restore succeeded")
+
+
+def assert_fresh(dsn, baseline, description):
+    check(dump_schema(dsn) == baseline, description)
 
 
 def phase(binary, box, step):
@@ -111,6 +160,8 @@ def phase(binary, box, step):
             signed = call("main", "accept", "1", result["candidate_sha256"])
             pinned = call("main", "draft-code", "main", "--knowledge-stdin", data=NOTE)
             call("owner", "approve", "2", pinned["sha256"])
+        os.chmod(project / REPORT, 0o640)
+        os.chmod(project / DELIVERY, 0o600)
         subprocess.run([pg_tool("pg_dump"), "--format=custom", "--no-owner", "--no-privileges",
                         "--file", archive, "--dbname", dsn], check=True, timeout=45)
         check(signed["actual_path"] == str(DELIVERY), "unexpected signed path")
@@ -119,6 +170,8 @@ def phase(binary, box, step):
         (box / "receipts.json").write_text(json.dumps({
             "source_cluster": str(sockdir.parent), "plan": plan["sha256"], "pin": pinned["sha256"],
             "signed": signed["accepted_sha256"], "input": digest(SOURCE),
+            "input_mode": os.stat(project / REPORT).st_mode & 0o777,
+            "signed_mode": os.stat(project / DELIVERY).st_mode & 0o777,
             "root_id": [project.stat().st_dev, project.stat().st_ino]}))
         return
 
@@ -126,21 +179,34 @@ def phase(binary, box, step):
     check(str(sockdir.parent) != saved["source_cluster"] and not Path(saved["source_cluster"]).exists(),
           "source test cluster must have stopped and been removed")
     check([project.stat().st_dev, project.stat().st_ino] == saved["root_id"], "bound root changed")
-    subprocess.run([pg_tool("pg_restore"), "--exit-on-error", "--no-owner", "--no-privileges",
-                    "--dbname", dsn, archive], check=True, timeout=45)
+    baseline = dump_schema(dsn)
+    check(not any(b"CREATE TABLE" in line for line in baseline), "expected a fresh database")
+    damaged_archive = box / "cold-damaged.dump"
+    damaged_archive.write_bytes(archive.read_bytes()[:64])
+    try:
+        restore_selected(box, project, saved, dsn, damaged_archive)
+    except subprocess.CalledProcessError:
+        pass
+    else:
+        raise RuntimeError("damaged database archive unexpectedly restored")
+    check(not (project / REPORT).exists() and not (project / DELIVERY).exists(), "database failure leaked files")
+    assert_fresh(dsn, baseline, "database changed after damaged archive refusal")
     # A bad second backup must not leave the first file restored by itself.
     signed_path = box / "signed"
     genuine = signed_path.read_bytes()
     signed_path.write_bytes(b"damaged synthetic copy")
-    reject_restore(box, project, saved, "backup bytes differ")
+    reject_restore(box, project, saved, dsn, archive, "backup bytes differ")
     check(not (project / REPORT).exists() and not (project / DELIVERY).exists(), "partial restore")
+    assert_fresh(dsn, baseline, "database changed after damaged copy refusal")
     signed_path.write_bytes(genuine)
     (project / REPORT).write_bytes(b"new manual edit")
-    reject_restore(box, project, saved, "refusing to overwrite a project file")
+    reject_restore(box, project, saved, dsn, archive, "refusing to overwrite a project file")
     check((project / REPORT).read_bytes() == b"new manual edit" and not (project / DELIVERY).exists(),
           "manual edit did not survive refusal")
+    assert_fresh(dsn, baseline, "database changed after overwrite refusal")
     (project / REPORT).unlink()
-    restore_selected(box, project, saved)
+    assert_fresh(dsn, baseline, "database not fresh before successful restore")
+    restore_selected(box, project, saved, dsn, archive)
     with service(binary, project, dsn) as call:
         a, b = call("owner", "show", "1"), call("owner", "show", "2")
         delivery = call("main", "delivery", "1")
@@ -152,11 +218,20 @@ def phase(binary, box, step):
         check(delivery["issue_id"] == delivery["run_id"] == 1 and delivery["accepted_by"] == "main"
               and delivery["actual_path"] == str(DELIVERY) and delivery["accepted_sha256"] == saved["signed"]
               and digest(opened) == saved["signed"], "recovered delivery differs")
+    report_stat = os.stat(project / REPORT)
+    delivery_stat = os.stat(project / DELIVERY)
+    check((report_stat.st_mode & 0o777) == saved["input_mode"], "report mode changed")
+    check((delivery_stat.st_mode & 0o777) == saved["signed_mode"], "signed mode changed")
+    check(report_stat.st_uid == delivery_stat.st_uid == os.getuid(), "restored files have wrong uid")
     check((project / "unselected.txt").read_text() == "left alone\n", "unselected file changed")
     print(json.dumps({"source_stopped": True, "distinct_clusters": True, "same_bound_root": True,
                       "issue": 1, "run": 1, "plan_sha256": saved["plan"],
                       "selected_sha256": digest(NOTE), "accepted_sha256": digest(opened),
-                      "unselected_preserved": True, "corrupt_rejected": True, "manual_preserved": True, "model_calls": 0}))
+                      "unselected_preserved": True, "corrupt_rejected": True, "manual_preserved": True,
+                      "db_archive_rejected": True, "db_clean_after_db_archive_refusal": True,
+                      "db_clean_after_copy_refusal": True, "db_clean_after_manual_refusal": True,
+                      "db_fresh_before_success": True, "selected_modes_restored": True,
+                      "selected_uid_matches_current": True, "model_calls": 0}))
 
 
 def main():
@@ -174,6 +249,7 @@ def main():
         project = box / "project"
         (project / REPORT).parent.mkdir(parents=True)
         (project / REPORT).write_bytes(SOURCE)
+        os.chmod(project / REPORT, 0o640)
         (project / "unselected.txt").write_text("left alone\n")
         nonce = secrets.token_urlsafe(32)
         (box / "fixture-id").write_text(nonce)
