@@ -18,6 +18,7 @@ func TestDispatchStopsWithoutLegacyFallback(t *testing.T) {
 	bad := receipt(strings.Repeat("g", 64))
 	good := receipt(domain.Hash(nil))
 	preSigned := strings.TrimSuffix(good, "}") + `,"accepted_by":"main","accepted_sha256":"` + domain.Hash(nil) + `"}`
+	extra := func(field string) string { return strings.TrimSuffix(good, "}") + "," + field + "}" }
 	for _, tc := range []struct {
 		name   string
 		status int
@@ -32,6 +33,11 @@ func TestDispatchStopsWithoutLegacyFallback(t *testing.T) {
 		{"contradictory", 200, []string{preSigned, preSigned}, false},
 		{"corrected receipt", 200, []string{preSigned, good}, true},
 		{"wrong success status", 201, []string{good, good}, false},
+		{"raw candidate", 200, []string{extra(`"candidate":"eA=="`), good}, true},
+		{"actual file", 200, []string{extra(`"actual_file":"eA=="`), good}, true},
+		{"duplicate run id", 200, []string{extra(`"run_id":1`), good}, true},
+		{"trailing object", 200, []string{good + "{}", good}, true},
+		{"oversized prefix", 200, []string{good + strings.Repeat(" ", maxReply-len(good)) + "!", good}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
