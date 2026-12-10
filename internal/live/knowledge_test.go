@@ -19,12 +19,18 @@ func TestWorkerKnowledgeBudget(t *testing.T) {
 	n := domain.KnowledgeRead{Run: 1, Attempt: "trial", Hash: domain.Hash([]byte(src)), Text: src}
 	summary, _ := n.Layer("summary", domain.MaxKnowledgeBytes)
 	var forged atomic.Bool
+	var relayError atomic.Bool
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		const pre = "/v1/runs/1/attempts/trial/knowledge/"
 		base := pre + n.Hash + "/layers/"
 		if !strings.HasPrefix(r.URL.Path, base) || r.Header.Get("Authorization") != "Bearer worker" {
 			t.Error("unexpected scope or unlayered request")
 			w.WriteHeader(404)
+			return
+		}
+		if relayError.Load() {
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "unverified relay explanation"})
 			return
 		}
 		limit, _ := strconv.Atoi(r.URL.Query().Get("max_bytes"))
@@ -49,6 +55,11 @@ func TestWorkerKnowledgeBudget(t *testing.T) {
 	if v, err := read("full"); err != domain.KnowledgeBudget || v.Text != "" {
 		t.Fatal("full should exceed budget", v, err)
 	}
+	relayError.Store(true)
+	if v, err := read("summary"); err != domain.BadArtifact || v.Text != "" {
+		t.Fatal("unexpected text in tool error", v, err)
+	}
+	relayError.Store(false)
 	forged.Store(true)
 	if v, err := read("summary"); err != domain.BadArtifact || v.Text != "" {
 		t.Fatal("incorrect but self-consistent partial layer", v, err)

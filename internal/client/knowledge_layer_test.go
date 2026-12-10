@@ -51,3 +51,16 @@ func TestLayerReceiptChecksExactBytesAndScope(t *testing.T) {
 		})
 	}
 }
+
+func TestLayerRefusesUnknownErrorText(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"error":"unexpected relay explanation"}`))
+	}))
+	defer s.Close()
+	c := Client{Addr: strings.TrimPrefix(s.URL, "http://")}
+	v, e := c.KnowledgeLayer(t.Context(), 1, "a", domain.Hash([]byte("note")), "summary", 16)
+	if v != (domain.KnowledgeLayer{}) || e != domain.BadArtifact {
+		t.Fatal("returned unverified error text", e)
+	}
+}
