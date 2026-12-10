@@ -1,0 +1,367 @@
+// Package codex drives a native Codex app-server over stdio. It uses the
+// experimental dynamic tools of the tested CLI and fails closed without them.
+package codex
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"github.com/16deng/bean-agent/internal/coding"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type Tool struct {
+	Type        string `json:"type"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Schema      any    `json:"inputSchema"`
+}
+type Handler func(context.Context, string, json.RawMessage) (any, error)
+type packet struct {
+	ID     json.RawMessage `json:"id"`
+	Method string          `json:"method"`
+	Params json.RawMessage `json:"params"`
+	Result json.RawMessage `json:"result"`
+	Error  json.RawMessage `json:"error"`
+}
+type Session struct {
+	SelectedHash                  string
+	ID, Model, Version, Role, Dir string
+	cmd                           *exec.Cmd
+	in                            io.WriteCloser
+	enc                           *json.Encoder
+	rx                            chan packet
+	pending                       []packet
+	seq                           int
+	scratch                       string
+	stop                          context.CancelFunc
+}
+type Options struct {
+	Role, Instructions, Canary string
+	Source                     []byte
+	Tools                      []Tool
+	Executable                 string
+}
+
+func (s *Session) Close() {
+	if s.stop != nil {
+		s.stop()
+	}
+	if s.in != nil {
+		_ = s.in.Close()
+	}
+	if s.cmd != nil && s.cmd.Process != nil {
+		_ = s.cmd.Wait()
+	}
+	if s.scratch != "" {
+		_ = os.RemoveAll(s.scratch)
+	} // Fresh private MkdirTemp directory only.
+}
+func Open(ctx context.Context, o Options) (s *Session, err error) {
+	if runtime.GOOS != "linux" {
+		return nil, errors.New("this Codex isolation configuration is verified only on Linux")
+	}
+	cli := o.Executable
+	if cli == "" {
+		cli = "codex"
+	}
+	cli, err = exec.LookPath(cli)
+	if err != nil {
+		return nil, err
+	}
+	cli, err = filepath.EvalSymlinks(cli)
+	if err != nil {
+		return nil, err
+	}
+	cli, err = filepath.Abs(cli)
+	if err != nil {
+		return nil, err
+	}
+	if o.Canary == "" || !filepath.IsAbs(o.Canary) {
+		return nil, errors.New("a known, unselected synthetic test file is required for the access check")
+	}
+	if info, e := os.Lstat(o.Canary); e != nil || !info.Mode().IsRegular() {
+		return nil, errors.New("unselected test file is missing")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, err
+	}
+	login := os.Getenv("CODEX_HOME")
+	if login == "" {
+		login = filepath.Join(home, ".codex")
+	}
+	auth := filepath.Join(login, "auth.json")
+	if st, e := os.Stat(auth); e != nil || !st.Mode().IsRegular() {
+		return nil, errors.New("log in with the Codex CLI on this Linux account first")
+	}
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return nil, err
+	}
+	area := filepath.Join(cache, "bean-agent")
+	if err = os.MkdirAll(area, 0700); err != nil {
+		return nil, err
+	}
+	dir, err := os.MkdirTemp(area, "codex-")
+	if err != nil {
+		return nil, err
+	}
+	run, end := context.WithCancel(ctx)
+	sess := &Session{Role: o.Role, scratch: dir, Dir: filepath.Join(dir, "work"), rx: make(chan packet, 64), stop: end}
+	defer func() {
+		if err != nil {
+			sess.Close()
+		}
+	}()
+	cred := filepath.Join(dir, "state")
+	user := filepath.Join(dir, "home")
+	for _, p := range []string{sess.Dir, cred, user, filepath.Join(sess.Dir, "ledger")} {
+		if err = os.Mkdir(p, 0700); err != nil {
+			return nil, err
+		}
+	}
+	// The trusted CLI uses its normal login. Never copy, parse or log the credential.
+	// Its model tools have no environment and the permission profile denies both paths.
+	if err = os.Symlink(auth, filepath.Join(cred, "auth.json")); err != nil {
+		return nil, err
+	}
+	selected := "public.txt"
+	data := []byte("bean-scope-ok\n")
+	if o.Source != nil {
+		selected = coding.Path
+		data = o.Source
+		if err = os.WriteFile(filepath.Join(sess.Dir, "ledger", "range_test.go"), coding.Tests, 0600); err != nil {
+			return nil, err
+		}
+	}
+	if err = os.WriteFile(filepath.Join(sess.Dir, selected), data, 0600); err != nil {
+		return nil, err
+	}
+	install := filepath.Dir(filepath.Dir(cli))
+	// Only the installed CLI is added. Never grant an installation's whole parent
+	// directory (for example /home, /opt or /usr) as a consequence of PATH layout.
+	allowBin := cli
+	conf := fmt.Sprintf("default_permissions=\"bean\"\nproject_doc_max_bytes=0\nweb_search=\"disabled\"\n[permissions.bean.filesystem]\n\":minimal\"=\"read\"\n%s=\"read\"\n%s=\"read\"\n%s=\"deny\"\n%s=\"deny\"\n[permissions.bean.network]\nenabled=false\n", strconv.Quote(allowBin), strconv.Quote(sess.Dir), strconv.Quote(cred), strconv.Quote(auth))
+	// A standalone installation may need its bundled sandbox helper before a tool starts.
+	if helper := filepath.Join(install, "codex-resources", "bwrap"); fileExists(helper) {
+		conf = strings.Replace(conf, "[permissions.bean.network]", strconv.Quote(helper)+"=\"read\"\n[permissions.bean.network]", 1)
+	}
+	if err = os.WriteFile(filepath.Join(cred, "config.toml"), []byte(conf), 0600); err != nil {
+		return nil, err
+	}
+	env := []string{"HOME=" + user, "CODEX_HOME=" + cred, "PATH=" + filepath.Dir(cli) + ":/usr/bin:/bin", "LANG=C.UTF-8", "TERM=dumb"}
+	command := func(c context.Context, args ...string) *exec.Cmd {
+		cmd := exec.CommandContext(c, cli, args...)
+		cmd.Dir = sess.Dir
+		cmd.Env = env
+		cmd.WaitDelay = 2 * time.Second
+		return cmd
+	}
+	probe, done := context.WithTimeout(ctx, 20*time.Second)
+	defer done()
+	v, e := command(probe, "--version").Output()
+	if e != nil {
+		return nil, errors.New("cannot probe Codex version")
+	}
+	sess.Version = strings.TrimSpace(string(v))
+	base := []string{"sandbox", "-C", sess.Dir, "-P", "bean", "--"}
+	allowed, e := command(probe, append(base, "/bin/cat", filepath.Join(sess.Dir, selected))...).Output()
+	if e != nil || !bytes.Equal(allowed, data) {
+		return nil, errors.New("Codex sandbox did not read the selected bytes")
+	}
+	sum := sha256.Sum256(allowed)
+	sess.SelectedHash = hex.EncodeToString(sum[:])
+	for _, path := range []string{o.Canary, auth, filepath.Join(cred, "auth.json")} {
+		// An unrelated sandbox startup failure must not count as a denial.
+		out, e := command(probe, append(base, "/bin/sh", "-c", `if [ -r "$1" ]; then echo READABLE; else echo DENIED; fi`, "probe", path)...).Output()
+		if e != nil || string(out) != "DENIED\n" {
+			return nil, errors.New("Codex sandbox did not confirm the required read denial")
+		}
+	}
+	args := []string{"app-server", "--listen", "stdio://"}
+	for _, feature := range []string{"shell_tool", "unified_exec", "shell_snapshot", "apps", "plugins", "computer_use", "multi_agent", "hooks"} {
+		args = append(args, "--disable", feature)
+	}
+	args = append(args, "--enable", "skip_host_skill_discovery")
+	sess.cmd = command(run, args...)
+	stdout, e := sess.cmd.StdoutPipe()
+	if e != nil {
+		return nil, e
+	}
+	sess.in, e = sess.cmd.StdinPipe()
+	if e != nil {
+		return nil, e
+	}
+	sess.enc = json.NewEncoder(sess.in)
+	// Diagnostics may contain local account paths or private model material.
+	sess.cmd.Stderr = io.Discard
+	if e = sess.cmd.Start(); e != nil {
+		return nil, e
+	}
+	go func() {
+		defer close(sess.rx)
+		scan := bufio.NewScanner(stdout)
+		scan.Buffer(make([]byte, 16384), 2<<20)
+		for scan.Scan() {
+			var p packet
+			if json.Unmarshal(scan.Bytes(), &p) != nil {
+				continue
+			}
+			select {
+			case sess.rx <- p:
+			case <-run.Done():
+				return
+			}
+		}
+	}()
+	initCtx, release := context.WithTimeout(ctx, 45*time.Second)
+	defer release()
+	if _, e = sess.call(initCtx, "initialize", map[string]any{"clientInfo": map[string]string{"name": "bean_agent", "title": "BeanAgent", "version": "0.1"}, "capabilities": map[string]bool{"experimentalApi": true}}); e != nil {
+		return nil, e
+	}
+	if e = sess.enc.Encode(map[string]string{"method": "initialized"}); e != nil {
+		return nil, e
+	}
+	result, e := sess.call(initCtx, "thread/start", map[string]any{"cwd": sess.Dir, "dynamicTools": o.Tools, "ephemeral": true, "permissions": "bean", "environments": []any{}, "runtimeWorkspaceRoots": []string{sess.Dir}, "selectedCapabilityRoots": []any{}, "approvalPolicy": "never", "baseInstructions": o.Instructions})
+	if e != nil {
+		return nil, e
+	}
+	var t struct {
+		Thread struct{ ID string }
+		Model  string
+	}
+	if json.Unmarshal(result, &t) != nil || t.Thread.ID == "" {
+		return nil, errors.New("Codex did not return a real thread ID")
+	}
+	sess.ID = t.Thread.ID
+	sess.Model = t.Model
+	return sess, nil
+}
+func fileExists(path string) bool { st, e := os.Stat(path); return e == nil && st.Mode().IsRegular() }
+func (s *Session) receive(ctx context.Context) (packet, error) {
+	select {
+	case <-ctx.Done():
+		return packet{}, ctx.Err()
+	case p, ok := <-s.rx:
+		if !ok {
+			return p, errors.New("Codex disconnected")
+		}
+		return p, nil
+	}
+}
+func (s *Session) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	s.seq++
+	id := s.seq
+	if e := s.enc.Encode(map[string]any{"method": method, "id": id, "params": params}); e != nil {
+		return nil, e
+	}
+	for {
+		p, e := s.receive(ctx)
+		if e != nil {
+			return nil, e
+		}
+		if p.Method == "" && string(p.ID) == strconv.Itoa(id) {
+			if len(p.Error) > 0 && string(p.Error) != "null" {
+				var x struct{ Code int }
+				_ = json.Unmarshal(p.Error, &x)
+				return nil, fmt.Errorf("Codex rejected %s (RPC %d)", method, x.Code)
+			}
+			return p.Result, nil
+		}
+		s.pending = append(s.pending, p)
+		if len(s.pending) > 2048 {
+			return nil, errors.New("excess Codex notifications")
+		}
+	}
+}
+func (s *Session) Turn(ctx context.Context, text string, handle Handler) (string, error) {
+	result, e := s.call(ctx, "turn/start", map[string]any{"threadId": s.ID, "input": []any{map[string]string{"type": "text", "text": text}}, "environments": []any{}})
+	if e != nil {
+		return "", e
+	}
+	var t struct{ Turn struct{ ID string } }
+	if json.Unmarshal(result, &t) != nil || t.Turn.ID == "" {
+		return "", errors.New("Codex did not return a turn ID")
+	}
+	var answer string
+	for {
+		var p packet
+		if len(s.pending) > 0 {
+			p = s.pending[0]
+			s.pending = s.pending[1:]
+		} else {
+			p, e = s.receive(ctx)
+			if e != nil {
+				return "", e
+			}
+		}
+		switch p.Method {
+		case "item/tool/call":
+			var a struct {
+				ThreadID, TurnID, Tool string
+				Arguments              json.RawMessage
+			}
+			if json.Unmarshal(p.Params, &a) != nil {
+				return "", errors.New("invalid Codex tool call")
+			}
+			var value any
+			var err error
+			if a.ThreadID == s.ID && a.TurnID == t.Turn.ID {
+				value, err = handle(ctx, a.Tool, a.Arguments)
+			} else {
+				err = errors.New("scope_denied")
+			}
+			payload, je := json.Marshal(value)
+			if je != nil {
+				return "", je
+			}
+			if err != nil {
+				payload, _ = json.Marshal(map[string]string{"error": err.Error()})
+			}
+			if e = s.enc.Encode(map[string]any{"id": p.ID, "result": map[string]any{"success": err == nil, "contentItems": []any{map[string]string{"type": "inputText", "text": string(payload)}}}}); e != nil {
+				return "", e
+			}
+		case "item/completed":
+			var i struct {
+				ThreadID, TurnID string
+				Item             struct{ Type, Text string }
+			}
+			_ = json.Unmarshal(p.Params, &i)
+			if i.ThreadID == s.ID && i.TurnID == t.Turn.ID && i.Item.Type == "agentMessage" {
+				answer = i.Item.Text
+			}
+		case "turn/completed":
+			var v struct {
+				ThreadID string
+				Turn     struct{ ID, Status string }
+			}
+			_ = json.Unmarshal(p.Params, &v)
+			if v.ThreadID != s.ID || v.Turn.ID != t.Turn.ID {
+				continue
+			}
+			if v.Turn.Status != "completed" {
+				return "", fmt.Errorf("Codex turn %s", v.Turn.Status)
+			}
+			return answer, nil
+		default:
+			if p.Method != "" && len(p.ID) > 0 {
+				if e = s.enc.Encode(map[string]any{"id": p.ID, "error": map[string]any{"code": -32601, "message": "not enabled in this session"}}); e != nil {
+					return "", e
+				}
+			}
+		}
+	}
+}

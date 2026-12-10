@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"github.com/16deng/bean-agent/internal/coding"
 	"strings"
 	"time"
 	"unicode"
@@ -32,9 +33,20 @@ type Spec struct {
 	Title     string `json:"title"`
 	Acceptor  string `json:"acceptor"`
 	Output    string `json:"output_path,omitempty"`
+	Goal      string `json:"goal,omitempty"`
+	Suite     string `json:"test_suite_sha256,omitempty"`
 }
 
 func (s Spec) Validate() error {
+	if s.Operation == coding.Operation {
+		if s == CodingSpec(s.Acceptor) && (s.Acceptor == "main" || s.Acceptor == "owner") {
+			return nil
+		}
+		return Invalid
+	}
+	if s.Goal != "" || s.Suite != "" {
+		return Invalid
+	}
 	if s.Output != "" && s.Output != VersionPath {
 		return Invalid
 	}
@@ -42,6 +54,9 @@ func (s Spec) Validate() error {
 		return Invalid
 	}
 	return nil
+}
+func CodingSpec(acceptor string) Spec {
+	return Spec{Path: coding.Path, Operation: coding.Operation, Goal: coding.Goal, Output: coding.OutputPath, Acceptor: acceptor, Suite: coding.SuiteHash()}
 }
 func Hash(b []byte) string    { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
 func (s Spec) Digest() string { b, _ := json.Marshal(s); return Hash(b) }
