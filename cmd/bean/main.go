@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -21,7 +22,7 @@ import (
 	"github.com/16deng/bean-agent/internal/store/postgres"
 )
 
-const usage = "bean serve | draft TITLE main|owner [version] | draft-code main|owner | show REV | approve REV SHA256 | live-code REV SHA256 [--scripted] | comment TEXT | delegate REV SHA256 [--key KEY] | status | inbox | delivery RUN | open RUN | accept RUN SHA256 | publish RUN | fixture-main REV SHA256 | fixture-worker RUN"
+const usage = "bean serve | draft TITLE main|owner [version] | draft-code main|owner [--knowledge-stdin] | show REV | approve REV SHA256 | live-code REV SHA256 [--scripted] | comment TEXT | delegate REV SHA256 [--key KEY] | status | inbox | delivery RUN | open RUN | accept RUN SHA256 | publish RUN | fixture-main REV SHA256 | fixture-worker RUN"
 
 func main() {
 	if e := run(os.Args[1:]); e != nil {
@@ -133,6 +134,18 @@ func request(args []string) (string, string, any, error) {
 	base := "/v1/plans/ledger/revisions"
 	switch args[0] {
 	case "draft-code":
+		if len(args) == 3 && args[2] == "--knowledge-stdin" {
+			b, err := io.ReadAll(io.LimitReader(os.Stdin, domain.MaxKnowledgeBytes+1))
+			if err != nil {
+				return "", "", nil, err
+			}
+			d := domain.DraftInput{Spec: domain.CodingSpec(args[1]), KnowledgeBytes: b}
+			d.KnowledgeHash = domain.Hash(b)
+			if err = d.Validate(); err != nil {
+				return "", "", nil, err
+			}
+			return "POST", base, d, nil
+		}
 		if len(args) == 2 {
 			return "POST", base, domain.CodingSpec(args[1]), nil
 		}

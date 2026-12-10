@@ -61,6 +61,9 @@ func (s *Store) RequestRun(ctx context.Context, sel domain.Selection, actor stri
 		if e = p.Authorizes(sel); e != nil {
 			return e
 		}
+		if p.Spec.KnowledgeHash != "" {
+			return domain.Unavailable // This control version only supports approving a pinned note.
+		}
 		if host == nil {
 			return domain.Unavailable
 		}

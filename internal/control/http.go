@@ -119,7 +119,7 @@ func input(w http.ResponseWriter, r *http.Request, out any) error {
 	return nil
 }
 func (h handler) draft(w http.ResponseWriter, r *http.Request, a string) (any, error) {
-	var s domain.Spec
+	var s domain.DraftInput
 	if e := input(w, r, &s); e != nil {
 		return nil, e
 	}
