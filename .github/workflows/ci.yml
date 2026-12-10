@@ -1,9 +1,10 @@
 name: CI
+run-name: ${{ github.event_name == 'pull_request' && format('CI PR {0} into {1}', github.event.number, github.event.pull_request.base.ref) || format('CI {0}', github.ref_name) }}
 
 on:
   push:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, edited]
   workflow_dispatch:
 
 permissions:

@@ -1,0 +1,99 @@
+name: Merge passing pull requests
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+  schedule:
+    # Recheck PRs that received an approval after CI finished.
+    - cron: '17,47 * * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  checks: read
+  contents: write
+  pull-requests: write
+  statuses: read
+
+concurrency:
+  group: merge-passing-pull-requests
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Merge checked commits using the repository's rules
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: python
+        run: |
+          import json
+          import os
+          import subprocess
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          endpoint = f"repos/{repo}"
+          expected = {"Check (ubuntu-latest)", "Check (macos-latest)"}
+
+          def gh(*args):
+              return subprocess.check_output(["gh", *args], text=True)
+
+          def items(path, selector):
+              output = gh("api", "--paginate", f"{endpoint}/{path}", "--jq", f"{selector} | @json")
+              return [json.loads(line) for line in output.splitlines()]
+
+          def ci_passed(number, pr):
+              head, base = pr["headRefOid"], pr["baseRefName"]
+              path = f"actions/workflows/ci.yml/runs?event=pull_request&head_sha={head}&per_page=100"
+              runs = items(path, ".workflow_runs[]")
+              source = f"{pr['headRepositoryOwner']['login']}/{pr['headRepository']['name']}"
+              for run in sorted(runs, key=lambda r: r["id"], reverse=True):
+                  if run["head_sha"] != head or run["head_branch"] != pr["headRefName"]:
+                      continue
+                  if (run["head_repository"] or {}).get("full_name", "").casefold() != source.casefold():
+                      continue
+                  # GitHub sometimes omits the PR link even for branches in this repository.
+                  links = run["pull_requests"]
+                  if links:
+                      if not any(link["number"] == number and link["base"]["ref"] == base for link in links):
+                          continue
+                  elif run["display_title"] != f"CI PR {number} into {base}":
+                      continue
+                  if run["status"] != "completed" or run["conclusion"] != "success":
+                      return False
+                  jobs = items(f"actions/runs/{run['id']}/jobs?filter=all&per_page=100",
+                               ".jobs[] | {id, name, conclusion}")
+                  # A retry can rerun only the failed matrix leg.
+                  latest = {job["name"]: job["conclusion"] for job in sorted(jobs, key=lambda j: j["id"])}
+                  return all(latest.get(name) == "success" for name in expected)
+              return False
+
+          pulls = items("pulls?state=open&sort=created&direction=desc&per_page=100", ".[] | select(.draft == false) | .number")
+          fields = "state,isDraft,baseRefName,headRefName,headRefOid,headRepositoryOwner,headRepository,mergeable,reviewDecision"
+          failures = []
+          for number in pulls:
+              args = [str(number), "--repo", repo]
+              pr = json.loads(gh("pr", "view", *args, "--json", fields))
+              if pr["state"] != "OPEN" or pr["isDraft"] or pr["mergeable"] != "MERGEABLE":
+                  continue
+              if not pr["headRepository"] or not pr["headRepositoryOwner"] or pr["reviewDecision"] in {"CHANGES_REQUESTED", "REVIEW_REQUIRED"}:
+                  continue
+              if not ci_passed(number, pr):
+                  continue
+              # Also honor the current results of other checks on this PR.
+              check_result = subprocess.run(["gh", "pr", "checks", *args, "--json", "bucket"],
+                                            text=True, stdout=subprocess.PIPE)
+              if check_result.returncode:
+                  continue
+              checks = json.loads(check_result.stdout)
+              if not checks or any(check["bucket"] not in {"pass", "skipping"} for check in checks):
+                  continue
+              result = subprocess.run(["gh", "pr", "merge", *args, "--merge", "--match-head-commit", pr["headRefOid"]])
+              if result.returncode:
+                  failures.append(str(number))
+          if failures:
+              raise SystemExit("GitHub declined to merge PR(s): " + ", ".join(failures))
