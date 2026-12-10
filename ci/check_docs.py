@@ -11,8 +11,27 @@ from urllib.parse import unquote, urlsplit
 
 
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
-LINK = re.compile(r'!?\[[^\]\n]*\]\((<[^>\n]+>|[^()\s]+)(?:\s+"[^"]*")?\)')
+LINK = re.compile(r'!?\[[^\]\n]*\]\((<[^>\n]+>|(?:[^()\s]|\([^()\s]*\))+)(?:\s+"[^"]*")?\)')
 INLINE_CODE = re.compile(r"(`+).*?\1")
+
+
+def reject_nonfinite_number(token):
+    raise ValueError(f"{token} is not a valid JSON number")
+
+
+def strip_html_comments(line, in_comment):
+    visible = []
+    while True:
+        if in_comment:
+            _, end, line = line.partition("-->")
+            if not end:
+                return "".join(visible), True
+            in_comment = False
+        before, start, line = line.partition("<!--")
+        visible.append(before)
+        if not start:
+            return "".join(visible), False
+        in_comment = True
 
 
 def check(root):
@@ -34,14 +53,16 @@ def check(root):
             errors.append(f"{name}: {exc}")
             continue
         fence = None
+        previous_blank, indented, in_comment = True, False, False
         for n, line in enumerate(lines, 1):
+            blank_before, previous_blank = previous_blank, not line.strip()
             match = FENCE.match(line)
             if fence:
                 if match and match[1][0] == fence[0] and len(match[1]) >= len(fence) and not match[2].strip():
                     if is_json:
                         examples += 1
                         try:
-                            obj = json.loads("\n".join(block))
+                            obj = json.loads("\n".join(block), parse_constant=reject_nonfinite_number)
                             if isinstance(obj, dict) and "after_sha256" in obj:
                                 if not isinstance(obj.get("after"), str) or hashlib.sha256(obj["after"].encode()).hexdigest() != obj["after_sha256"]:
                                     raise ValueError("after_sha256 does not match the UTF-8 bytes of after")
@@ -51,12 +72,20 @@ def check(root):
                 elif is_json:
                     block.append(line)
                 continue
-            if match:
-                fence, start = match[1], n
-                is_json = match[2].strip().lower() == "json"
-                block = []
-                continue
-            for link in LINK.finditer(INLINE_CODE.sub("", line)):
+            if not in_comment:
+                if previous_blank:
+                    continue
+                if (blank_before or indented) and line.startswith(("    ", "\t")):
+                    indented = True
+                    continue
+                indented = False
+                if match:
+                    fence, start = match[1], n
+                    is_json = match[2].strip().lower() == "json"
+                    block = []
+                    continue
+            visible, in_comment = strip_html_comments(INLINE_CODE.sub("", line), in_comment)
+            for link in LINK.finditer(visible):
                 raw = link[1].strip("<>")
                 try:
                     url = urlsplit(raw)

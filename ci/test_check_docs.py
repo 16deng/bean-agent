@@ -27,6 +27,13 @@ class DocumentChecks(unittest.TestCase):
         self.track("README.md", "[notes](notes/a%20b.md#section)")
         self.assertEqual(check(self.root), (2, 1, 0, []))
 
+    def test_parenthesized_file_names_are_checked(self):
+        self.track("manual(v2).txt", "guide")
+        self.track("README.md", "[ok](manual(v2).txt) [broken](<notes(v2(draft)).txt>)")
+        count, links, _, errors = check(self.root)
+        self.assertEqual((count, links, len(errors)), (1, 2, 1))
+        self.assertIn("notes(v2(draft)).txt", errors[0])
+
     def test_missing_tracked_reference_fails_the_real_command(self):
         self.track("README.md", "intro\n[missing](lost.md)")
         result = subprocess.run(
@@ -39,6 +46,13 @@ class DocumentChecks(unittest.TestCase):
     def test_code_examples_and_remote_urls_are_not_file_links(self):
         self.track("README.md", "`[x](no.md)`\n~~~text\n[x](no.md)\n~~~\n[x](https://example.org)")
         self.assertEqual(check(self.root), (1, 0, 0, []))
+
+    def test_indented_code_and_html_comments_are_not_file_links(self):
+        self.track("guide.txt", "text")
+        self.track("README.md", "Paragraph.\n\n    [x](example-only.md)\n    <!--\n\n"
+                   "`<!--` [a](guide.txt) <!-- [x](missing.md) --> [b](guide.txt)\n"
+                   "<!-- hidden\n```json\n[x](missing.md)\n--> [c](guide.txt)")
+        self.assertEqual(check(self.root), (1, 3, 0, []))
 
     def test_local_link_cannot_leave_repository(self):
         self.track("README.md", "[outside](../outside.md)")
@@ -54,6 +68,14 @@ class DocumentChecks(unittest.TestCase):
             with self.subTest(reason=reason):
                 self.track("README.md", text)
                 self.assertIn(reason, check(self.root)[-1][0])
+
+    def test_json_rejects_nonfinite_numbers_and_accepts_their_names_as_strings(self):
+        for token in ("NaN", "Infinity", "-Infinity"):
+            with self.subTest(token=token):
+                self.track("README.md", '```json\n{"amount": ' + token + '}\n```')
+                self.assertIn(f"{token} is not a valid JSON number", check(self.root)[-1][0])
+                self.track("README.md", "```json\n" + json.dumps({"label": token}) + "\n```")
+                self.assertEqual(check(self.root), (1, 0, 1, []))
 
     def test_json_digest_uses_exact_utf8_and_newlines(self):
         value = "三月\n"
