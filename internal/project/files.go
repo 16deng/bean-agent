@@ -144,7 +144,22 @@ func (h *Host) RemoveCopy(path string, expected []byte) error {
 		return err
 	}
 	fd := int(dir.Fd())
+	saving := ".saving-" + name
+	stage, stageErr := read(dir, saving)
+	hasStage := stageErr == nil
+	if hasStage && !bytes.Equal(stage, expected) {
+		return domain.Changed
+	}
+	if !hasStage && !errors.Is(stageErr, unix.ENOENT) {
+		return stageErr
+	}
 	initial, err := read(dir, name)
+	if errors.Is(err, unix.ENOENT) && hasStage {
+		if err = renameExclusive(fd, saving, name); err != nil {
+			return err
+		}
+		initial, err, hasStage = stage, nil, false
+	}
 	if err != nil {
 		return err
 	}
@@ -156,7 +171,17 @@ func (h *Host) RemoveCopy(path string, expected []byte) error {
 		return err
 	}
 	got, err := read(dir, tmp)
-	if err != nil || !bytes.Equal(got, expected) {
+	matched := err == nil && bytes.Equal(got, expected)
+	if matched && hasStage {
+		stage, err = read(dir, saving)
+		matched = err == nil && bytes.Equal(stage, expected)
+		if matched {
+			if err = unix.Unlinkat(fd, saving, 0); err != nil {
+				return err
+			}
+		}
+	}
+	if !matched {
 		// A changed entry stays available. If the original name is taken,
 		// keep the captured entry too and identify it to the operator.
 		if err = renameExclusive(fd, tmp, name); err != nil {
