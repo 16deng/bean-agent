@@ -7,6 +7,13 @@ import (
 )
 
 func runNumber(r *http.Request) (int, error) { return postgres.Revision(r.PathValue("run")) }
+func (h handler) knowledge(_ http.ResponseWriter, r *http.Request, _ string) (any, error) {
+	id, e := runNumber(r)
+	if e != nil {
+		return nil, e
+	}
+	return h.store.Knowledge(r.Context(), id, r.PathValue("attempt"), r.PathValue("hash"))
+}
 func (h handler) inbox(_ http.ResponseWriter, r *http.Request, _ string) (any, error) {
 	ids, e := h.store.Inbox(r.Context())
 	return map[string]any{"thread_id": domain.Thread, "run_ids": ids}, e

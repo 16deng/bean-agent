@@ -29,17 +29,23 @@ func codingProject(t *testing.T) *fixture {
 	t.Cleanup(f.stop)
 	return f
 }
-func codePlan(t *testing.T, f *fixture) (domain.Selection, domain.Plan) {
+func codePlan(t *testing.T, f *fixture, note ...[]byte) (domain.Selection, domain.Plan) {
 	t.Helper()
-	d := f.call(f.main, "", "draft-code", "main")
-	h := d["sha256"].(string)
+	want := domain.CodingSpec("main")
+	var h string
+	if len(note) == 0 {
+		h = f.call(f.main, "", "draft-code", "main")["sha256"].(string)
+	} else {
+		h = draftNote(t, f, note[0]).Digest
+		want.KnowledgeHash = domain.Hash(note[0])
+	}
 	f.call(f.main, "plan_not_approved", "delegate", "1", h)
 	f.call(f.main, "scope_denied", "approve", "1", h)
 	// This identity belongs only to the synthetic engineering test.
 	f.call(f.owner, "", "approve", "1", h)
 	s := domain.Selection{Revision: 1, Digest: h}
 	var p domain.Plan
-	if e := (client.Client{Addr: f.addr, Token: f.main}).Value(t.Context(), "GET", "/v1/plans/ledger/revisions/1", nil, &p); e != nil || p.Authorizes(s) != nil || p.Spec != domain.CodingSpec("main") {
+	if e := (client.Client{Addr: f.addr, Token: f.main}).Value(t.Context(), "GET", "/v1/plans/ledger/revisions/1", nil, &p); e != nil || p.Authorizes(s) != nil || p.Spec != want {
 		t.Fatalf("coding approval invalid: %v", e)
 	}
 	return s, p
@@ -98,7 +104,11 @@ func TestRealCodingTrial(t *testing.T) {
 		t.Skip("opt in to the isolated two-model engineering trial with BEAN_TEST_LIVE_CODING=1")
 	}
 	f := codingProject(t)
-	sel, p := codePlan(t, f)
+	var notes [][]byte
+	if os.Getenv("BEAN_TEST_KNOWLEDGE") == "1" {
+		notes = append(notes, []byte("# 月界\n\n包含本月首日，排除次月首日。\n"))
+	}
+	sel, p := codePlan(t, f, notes...)
 	c, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
 	prog, e := os.Executable()
@@ -135,6 +145,17 @@ func TestRealCodingTrial(t *testing.T) {
 		loss.check(t, "coding-"+report.Main.ID)
 	}
 	r := report.Delivery
+	if len(notes) != 0 {
+		read := false
+		for _, ev := range report.Events {
+			if ev.Role == "worker" && ev.Action == "read_approved_knowledge" && ev.Hash == domain.Hash(notes[0]) {
+				read = true
+			}
+		}
+		if !read {
+			t.Fatal("native worker did not read the approved version")
+		}
+	}
 	sourceRead, suiteRead, edited := false, false, false
 	opened, signed := false, false
 	for _, ev := range report.Events {

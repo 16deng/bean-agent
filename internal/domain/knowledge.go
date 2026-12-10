@@ -10,6 +10,13 @@ import (
 // approval through Spec.KnowledgeHash. Never read a path supplied by the server.
 const MaxKnowledgeBytes = 8192
 
+type KnowledgeRead struct {
+	Run     int    `json:"run_id"`
+	Attempt string `json:"attempt_id"`
+	Hash    string `json:"knowledge_sha256"`
+	Text    string `json:"text"`
+}
+
 type DraftInput struct {
 	Spec
 	KnowledgeBytes []byte `json:"knowledge_bytes,omitempty"`
