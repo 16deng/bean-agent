@@ -124,8 +124,8 @@ func Run(parent context.Context, o Options) (report Report, err error) {
 	report.Plan = o.Selection.Digest
 	report.Held = o.Hold
 	j := &journal{}
-	var wg sync.WaitGroup
-	defer func() { cancel(); wg.Wait(); report.Events = j.snapshot() }()
+	var bg backgroundWorker
+	defer func() { err = bg.finish(cancel, err); report.Events = j.snapshot() }()
 	var plan domain.Plan
 	if e := o.Main.Value(ctx, "GET", fmt.Sprintf("/v1/plans/ledger/revisions/%d", o.Selection.Revision), nil, &plan); e != nil {
 		return report, e
@@ -170,10 +170,11 @@ func Run(parent context.Context, o Options) (report Report, err error) {
 			}
 			run = q.Run
 			j.add("main", "model_delegated")
-			wg.Add(1)
+			bg.wg.Add(1)
 			go func(id int) {
-				defer wg.Done()
+				defer bg.wg.Done()
 				w, e := execute(ctx, o, id, j, started, release)
+				bg.err = e
 				done <- workerResult{w, e}
 			}(run)
 			return q, nil

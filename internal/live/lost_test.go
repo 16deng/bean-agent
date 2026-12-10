@@ -3,7 +3,9 @@
 package live
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,6 +16,22 @@ import (
 	"github.com/16deng/bean-agent/internal/coding"
 	"github.com/16deng/bean-agent/internal/domain"
 )
+
+func TestForegroundExitKeepsRecovery(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	var bg backgroundWorker
+	terminal := errors.New("terminal closed")
+	worker := errors.New("inspect bean delivery 1 and use bean lost 1 old")
+	bg.wg.Add(1)
+	go func() { defer bg.wg.Done(); <-ctx.Done(); bg.err = worker }()
+	both := bg.finish(cancel, terminal)
+	if !errors.Is(both, terminal) || !errors.Is(both, worker) {
+		t.Fatal(both)
+	}
+	if got := bg.finish(cancel, worker); got != worker {
+		t.Fatal("duplicated previously observed failure", got)
+	}
+}
 
 // Both control identities are synthetic. The native adapter cannot start
 // without its required test directory, after the service has recorded start.
