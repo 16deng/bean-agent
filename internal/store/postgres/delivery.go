@@ -1,0 +1,270 @@
+package postgres
+
+import (
+	"bytes"
+	"context"
+	"errors"
+
+	"github.com/16deng/bean-agent/internal/domain"
+	"github.com/16deng/bean-agent/internal/project"
+	"github.com/jackc/pgx/v5"
+)
+
+func (s *Store) Bind(ctx context.Context, host *project.Host) error {
+	t, e := s.Pool.Exec(ctx, "UPDATE bean_thread SET bound_root=$1 WHERE bound_root IS NULL OR bound_root=$1", host.Identity())
+	if e == nil && t.RowsAffected() != 1 {
+		return domain.Denied
+	}
+	return e
+}
+func event(ctx context.Context, tx pgx.Tx, rev, run int, kind, actor string) error {
+	_, e := tx.Exec(ctx, "INSERT INTO bean_events(revision,run_id,kind,actor) VALUES($1,$2,$3,$4)", rev, run, kind, actor)
+	return e
+}
+func lockThread(ctx context.Context, tx pgx.Tx) error {
+	var id string
+	return tx.QueryRow(ctx, "SELECT id FROM bean_thread FOR UPDATE").Scan(&id)
+}
+func (s *Store) RequestRun(ctx context.Context, sel domain.Selection, actor string, host *project.Host) (domain.Delivery, error) {
+	var d domain.Delivery
+	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		if e := lockThread(ctx, tx); e != nil {
+			return e
+		}
+		p, e := readPlan(ctx, tx, sel.Revision)
+		if e != nil {
+			return e
+		}
+		if e = p.Authorizes(sel); e != nil {
+			return e
+		}
+		if host == nil {
+			return domain.Unavailable
+		}
+		src, e := host.Read(p.Spec.Path)
+		if e != nil {
+			return domain.Pending
+		}
+		if _, e = domain.EditHeading(src, p.Spec.Title); e != nil {
+			return e
+		}
+		var id int
+		if e = tx.QueryRow(ctx, "INSERT INTO bean_runs(revision,input_body,input_digest) VALUES ($1,$2,$3) RETURNING id", sel.Revision, src, domain.Hash(src)).Scan(&id); e != nil {
+			return e
+		}
+		if _, e = tx.Exec(ctx, "INSERT INTO bean_issues(run_id) VALUES ($1)", id); e != nil {
+			return e
+		}
+		if e = event(ctx, tx, sel.Revision, id, "queued", actor); e != nil {
+			return e
+		}
+		result, e := lookup(ctx, tx, id)
+		d = result.Delivery
+		return e
+	})
+	return d, err
+}
+
+type record struct {
+	domain.Inspection
+	active bool
+}
+
+func lookup(ctx context.Context, q queryer, id int) (record, error) {
+	var v record
+	v.Thread = domain.Thread
+	v.Spec.Path = domain.Report
+	v.Spec.Operation = domain.FirstLine
+	err := q.QueryRow(ctx, `SELECT r.id,i.id,r.revision,r.state,i.state,r.input_digest,coalesce(r.candidate_digest,''),i.candidate_path,i.actual_path,i.write_state,coalesce(i.accepted_by,''),coalesce(i.accepted_digest,''),
+  r.input_body,r.candidate,p.title,p.acceptor,p.output_path,coalesce(t.active=p.revision,false)
+  FROM bean_runs r JOIN bean_issues i ON i.run_id=r.id JOIN bean_plan_revisions p ON p.revision=r.revision CROSS JOIN bean_thread t WHERE r.id=$1`, id).Scan(&v.Run, &v.Issue, &v.Revision, &v.RunState, &v.IssueState, &v.InputHash, &v.OutputHash, &v.CandidatePath, &v.ActualPath, &v.WriteState, &v.AcceptedBy, &v.AcceptedHash, &v.Input, &v.Candidate, &v.Spec.Title, &v.Spec.Acceptor, &v.Spec.Output, &v.active)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = domain.Missing
+	}
+	return v, err
+}
+
+// All single-project state transitions take the same lock as approvals. A new
+// approval cannot slip between checking the active revision and issuing work.
+func (s *Store) change(ctx context.Context, id int, fn func(pgx.Tx, record) error) (record, error) {
+	var out record
+	e := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		if e := lockThread(ctx, tx); e != nil {
+			return e
+		}
+		v, e := lookup(ctx, tx, id)
+		if e != nil {
+			return e
+		}
+		if e = fn(tx, v); e != nil {
+			return e
+		}
+		out, e = lookup(ctx, tx, id)
+		return e
+	})
+	return out, e
+}
+func (s *Store) Claim(ctx context.Context, id int) (domain.Work, error) {
+	v, e := s.change(ctx, id, func(tx pgx.Tx, v record) error {
+		if !v.active {
+			return domain.Unapproved
+		}
+		if v.RunState != "queued" {
+			return domain.WrongState
+		}
+		_, e := tx.Exec(ctx, "UPDATE bean_runs SET state='preparing' WHERE id=$1", id)
+		return e
+	})
+	return domain.Work{Run: v.Run, Spec: v.Spec, Input: v.Input, InputHash: v.InputHash}, e
+}
+func (s *Store) Start(ctx context.Context, id int, hash string) (domain.Delivery, error) {
+	v, e := s.change(ctx, id, func(tx pgx.Tx, v record) error {
+		if !v.active {
+			return domain.Unapproved
+		}
+		if v.RunState != "preparing" {
+			return domain.WrongState
+		}
+		if hash != v.InputHash {
+			return domain.BadArtifact
+		}
+		if _, e := tx.Exec(ctx, "UPDATE bean_runs SET state='running' WHERE id=$1", id); e != nil {
+			return e
+		}
+		return event(ctx, tx, v.Revision, id, "started", "worker")
+	})
+	return v.Delivery, e
+}
+func (s *Store) Complete(ctx context.Context, id int, candidate []byte) (domain.Delivery, error) {
+	v, e := s.change(ctx, id, func(tx pgx.Tx, v record) error {
+		if v.RunState != "running" {
+			return domain.WrongState
+		}
+		expect, e := domain.EditHeading(v.Input, v.Spec.Title)
+		if e != nil || !bytes.Equal(expect, candidate) {
+			return domain.BadArtifact
+		}
+		if _, e = tx.Exec(ctx, "UPDATE bean_runs SET candidate=$1,candidate_digest=$2,state='succeeded' WHERE id=$3", candidate, domain.Hash(candidate), id); e != nil {
+			return e
+		}
+		if _, e = tx.Exec(ctx, "UPDATE bean_issues SET state='awaiting_acceptance' WHERE run_id=$1", id); e != nil {
+			return e
+		}
+		return event(ctx, tx, v.Revision, id, "delivered", "worker")
+	})
+	return v.Delivery, e
+}
+func (s *Store) Inspect(ctx context.Context, id int, host *project.Host) (domain.Inspection, error) {
+	v, e := lookup(ctx, s.Pool, id)
+	if e != nil {
+		return v.Inspection, e
+	}
+	if host != nil && v.ActualPath != "" {
+		if b, e := host.Read(v.ActualPath); e == nil && domain.Hash(b) == v.OutputHash {
+			v.File = b
+		}
+	}
+	return v.Inspection, nil
+}
+func (s *Store) Inbox(ctx context.Context) ([]int, error) {
+	rows, e := s.Pool.Query(ctx, "SELECT id FROM bean_runs ORDER BY id")
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	ids := []int{}
+	for rows.Next() {
+		var id int
+		if e = rows.Scan(&id); e != nil {
+			return nil, e
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+func (s *Store) Publish(ctx context.Context, id int, host *project.Host) (domain.Delivery, error) {
+	var result error
+	v, e := s.change(ctx, id, func(tx pgx.Tx, v record) error {
+		if !v.active {
+			return domain.Unapproved
+		}
+		if v.RunState != "succeeded" {
+			return domain.WrongState
+		}
+		if v.IssueState == "accepted" {
+			return nil
+		}
+		if host == nil {
+			return domain.Pending
+		}
+		path, state, candidate := "", "written", v.CandidatePath
+		current, readErr := host.Read(domain.Report)
+		switch {
+		case readErr == nil && v.Spec.Output == "" && bytes.Equal(current, v.Candidate):
+			path = domain.Report
+		case readErr != nil:
+			result = domain.Pending
+		case domain.Hash(current) != v.InputHash:
+			result = domain.Changed
+		case v.Spec.Output == domain.VersionPath:
+			dest := domain.VersionFile(id)
+			if err := host.Publish(dest, v.Candidate); err == nil {
+				path = dest
+			} else {
+				result = domain.Pending
+			}
+		default:
+			result = domain.Pending // Existing user files have no exclusive write guarantee.
+		}
+		if result != nil {
+			state = result.Error()
+			dest := domain.CandidateFile(id)
+			if host.Publish(dest, v.Candidate) == nil {
+				candidate = dest
+			}
+		}
+		_, e := tx.Exec(ctx, "UPDATE bean_issues SET actual_path=$1,write_state=$2,candidate_path=$3 WHERE run_id=$4", path, state, candidate, id)
+		return e
+	})
+	if e == nil {
+		e = result
+	}
+	return v.Delivery, e
+}
+func (s *Store) Accept(ctx context.Context, id int, hash, actor string, host *project.Host) (domain.Delivery, error) {
+	v, e := s.change(ctx, id, func(tx pgx.Tx, v record) error {
+		if actor != v.Spec.Acceptor {
+			return domain.Denied
+		}
+		if !v.active {
+			return domain.Unapproved
+		}
+		if v.IssueState == "accepted" {
+			if hash != v.AcceptedHash {
+				return domain.BadArtifact
+			}
+			return nil
+		}
+		if v.RunState != "succeeded" || v.ActualPath == "" || host == nil {
+			return domain.Pending
+		}
+		if v.OutputHash != hash {
+			return domain.BadArtifact
+		}
+		b, e := host.Read(v.ActualPath)
+		if e != nil || !bytes.Equal(b, v.Candidate) {
+			return domain.Pending
+		}
+		if v.Spec.Output == domain.VersionPath {
+			current, e := host.Read(domain.Report)
+			if e != nil || domain.Hash(current) != v.InputHash {
+				return domain.Changed
+			}
+		}
+		if _, e = tx.Exec(ctx, "UPDATE bean_issues SET state='accepted',accepted_by=$1,accepted_digest=$2 WHERE run_id=$3", actor, hash, id); e != nil {
+			return e
+		}
+		return event(ctx, tx, v.Revision, id, "accepted", actor)
+	})
+	return v.Delivery, e
+}

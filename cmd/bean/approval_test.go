@@ -65,6 +65,7 @@ func database(t *testing.T) string {
 type fixture struct {
 	t                            *testing.T
 	root, dsn, owner, main, addr string
+	worker                       string
 	server                       *exec.Cmd
 }
 
@@ -84,6 +85,9 @@ func (f *fixture) start() {
 	f.server = exec.CommandContext(f.t.Context(), prog, "serve")
 	f.server.Dir = f.root
 	f.server.Env = []string{"BEAN_TEST_CLI=1", "BEAN_ADDR=127.0.0.1:0", "BEAN_DATABASE_URL=" + f.dsn, "BEAN_OWNER_TOKEN=" + f.owner, "BEAN_MAIN_TOKEN=" + f.main}
+	if f.worker != "" {
+		f.server.Env = append(f.server.Env, "BEAN_WORKER_TOKEN="+f.worker, "BEAN_PROJECT_ROOT="+f.root)
+	}
 	pipe, e := f.server.StderrPipe()
 	if e != nil {
 		f.t.Fatal(e)

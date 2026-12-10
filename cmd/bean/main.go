@@ -1,12 +1,10 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -14,12 +12,15 @@ import (
 	"os/signal"
 	"time"
 
+	"github.com/16deng/bean-agent/internal/client"
 	"github.com/16deng/bean-agent/internal/control"
 	"github.com/16deng/bean-agent/internal/domain"
+	fixed "github.com/16deng/bean-agent/internal/fixture"
+	"github.com/16deng/bean-agent/internal/project"
 	"github.com/16deng/bean-agent/internal/store/postgres"
 )
 
-const usage = "bean serve | draft TITLE main|owner | show REV | approve REV SHA256 | comment TEXT | delegate REV SHA256 | status"
+const usage = "bean serve | draft TITLE main|owner [version] | show REV | approve REV SHA256 | comment TEXT | delegate REV SHA256 | status | inbox | delivery RUN | open RUN | accept RUN SHA256 | publish RUN | fixture-main REV SHA256 | fixture-worker RUN"
 
 func main() {
 	if e := run(os.Args[1:]); e != nil {
@@ -53,43 +54,93 @@ func run(args []string) error {
 	if token == "" {
 		return errors.New("set BEAN_TOKEN for this client")
 	}
+	c := client.Client{Addr: a, Token: token}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	if args[0] == "open" && len(args) == 2 {
+		id, e := postgres.Revision(args[1])
+		if e != nil {
+			return e
+		}
+		var v domain.Inspection
+		if e = c.Value(ctx, "GET", fmt.Sprintf("/v1/threads/ledger/deliveries/%d", id), nil, &v); e != nil {
+			return e
+		}
+		if len(v.File) == 0 || domain.Hash(v.File) != v.OutputHash {
+			return domain.Pending
+		}
+		_, e = os.Stdout.Write(v.File)
+		return e
+	}
+	if args[0] == "fixture-main" || args[0] == "fixture-worker" {
+		if len(args) < 2 {
+			return errors.New(usage)
+		}
+		id, e := postgres.Revision(args[1])
+		if e != nil {
+			return e
+		}
+		var d domain.Delivery
+		switch {
+		case args[0] == "fixture-main" && len(args) == 3:
+			d, e = fixed.Main(ctx, c, domain.Selection{Revision: id, Digest: args[2]}, func(q domain.Delivery) error { return json.NewEncoder(os.Stdout).Encode(q) })
+		case args[0] == "fixture-worker" && len(args) == 2:
+			d, e = fixed.Worker(ctx, c, id)
+		default:
+			return errors.New(usage)
+		}
+		if e != nil {
+			var fault domain.Fault
+			if errors.As(e, &fault) {
+				_ = json.NewEncoder(os.Stdout).Encode(map[string]string{"error": string(fault)})
+			}
+			return e
+		}
+		return json.NewEncoder(os.Stdout).Encode(d)
+	}
 	method, path, body, e := request(args)
 	if e != nil {
 		return e
 	}
-	var b bytes.Buffer
-	if body != nil {
-		if e = json.NewEncoder(&b).Encode(body); e != nil {
-			return e
+	raw, e := c.Call(ctx, method, path, body)
+	if len(raw) > 0 {
+		if _, w := os.Stdout.Write(raw); w != nil {
+			return w
 		}
 	}
-	req, e := http.NewRequest(method, "http://"+a+path, &b)
-	if e != nil {
-		return e
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Content-Type", "application/json")
-	client := http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	res, e := client.Do(req)
-	if e != nil {
-		return errors.New("cannot reach local BeanAgent control")
-	}
-	defer res.Body.Close()
-	_, e = io.Copy(os.Stdout, io.LimitReader(res.Body, 1<<20))
-	if e != nil {
-		return e
-	}
-	if res.StatusCode/100 != 2 {
-		return fmt.Errorf("request failed (HTTP %d)", res.StatusCode)
-	}
-	return nil
+	return e
 }
 func request(args []string) (string, string, any, error) {
 	base := "/v1/plans/ledger/revisions"
 	switch args[0] {
 	case "draft":
-		if len(args) == 3 {
-			return "POST", base, domain.Spec{Path: domain.Report, Operation: domain.FirstLine, Title: args[1], Acceptor: args[2]}, nil
+		if len(args) == 3 || (len(args) == 4 && args[3] == "version") {
+			s := domain.Spec{Path: domain.Report, Operation: domain.FirstLine, Title: args[1], Acceptor: args[2]}
+			if len(args) == 4 {
+				s.Output = domain.VersionPath
+			}
+			return "POST", base, s, nil
+		}
+	case "inbox":
+		if len(args) == 1 {
+			return "GET", "/v1/threads/ledger/deliveries", nil, nil
+		}
+	case "delivery", "accept", "publish":
+		if len(args) < 2 {
+			break
+		}
+		id, e := postgres.Revision(args[1])
+		if e != nil {
+			return "", "", nil, e
+		}
+		if args[0] == "delivery" && len(args) == 2 {
+			return "GET", fmt.Sprintf("/v1/threads/ledger/deliveries/%d", id), nil, nil
+		}
+		if args[0] == "accept" && len(args) == 3 {
+			return "POST", fmt.Sprintf("/v1/runs/%d/accept", id), map[string]string{"sha256": args[2]}, nil
+		}
+		if args[0] == "publish" && len(args) == 2 {
+			return "POST", fmt.Sprintf("/v1/runs/%d/publish", id), nil, nil
 		}
 	case "show", "approve", "delegate":
 		if len(args) != 2 && len(args) != 3 {
@@ -130,9 +181,22 @@ func serve(a string) error {
 		return errors.New("cannot initialize BeanAgent database (check service configuration)")
 	}
 	defer s.Close()
-	h, e := control.New(s, os.Getenv("BEAN_OWNER_TOKEN"), os.Getenv("BEAN_MAIN_TOKEN"))
+	var host *project.Host
+	if path := os.Getenv("BEAN_PROJECT_ROOT"); path != "" {
+		host, e = project.Open(path)
+		if e != nil {
+			return errors.New("cannot open bound project directory")
+		}
+		defer host.Close()
+	}
+	h, e := control.New(s, os.Getenv("BEAN_OWNER_TOKEN"), os.Getenv("BEAN_MAIN_TOKEN"), os.Getenv("BEAN_WORKER_TOKEN"), host)
 	if e != nil {
 		return e
+	}
+	if host != nil {
+		if e = s.Bind(initCtx, host); e != nil {
+			return errors.New("database belongs to a different project or is unavailable")
+		}
 	}
 	srv := http.Server{Addr: a, Handler: http.TimeoutHandler(h, 10*time.Second, "timeout"), ReadTimeout: 10 * time.Second, WriteTimeout: 12 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
 	ln, e := net.Listen("tcp", a)

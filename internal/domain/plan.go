@@ -31,9 +31,13 @@ type Spec struct {
 	Operation string `json:"operation"`
 	Title     string `json:"title"`
 	Acceptor  string `json:"acceptor"`
+	Output    string `json:"output_path,omitempty"`
 }
 
 func (s Spec) Validate() error {
+	if s.Output != "" && s.Output != VersionPath {
+		return Invalid
+	}
 	if s.Path != Report || s.Operation != FirstLine || (s.Acceptor != "main" && s.Acceptor != "owner") || !utf8.ValidString(s.Title) || len(s.Title) > 256 || strings.TrimSpace(s.Title) == "" || strings.IndexFunc(s.Title, unicode.IsControl) >= 0 {
 		return Invalid
 	}

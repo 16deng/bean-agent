@@ -1,0 +1,14 @@
+//go:build !linux && !darwin
+
+package project
+
+import "github.com/16deng/bean-agent/internal/domain"
+
+type Host struct{}
+
+func (h *Host) Identity() string { return "" }
+
+func Open(string) (*Host, error)             { return nil, domain.Unavailable }
+func (h *Host) Close() error                 { return nil }
+func (h *Host) Read(string) ([]byte, error)  { return nil, domain.Unavailable }
+func (h *Host) Publish(string, []byte) error { return domain.Unavailable }

@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/16deng/bean-agent/internal/domain"
+	"github.com/16deng/bean-agent/internal/project"
 	"github.com/16deng/bean-agent/internal/store/postgres"
 )
 
@@ -19,13 +20,20 @@ type action func(http.ResponseWriter, *http.Request, string) (any, error)
 type handler struct {
 	store *postgres.Store
 	keys  map[string][32]byte
+	host  *project.Host
 }
 
-func New(s *postgres.Store, owner, main string) (http.Handler, error) {
+func New(s *postgres.Store, owner, main, worker string, host *project.Host) (http.Handler, error) {
 	if len(owner) < 32 || len(main) < 32 || owner == main {
 		return nil, errors.New("configure two distinct random tokens of at least 32 bytes")
 	}
-	h := handler{s, map[string][32]byte{"owner": sha256.Sum256([]byte(owner)), "main": sha256.Sum256([]byte(main))}}
+	h := handler{s, map[string][32]byte{"owner": sha256.Sum256([]byte(owner)), "main": sha256.Sum256([]byte(main))}, host}
+	if worker != "" || host != nil {
+		if len(worker) < 32 || worker == owner || worker == main {
+			return nil, errors.New("configure a separate random worker token of at least 32 bytes")
+		}
+		h.keys["worker"] = sha256.Sum256([]byte(worker))
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/plans/ledger/revisions", h.auth(201, h.draft))
 	mux.HandleFunc("GET /v1/plans/ledger/revisions/{rev}", h.auth(200, h.plan))
@@ -33,6 +41,13 @@ func New(s *postgres.Store, owner, main string) (http.Handler, error) {
 	mux.HandleFunc("POST /v1/threads/ledger/comments", h.auth(201, h.comment))
 	mux.HandleFunc("GET /v1/threads/ledger", h.auth(200, h.status))
 	mux.HandleFunc("POST /v1/runs", h.auth(201, h.run))
+	mux.HandleFunc("GET /v1/threads/ledger/deliveries", h.auth(200, h.inbox))
+	mux.HandleFunc("GET /v1/threads/ledger/deliveries/{run}", h.auth(200, h.inspect))
+	mux.HandleFunc("POST /v1/runs/{run}/accept", h.auth(200, h.accept))
+	mux.HandleFunc("POST /v1/runs/{run}/claim", h.route(200, true, h.claim))
+	mux.HandleFunc("POST /v1/runs/{run}/start", h.route(200, true, h.start))
+	mux.HandleFunc("POST /v1/runs/{run}/complete", h.route(200, true, h.complete))
+	mux.HandleFunc("POST /v1/runs/{run}/publish", h.route(200, true, h.publish))
 	return mux, nil
 }
 func jsonReply(w http.ResponseWriter, code int, v any) {
@@ -42,6 +57,9 @@ func jsonReply(w http.ResponseWriter, code int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 func (h handler) auth(success int, fn action) http.HandlerFunc {
+	return h.route(success, false, fn)
+}
+func (h handler) route(success int, worker bool, fn action) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		actor := ""
@@ -57,6 +75,10 @@ func (h handler) auth(success int, fn action) http.HandlerFunc {
 			jsonReply(w, 401, map[string]string{"error": "unauthenticated"})
 			return
 		}
+		if (actor == "worker") != worker {
+			jsonReply(w, 403, map[string]string{"error": string(domain.Denied)})
+			return
+		}
 		v, err := fn(w, r, actor)
 		if err != nil {
 			code, msg := 500, "internal_error"
@@ -70,7 +92,7 @@ func (h handler) auth(success int, fn action) http.HandlerFunc {
 					code = 403
 				case domain.Missing:
 					code = 404
-				case domain.Unapproved, domain.Stale:
+				case domain.Unapproved, domain.Stale, domain.Pending, domain.Changed, domain.WrongState, domain.BadArtifact:
 					code = 409
 				case domain.Unavailable:
 					code = 501
@@ -145,5 +167,5 @@ func (h handler) run(w http.ResponseWriter, r *http.Request, a string) (any, err
 	if e := input(w, r, &b); e != nil || b.Revision < 1 || b.Revision > 2147483647 || !validHash(b.Digest) {
 		return nil, domain.Invalid
 	}
-	return h.store.RequestRun(r.Context(), b)
+	return h.store.RequestRun(r.Context(), b, a, h.host)
 }

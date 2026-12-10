@@ -76,8 +76,8 @@ func readPlan(ctx context.Context, q queryer, rev int) (domain.Plan, error) {
 	var p domain.Plan
 	p.Spec.Path = domain.Report
 	p.Spec.Operation = domain.FirstLine
-	err := q.QueryRow(ctx, `SELECT r.revision,r.digest,r.title,r.acceptor,r.approved_by,r.approved_at,
-  COALESCE(t.active=r.revision,false) FROM bean_revisions r CROSS JOIN bean_thread t WHERE r.revision=$1`, rev).Scan(&p.Revision, &p.Digest, &p.Spec.Title, &p.Spec.Acceptor, &p.ApprovedBy, &p.ApprovedAt, &p.Active)
+	err := q.QueryRow(ctx, `SELECT r.revision,r.digest,r.title,r.acceptor,r.output_path,r.approved_by,r.approved_at,
+  COALESCE(t.active=r.revision,false) FROM bean_plan_revisions r CROSS JOIN bean_thread t WHERE r.revision=$1`, rev).Scan(&p.Revision, &p.Digest, &p.Spec.Title, &p.Spec.Acceptor, &p.Spec.Output, &p.ApprovedBy, &p.ApprovedAt, &p.Active)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = domain.Missing
 	}
@@ -96,7 +96,7 @@ func (s *Store) Draft(ctx context.Context, actor string, spec domain.Spec) (doma
 		if e := tx.QueryRow(ctx, "UPDATE bean_thread SET latest=latest+1 RETURNING latest").Scan(&rev); e != nil {
 			return e
 		}
-		if _, e := tx.Exec(ctx, "INSERT INTO bean_revisions(revision,title,acceptor,digest) VALUES ($1,$2,$3,$4)", rev, spec.Title, spec.Acceptor, spec.Digest()); e != nil {
+		if _, e := tx.Exec(ctx, "INSERT INTO bean_plan_revisions(revision,title,acceptor,digest,output_path) VALUES ($1,$2,$3,$4,$5)", rev, spec.Title, spec.Acceptor, spec.Digest(), spec.Output); e != nil {
 			return e
 		}
 		if _, e := tx.Exec(ctx, "INSERT INTO bean_events(kind,revision,actor) VALUES('drafted',$1,$2)", rev, actor); e != nil {
@@ -132,7 +132,7 @@ func (s *Store) Approve(ctx context.Context, actor string, sel domain.Selection)
 		if p.Revision != latest || p.ApprovedBy != nil {
 			return domain.Stale
 		}
-		if _, e = tx.Exec(ctx, "UPDATE bean_revisions SET approved_by=$1,approved_at=now() WHERE revision=$2", actor, p.Revision); e != nil {
+		if _, e = tx.Exec(ctx, "UPDATE bean_plan_revisions SET approved_by=$1,approved_at=now() WHERE revision=$2", actor, p.Revision); e != nil {
 			return e
 		}
 		if _, e = tx.Exec(ctx, "UPDATE bean_thread SET active=$1", p.Revision); e != nil {
@@ -162,17 +162,6 @@ func (s *Store) Status(ctx context.Context) (Summary, error) {
 	r := Summary{Thread: domain.Thread}
 	e := s.Pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM bean_runs),count(*) FILTER (WHERE kind='approved'),count(*) FILTER (WHERE kind='comment') FROM bean_events`).Scan(&r.Runs, &r.Approvals, &r.Comments)
 	return r, e
-}
-func (s *Store) RequestRun(ctx context.Context, sel domain.Selection) (any, error) {
-	p, e := s.Plan(ctx, sel.Revision)
-	if e != nil {
-		return nil, e
-	}
-	if e = p.Authorizes(sel); e != nil {
-		return nil, e
-	}
-	// BA-01 has no execution backend. Even an approved request cannot start a process.
-	return nil, domain.Unavailable
 }
 func Revision(v string) (int, error) {
 	n, e := strconv.Atoi(v)
