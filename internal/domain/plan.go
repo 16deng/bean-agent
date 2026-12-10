@@ -22,6 +22,7 @@ const (
 	Stale       Fault = "stale_revision"
 	Missing     Fault = "not_found"
 	Unavailable Fault = "execution_unavailable"
+	KeyConflict Fault = "idempotency_conflict"
 	Thread            = "ledger"
 	Report            = "reports/monthly.md"
 	FirstLine         = "replace_first_heading_only"

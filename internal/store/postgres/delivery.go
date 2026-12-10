@@ -28,11 +28,30 @@ func lockThread(ctx context.Context, tx pgx.Tx) error {
 	var id string
 	return tx.QueryRow(ctx, "SELECT id FROM bean_thread FOR UPDATE").Scan(&id)
 }
-func (s *Store) RequestRun(ctx context.Context, sel domain.Selection, actor string, host *project.Host) (domain.Delivery, error) {
+func (s *Store) RequestRun(ctx context.Context, sel domain.Selection, actor string, host *project.Host, key string) (domain.Delivery, error) {
 	var d domain.Delivery
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		if e := lockThread(ctx, tx); e != nil {
 			return e
+		}
+		// Replay the enqueue receipt even if work or approval has since advanced.
+		// Only a fresh request may read the project or create an issue.
+		if key != "" {
+			var firstActor string
+			var first domain.Selection
+			var raw []byte
+			e := tx.QueryRow(ctx, "SELECT actor,revision,plan_digest,receipt FROM bean_run_requests WHERE thread_id=$1 AND request_key=$2", domain.Thread, key).Scan(&firstActor, &first.Revision, &first.Digest, &raw)
+			switch {
+			case errors.Is(e, pgx.ErrNoRows):
+			case e != nil:
+				return e
+			case actor != firstActor:
+				return domain.Denied
+			case sel != first:
+				return domain.KeyConflict
+			default:
+				return json.Unmarshal(raw, &d)
+			}
 		}
 		p, e := readPlan(ctx, tx, sel.Revision)
 		if e != nil {
@@ -67,6 +86,14 @@ func (s *Store) RequestRun(ctx context.Context, sel domain.Selection, actor stri
 		}
 		result, e := lookup(ctx, tx, id)
 		d = result.Delivery
+		if e != nil || key == "" {
+			return e
+		}
+		raw, e := json.Marshal(d)
+		if e != nil {
+			return e
+		}
+		_, e = tx.Exec(ctx, "INSERT INTO bean_run_requests(thread_id,request_key,actor,revision,plan_digest,run_id,receipt) VALUES ($1,$2,$3,$4,$5,$6,$7)", domain.Thread, key, actor, sel.Revision, sel.Digest, id, raw)
 		return e
 	})
 	return d, err
