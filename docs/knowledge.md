@@ -18,3 +18,9 @@ bean show 1
 批准带笔记的方案后，照常运行 `bean live-code REV PLAN_SHA256`。领取时只交给工作机笔记摘要。只有当前已开工的尝试可以用只读工具 `bean_read_knowledge` 读取该 Run 获准的版本。控制端核对批准和身份，工作机核对回执及实际字节。更改原笔记或拟新草稿不会更换旧任务的知识；批准取代原授权的新方案后，旧尝试也不能再取原笔记。知识文本不增加工具权限。
 
 使用临时 PostgreSQL 运行 `sh scripts/test-postgres.sh go test -v -count=1 -run '^TestOnlyRunningAttemptReadsPinnedKnowledge$' ./cmd/bean`。在已有本机 Linux Codex 环境中，可用 `BEAN_TEST_KNOWLEDGE=1 BEAN_TEST_LIVE_CODING=1 sh scripts/test-postgres.sh go test -v -count=1 -run '^TestRealCodingTrial$' ./cmd/bean` 验证真实执行者按已选摘要查阅规则、运行 Go 红绿测试，再由测试主会话核对并签收。
+
+## K-03 按层取获准的字节
+
+工作机可向 `GET /v1/runs/{run}/attempts/{attempt}/knowledge/{hash}/layers/{level}?max_bytes=N` 请求标题、概要或全文。`title` 为首个非空行，`summary` 为标题后的第一个非空段落，`full` 为完整笔记。返回的内容保留原换行符。回执包含知识摘要、层名、这一层的 SHA-256 和实际 UTF-8 字节数。概要缺失时返回未找到。若整层不能放入本次字节上限，返回 `knowledge_budget_exceeded`，不会截断或改发全文。
+
+[分层读取测试](../cmd/bean/knowledge_layer_test.go)覆盖中文、CRLF、多行概要、缺失层、边界字节和错误尝试。

@@ -41,3 +41,26 @@ func knowledgeBytes(raw json.RawMessage) ([]byte, bool) {
 	b, err := base64.StdEncoding.Strict().DecodeString(s)
 	return b, err == nil && len(b) > 0 && len(b) <= domain.MaxKnowledgeBytes && utf8.Valid(b) && base64.StdEncoding.EncodeToString(b) == s
 }
+
+func (c Client) KnowledgeLayer(ctx context.Context, run int, attempt, hash, level string, limit int) (v domain.KnowledgeLayer, err error) {
+	if run < 1 || !domain.ValidRequestKey(attempt) || !domain.ValidDigest(hash) || !domain.ValidKnowledgeLevel(level) || limit < 0 || limit > domain.MaxKnowledgeBytes {
+		return v, domain.Invalid
+	}
+	path := fmt.Sprintf("/v1/runs/%d/attempts/%s/knowledge/%s/layers/%s?max_bytes=%d", run, attempt, hash, level, limit)
+	raw, err := c.call(ctx, "GET", path, nil, http.StatusOK)
+	if err != nil {
+		return v, err
+	}
+	var content json.RawMessage
+	if !utf8.Valid(raw) || !exactFields(raw, map[string]any{"run_id": &v.Run, "attempt_id": &v.Attempt, "knowledge_sha256": &v.Hash, "content": &content,
+		"level": &v.Level, "layer_sha256": &v.LayerHash, "bytes": &v.Bytes}) ||
+		v.Run != run || v.Attempt != attempt || v.Hash != hash || v.Level != level || v.Bytes < 1 || v.Bytes > limit {
+		return domain.KnowledgeLayer{}, domain.BadArtifact
+	}
+	b, ok := knowledgeBytes(content)
+	if !ok || len(b) != v.Bytes || domain.Hash(b) != v.LayerHash || (level == "full" && v.LayerHash != hash) {
+		return domain.KnowledgeLayer{}, domain.BadArtifact
+	}
+	v.Text = string(b)
+	return v, nil
+}
