@@ -1,0 +1,78 @@
+package control
+
+import (
+	"github.com/16deng/bean-agent/internal/domain"
+	"github.com/16deng/bean-agent/internal/store/postgres"
+	"net/http"
+)
+
+func runNumber(r *http.Request) (int, error) { return postgres.Revision(r.PathValue("run")) }
+func (h handler) inbox(_ http.ResponseWriter, r *http.Request, _ string) (any, error) {
+	ids, e := h.store.Inbox(r.Context())
+	return map[string]any{"thread_id": domain.Thread, "run_ids": ids}, e
+}
+func (h handler) inspect(_ http.ResponseWriter, r *http.Request, _ string) (any, error) {
+	id, e := runNumber(r)
+	if e != nil {
+		return nil, e
+	}
+	return h.store.Inspect(r.Context(), id, h.host)
+}
+func (h handler) claim(_ http.ResponseWriter, r *http.Request, _ string) (any, error) {
+	id, e := runNumber(r)
+	if e != nil {
+		return nil, e
+	}
+	return h.store.Claim(r.Context(), id)
+}
+func hashBody(w http.ResponseWriter, r *http.Request) (string, error) {
+	var b struct {
+		Hash string `json:"sha256"`
+	}
+	if e := input(w, r, &b); e != nil || !validHash(b.Hash) {
+		return "", domain.Invalid
+	}
+	return b.Hash, nil
+}
+func (h handler) start(w http.ResponseWriter, r *http.Request, _ string) (any, error) {
+	id, e := runNumber(r)
+	if e != nil {
+		return nil, e
+	}
+	hash, e := hashBody(w, r)
+	if e != nil {
+		return nil, e
+	}
+	return h.store.Start(r.Context(), id, hash)
+}
+func (h handler) complete(w http.ResponseWriter, r *http.Request, _ string) (any, error) {
+	id, e := runNumber(r)
+	if e != nil {
+		return nil, e
+	}
+	var b struct {
+		Candidate []byte `json:"candidate"`
+	}
+	if e = input(w, r, &b); e != nil {
+		return nil, e
+	}
+	return h.store.Complete(r.Context(), id, b.Candidate)
+}
+func (h handler) publish(_ http.ResponseWriter, r *http.Request, _ string) (any, error) {
+	id, e := runNumber(r)
+	if e != nil {
+		return nil, e
+	}
+	return h.store.Publish(r.Context(), id, h.host)
+}
+func (h handler) accept(w http.ResponseWriter, r *http.Request, a string) (any, error) {
+	id, e := runNumber(r)
+	if e != nil {
+		return nil, e
+	}
+	hash, e := hashBody(w, r)
+	if e != nil {
+		return nil, e
+	}
+	return h.store.Accept(r.Context(), id, hash, a, h.host)
+}

@@ -1,0 +1,151 @@
+//go:build linux || darwin
+
+// Package project uses only the selected report and deterministic delivery paths.
+package project
+
+import (
+	"bytes"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/16deng/bean-agent/internal/domain"
+	"golang.org/x/sys/unix"
+)
+
+type Host struct {
+	root     *os.File
+	identity string
+}
+
+func (h *Host) Identity() string { return h.identity }
+
+func Open(path string) (*Host, error) {
+	if !filepath.IsAbs(path) {
+		return nil, errors.New("BEAN_PROJECT_ROOT must be an absolute directory")
+	}
+	fd, e := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if e != nil {
+		return nil, e
+	}
+	var st unix.Stat_t
+	if e = unix.Fstat(fd, &st); e != nil {
+		_ = unix.Close(fd)
+		return nil, e
+	}
+	return &Host{os.NewFile(uintptr(fd), "project"), fmt.Sprintf("%d:%d", st.Dev, st.Ino)}, nil
+}
+func (h *Host) Close() error { return h.root.Close() }
+func (h *Host) parent(path string, create bool) (*os.File, string, error) {
+	if !filepath.IsLocal(path) || filepath.Clean(path) != path {
+		return nil, "", domain.Denied
+	}
+	parts := strings.Split(path, "/")
+	dir := h.root
+	for _, part := range parts[:len(parts)-1] {
+		if create {
+			if e := unix.Mkdirat(int(dir.Fd()), part, 0700); e != nil && !errors.Is(e, unix.EEXIST) {
+				if dir != h.root {
+					dir.Close()
+				}
+				return nil, "", e
+			}
+		}
+		fd, e := unix.Openat(int(dir.Fd()), part, unix.O_NOFOLLOW|unix.O_DIRECTORY|unix.O_RDONLY|unix.O_CLOEXEC, 0)
+		if dir != h.root {
+			dir.Close()
+		}
+		if e != nil {
+			return nil, "", e
+		}
+		dir = os.NewFile(uintptr(fd), "directory")
+	}
+	if dir == h.root {
+		return nil, "", domain.Denied
+	}
+	return dir, parts[len(parts)-1], nil
+}
+func read(dir *os.File, name string) ([]byte, error) {
+	fd, e := unix.Openat(int(dir.Fd()), name, unix.O_NOFOLLOW|unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if e != nil {
+		return nil, e
+	}
+	f := os.NewFile(uintptr(fd), "report")
+	defer f.Close()
+	var st unix.Stat_t
+	if e = unix.Fstat(fd, &st); e != nil {
+		return nil, e
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG || st.Nlink != 1 {
+		return nil, domain.Denied
+	}
+	b, e := io.ReadAll(io.LimitReader(f, domain.MaxReport+1))
+	if e != nil {
+		return nil, e
+	}
+	if len(b) > domain.MaxReport {
+		return nil, domain.Invalid
+	}
+	return b, nil
+}
+func (h *Host) Read(path string) ([]byte, error) {
+	dir, name, e := h.parent(path, false)
+	if e != nil {
+		return nil, e
+	}
+	defer dir.Close()
+	return read(dir, name)
+}
+
+// Publish never replaces an existing directory entry. Link a complete file and
+// verify the bytes under the requested name, including after a lost receipt.
+func (h *Host) Publish(path string, b []byte) error {
+	dir, name, e := h.parent(path, true)
+	if e != nil {
+		return e
+	}
+	defer dir.Close()
+	fd := int(dir.Fd())
+	tmp := ".bean-" + rand.Text()
+	n, e := unix.Openat(fd, tmp, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
+	if e != nil {
+		return e
+	}
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = unix.Unlinkat(fd, tmp, 0)
+		}
+	}()
+	f := os.NewFile(uintptr(n), "candidate")
+	_, e = f.Write(b)
+	if e == nil {
+		e = f.Sync()
+	}
+	ce := f.Close()
+	if e != nil {
+		return e
+	}
+	if ce != nil {
+		return ce
+	}
+	if e = unix.Linkat(fd, tmp, fd, name, 0); e != nil && !errors.Is(e, unix.EEXIST) {
+		return e
+	}
+	if e = unix.Unlinkat(fd, tmp, 0); e != nil {
+		return e
+	}
+	cleanup = false
+	if e = dir.Sync(); e != nil {
+		return e
+	}
+	got, e := read(dir, name)
+	if e != nil || !bytes.Equal(got, b) {
+		return domain.Pending
+	}
+	return nil
+}

@@ -1,0 +1,228 @@
+//go:build linux || darwin
+
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"crypto/rand"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"testing"
+
+	"github.com/16deng/bean-agent/internal/client"
+	"github.com/16deng/bean-agent/internal/domain"
+)
+
+const before = "# 账本导出\n\n金额合计 12.50。\n"
+const after = "# 三月账本导出\n\n金额合计 12.50。\n"
+const expectedHash = "bacf8a091cb8254d771e0e84dff728f1f3c006a96aa77fc91602f3da0e26c630"
+
+func titleProject(t *testing.T) *fixture {
+	t.Helper()
+	f := &fixture{t: t, root: t.TempDir(), dsn: database(t), owner: rand.Text() + rand.Text(), main: rand.Text() + rand.Text(), worker: rand.Text() + rand.Text()}
+	put(t, f.root, domain.Report, before)
+	put(t, f.root, "private/note.md", rand.Text())
+	f.start()
+	t.Cleanup(f.stop)
+	return f
+}
+func put(t *testing.T, root, path, body string) {
+	t.Helper()
+	p := filepath.Join(root, path)
+	if e := os.MkdirAll(filepath.Dir(p), 0700); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.WriteFile(p, []byte(body), 0600); e != nil {
+		t.Fatal(e)
+	}
+}
+func fileIs(t *testing.T, root, path, want string) {
+	t.Helper()
+	b, e := os.ReadFile(filepath.Join(root, path))
+	if e != nil || string(b) != want {
+		t.Fatalf("unexpected bytes in %s: %v", path, e)
+	}
+}
+func plan(t *testing.T, f *fixture, versioned bool) string {
+	t.Helper()
+	args := []string{"draft", "三月账本导出", "main"}
+	if versioned {
+		args = append(args, "version")
+	}
+	d := f.call(f.main, "", args...)
+	h := d["sha256"].(string)
+	f.call(f.owner, "", "approve", "1", h)
+	return h
+}
+func TestTwoFixturePrograms(t *testing.T) {
+	f := titleProject(t)
+	h := plan(t, f, true)
+	prog, e := os.Executable()
+	if e != nil {
+		t.Fatal(e)
+	}
+	// The main program stays alive independently while the worker processes its claim.
+	cmd := exec.CommandContext(t.Context(), prog, "fixture-main", "1", h)
+	cmd.Dir = t.TempDir()
+	cmd.Env = []string{"BEAN_TEST_CLI=1", "BEAN_TOKEN=" + f.main, "BEAN_ADDR=" + f.addr}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	pipe, e := cmd.StdoutPipe()
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = cmd.Start(); e != nil {
+		t.Fatal(e)
+	}
+	t.Cleanup(func() {
+		if cmd.ProcessState == nil {
+			cmd.Process.Kill()
+			cmd.Wait()
+		}
+	})
+	dec := json.NewDecoder(bufio.NewReader(pipe))
+	var queued, accepted domain.Delivery
+	if e = dec.Decode(&queued); e != nil || queued.RunState != "queued" || queued.IssueState != "open" {
+		t.Fatalf("queue: %+v %v", queued, e)
+	}
+	id := strconv.Itoa(queued.Run)
+	f.call(f.worker, "scope_denied", "delivery", id)
+	f.call(f.main, "scope_denied", "fixture-worker", id)
+	w := f.call(f.worker, "", "fixture-worker", id)
+	if w["write_state"] != "written" || w["run_state"] != "succeeded" {
+		t.Fatal(w)
+	}
+	if e = dec.Decode(&accepted); e != nil {
+		t.Fatalf("main: %v", e)
+	}
+	if e = cmd.Wait(); e != nil {
+		t.Fatalf("main: %v %s", e, stderr.String())
+	}
+	if accepted.Run != queued.Run || accepted.Issue != queued.Issue || accepted.AcceptedBy != "main" || accepted.IssueState != "accepted" || accepted.AcceptedHash != expectedHash || accepted.ActualPath != domain.VersionFile(queued.Run) {
+		t.Fatal(accepted)
+	}
+	fileIs(t, f.root, accepted.ActualPath, after)
+	fileIs(t, f.root, domain.Report, before)
+	display := exec.CommandContext(t.Context(), prog, "open", id)
+	display.Env = []string{"BEAN_TEST_CLI=1", "BEAN_TOKEN=" + f.main, "BEAN_ADDR=" + f.addr}
+	rendered, e := display.Output()
+	if e != nil || string(rendered) != after {
+		t.Fatalf("open did not read the delivered file: %v", e)
+	}
+	inbox := f.call(f.owner, "", "inbox")
+	if v := inbox["run_ids"].([]any); len(v) != 1 || v[0] != float64(queued.Run) {
+		t.Fatal(inbox)
+	}
+	if f.call(f.main, "", "status")["approval_count"] != 1.0 {
+		t.Fatal("duplicate approval")
+	}
+	f.stop()
+	f.start()
+	v := f.call(f.main, "", "delivery", id)
+	if v["accepted_by"] != "main" || v["candidate_sha256"] != expectedHash {
+		t.Fatal(v)
+	}
+	t.Logf("fixture-main + fixture-worker: thread=%s issue=%d run=%d input=%s file=%s sha256=%s signed_by=%s", accepted.Thread, accepted.Issue, accepted.Run, accepted.InputHash, accepted.ActualPath, accepted.AcceptedHash, accepted.AcceptedBy)
+	if parent := os.Getenv("BEAN_TEST_EVIDENCE_DIR"); parent != "" {
+		out, e := os.MkdirTemp(parent, "ba02-")
+		if e != nil {
+			t.Fatal(e)
+		}
+		record, e := json.MarshalIndent(map[string]any{"evidence": "fixture", "plan_sha256": h, "receipt": accepted}, "", "  ")
+		if e != nil {
+			t.Fatal(e)
+		}
+		put(t, out, accepted.ActualPath, string(rendered))
+		put(t, out, "receipt.json", string(record)+"\n")
+		t.Log("sanitized fixture evidence:", out)
+	}
+}
+func TestPreserveEditsAndCandidate(t *testing.T) {
+	f := titleProject(t)
+	h := plan(t, f, true)
+	f.call(f.main, "", "delegate", "1", h)
+	put(t, f.root, domain.Report, "# 我改过\n")
+	f.call(f.worker, "preimage_changed", "fixture-worker", "1")
+	v := f.call(f.main, "", "delivery", "1")
+	if v["issue_state"] != "awaiting_acceptance" || v["actual_path"] != nil || v["write_state"] != "preimage_changed" {
+		t.Fatal(v)
+	}
+	fileIs(t, f.root, domain.Report, "# 我改过\n")
+	fileIs(t, f.root, v["candidate_path"].(string), after)
+	f.call(f.main, "artifact_pending", "accept", "1", expectedHash)
+}
+func TestOriginalRequiredAndRefusal(t *testing.T) {
+	f := titleProject(t)
+	h := plan(t, f, false)
+	f.call(f.main, "", "delegate", "1", h)
+	f.call(f.worker, "artifact_pending", "fixture-worker", "1")
+	f.call(f.main, "artifact_pending", "accept", "1", expectedHash)
+	fileIs(t, f.root, domain.Report, before)
+	fileIs(t, f.root, domain.CandidateFile(1), after)
+	// Simulate the human reconciling the original after reviewing the independent candidate.
+	put(t, f.root, domain.Report, after)
+	f.call(f.worker, "", "publish", "1")
+	f.call(f.owner, "scope_denied", "accept", "1", expectedHash)
+	f.call(f.main, "artifact_mismatch", "accept", "1", domain.Hash([]byte(before)))
+	put(t, f.root, domain.Report, "# 另一处改动\n")
+	f.call(f.main, "artifact_pending", "accept", "1", expectedHash)
+	put(t, f.root, domain.Report, after)
+	a := f.call(f.main, "", "accept", "1", expectedHash)
+	if a["actual_path"] != domain.Report || a["accepted_by"] != "main" {
+		t.Fatal(a)
+	}
+}
+
+func TestSignedReceiptSurvivesNewApproval(t *testing.T) {
+	f := titleProject(t)
+	h := plan(t, f, true)
+	for _, id := range []string{"1", "2"} {
+		f.call(f.main, "", "delegate", "1", h)
+		f.call(f.worker, "", "fixture-worker", id)
+	}
+	first := f.call(f.main, "", "accept", "1", expectedHash)
+	next := f.call(f.main, "", "draft", "四月账本导出", "main", "version")
+	f.call(f.owner, "", "approve", "2", next["sha256"].(string))
+	back := f.call(f.main, "", "accept", "1", expectedHash)
+	a, _ := json.Marshal(first)
+	b, _ := json.Marshal(back)
+	if !bytes.Equal(a, b) {
+		t.Fatal("old receipt changed")
+	}
+	f.call(f.main, "artifact_mismatch", "accept", "1", domain.Hash(nil))
+	f.call(f.owner, "scope_denied", "accept", "1", expectedHash)
+	f.call(f.main, "plan_not_approved", "accept", "2", expectedHash)
+}
+func TestOccupiedOutputAndWrongWorkerResult(t *testing.T) {
+	f := titleProject(t)
+	h := plan(t, f, true)
+	f.call(f.main, "", "delegate", "1", h)
+	c := client.Client{Addr: f.addr, Token: f.worker}
+	ctx := t.Context()
+	var work domain.Work
+	var d domain.Delivery
+	if e := c.Value(ctx, "POST", "/v1/runs/1/claim", nil, &work); e != nil || string(work.Input) != before || work.InputHash != domain.Hash([]byte(before)) {
+		t.Fatal("selected bytes", e)
+	}
+	if _, e := c.Call(ctx, "POST", "/v1/runs/1/complete", map[string][]byte{"candidate": []byte(after)}); e != domain.WrongState {
+		t.Fatal(e)
+	}
+	if e := c.Value(ctx, "POST", "/v1/runs/1/start", map[string]string{"sha256": work.InputHash}, &d); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := c.Call(ctx, "POST", "/v1/runs/1/complete", map[string][]byte{"candidate": []byte("# bad\n")}); e != domain.BadArtifact {
+		t.Fatal(e)
+	}
+	if e := c.Value(ctx, "POST", "/v1/runs/1/complete", map[string][]byte{"candidate": []byte(after)}, &d); e != nil {
+		t.Fatal(e)
+	}
+	put(t, f.root, domain.VersionFile(1), "已有文件\n")
+	f.call(f.worker, "artifact_pending", "publish", "1")
+	f.call(f.main, "artifact_pending", "accept", "1", expectedHash)
+	fileIs(t, f.root, domain.VersionFile(1), "已有文件\n")
+	fileIs(t, f.root, domain.CandidateFile(1), after)
+}

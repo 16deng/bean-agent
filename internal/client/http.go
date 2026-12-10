@@ -1,0 +1,59 @@
+// Package client connects a single authenticated local client to the control service.
+package client
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"time"
+
+	"github.com/16deng/bean-agent/internal/domain"
+)
+
+type Client struct{ Addr, Token string }
+
+var httpClient = &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+func (c Client) Call(ctx context.Context, method, path string, body any) (json.RawMessage, error) {
+	var b bytes.Buffer
+	if body != nil {
+		if e := json.NewEncoder(&b).Encode(body); e != nil {
+			return nil, e
+		}
+	}
+	req, e := http.NewRequestWithContext(ctx, method, "http://"+c.Addr+path, &b)
+	if e != nil {
+		return nil, e
+	}
+	req.Header.Set("Authorization", "Bearer "+c.Token)
+	req.Header.Set("Content-Type", "application/json")
+	res, e := httpClient.Do(req)
+	if e != nil {
+		return nil, errors.New("cannot reach local BeanAgent control")
+	}
+	defer res.Body.Close()
+	raw, e := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	if e != nil {
+		return nil, e
+	}
+	if res.StatusCode/100 != 2 {
+		var f struct {
+			Error domain.Fault `json:"error"`
+		}
+		if json.Unmarshal(raw, &f) == nil && f.Error != "" {
+			return raw, f.Error
+		}
+		return nil, errors.New("invalid BeanAgent error response")
+	}
+	return raw, nil
+}
+func (c Client) Value(ctx context.Context, method, path string, body, out any) error {
+	b, e := c.Call(ctx, method, path, body)
+	if e != nil {
+		return e
+	}
+	return json.Unmarshal(b, out)
+}
