@@ -22,7 +22,7 @@ import (
 	"github.com/16deng/bean-agent/internal/store/postgres"
 )
 
-const usage = "bean serve | draft TITLE main|owner [version] | draft-code main|owner | show REV | approve REV SHA256 | live-code REV SHA256 [--scripted] | comment TEXT | delegate REV SHA256 [--key KEY] | status | inbox | delivery RUN | open RUN | open-late RUN OLD_ATTEMPT SHA256 | accept RUN SHA256 | publish RUN | retry-result RUN ATTEMPT | lost RUN ATTEMPT | retry-checked RUN ATTEMPT INPUT_SHA --stopped EVIDENCE | fixture-main REV SHA256 | fixture-worker RUN"
+const usage = "bean serve | draft TITLE main|owner [version] | draft-code main|owner | show REV | approve REV SHA256 | live-code REV SHA256 [--scripted] | resume-code RUN NEXT_ATTEMPT | comment TEXT | delegate REV SHA256 [--key KEY] | status | inbox | delivery RUN | open RUN | open-late RUN OLD_ATTEMPT SHA256 | accept RUN SHA256 | publish RUN | retry-result RUN ATTEMPT | lost RUN ATTEMPT | retry-checked RUN ATTEMPT INPUT_SHA --stopped EVIDENCE | fixture-main REV SHA256 | fixture-worker RUN"
 
 func main() {
 	if e := run(os.Args[1:]); e != nil {
@@ -75,7 +75,7 @@ func run(args []string) error {
 		}
 		return json.NewEncoder(os.Stdout).Encode(v)
 	}
-	if args[0] == "live-code" {
+	if args[0] == "live-code" || args[0] == "resume-code" {
 		return liveCode(args, c)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)

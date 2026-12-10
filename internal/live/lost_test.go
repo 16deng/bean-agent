@@ -71,7 +71,7 @@ func TestLauncherRecordsUncertainStart(t *testing.T) {
 			defer s.Close()
 			addr := strings.TrimPrefix(s.URL, "http://")
 			o := Options{Main: client.Client{Addr: addr, Token: "main"}, Worker: client.Client{Addr: addr, Token: "worker"}}
-			_, err := execute(t.Context(), o, 1, &journal{}, make(chan struct{}), make(chan struct{}))
+			_, err := execute(t.Context(), o, 1, nil, &journal{}, make(chan struct{}), make(chan struct{}))
 			if starts.Load() != 1 || err == nil {
 				t.Fatal(starts.Load(), err)
 			}
