@@ -1,0 +1,183 @@
+package postgres
+
+import (
+	"context"
+	"embed"
+	"errors"
+	"io/fs"
+	"path/filepath"
+	"strconv"
+
+	"github.com/16deng/bean-agent/internal/domain"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+//go:embed *.sql
+var migrations embed.FS
+
+type Store struct{ Pool *pgxpool.Pool }
+
+func Open(ctx context.Context, dsn string) (*Store, error) {
+	if dsn == "" {
+		return nil, errors.New("database configuration is missing")
+	}
+	p, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		return nil, err
+	}
+	s := &Store{Pool: p}
+	err = pgx.BeginFunc(ctx, p, func(tx pgx.Tx) error {
+		// Serialize migration discovery and application across simultaneous starts.
+		if _, e := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(1760123401)"); e != nil {
+			return e
+		}
+		if _, e := tx.Exec(ctx, "CREATE TABLE IF NOT EXISTS bean_migrations (name text PRIMARY KEY)"); e != nil {
+			return e
+		}
+		files, e := fs.Glob(migrations, "*.sql")
+		if e != nil {
+			return e
+		}
+		for _, f := range files {
+			var done bool
+			if e = tx.QueryRow(ctx, "SELECT EXISTS (SELECT FROM bean_migrations WHERE name=$1)", filepath.Base(f)).Scan(&done); e != nil {
+				return e
+			}
+			if done {
+				continue
+			}
+			b, e := migrations.ReadFile(f)
+			if e != nil {
+				return e
+			}
+			if _, e = tx.Exec(ctx, string(b)); e != nil {
+				return e
+			}
+			if _, e = tx.Exec(ctx, "INSERT INTO bean_migrations VALUES($1)", f); e != nil {
+				return e
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		p.Close()
+		return nil, err
+	}
+	return s, nil
+}
+func (s *Store) Close() { s.Pool.Close() }
+
+type queryer interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+func readPlan(ctx context.Context, q queryer, rev int) (domain.Plan, error) {
+	var p domain.Plan
+	p.Spec.Path = domain.Report
+	p.Spec.Operation = domain.FirstLine
+	err := q.QueryRow(ctx, `SELECT r.revision,r.digest,r.title,r.acceptor,r.approved_by,r.approved_at,
+  COALESCE(t.active=r.revision,false) FROM bean_revisions r CROSS JOIN bean_thread t WHERE r.revision=$1`, rev).Scan(&p.Revision, &p.Digest, &p.Spec.Title, &p.Spec.Acceptor, &p.ApprovedBy, &p.ApprovedAt, &p.Active)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = domain.Missing
+	}
+	return p, err
+}
+func (s *Store) Plan(ctx context.Context, rev int) (domain.Plan, error) {
+	return readPlan(ctx, s.Pool, rev)
+}
+func (s *Store) Draft(ctx context.Context, actor string, spec domain.Spec) (domain.Plan, error) {
+	var p domain.Plan
+	if err := spec.Validate(); err != nil {
+		return p, err
+	}
+	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		var rev int
+		if e := tx.QueryRow(ctx, "UPDATE bean_thread SET latest=latest+1 RETURNING latest").Scan(&rev); e != nil {
+			return e
+		}
+		if _, e := tx.Exec(ctx, "INSERT INTO bean_revisions(revision,title,acceptor,digest) VALUES ($1,$2,$3,$4)", rev, spec.Title, spec.Acceptor, spec.Digest()); e != nil {
+			return e
+		}
+		if _, e := tx.Exec(ctx, "INSERT INTO bean_events(kind,revision,actor) VALUES('drafted',$1,$2)", rev, actor); e != nil {
+			return e
+		}
+		var e error
+		p, e = readPlan(ctx, tx, rev)
+		return e
+	})
+	return p, err
+}
+func (s *Store) Approve(ctx context.Context, actor string, sel domain.Selection) (domain.Plan, error) {
+	var p domain.Plan
+	if actor != "owner" {
+		return p, domain.Denied
+	}
+	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		var latest int
+		if e := tx.QueryRow(ctx, "SELECT latest FROM bean_thread FOR UPDATE").Scan(&latest); e != nil {
+			return e
+		}
+		var e error
+		p, e = readPlan(ctx, tx, sel.Revision)
+		if e != nil {
+			return e
+		}
+		if p.Digest != sel.Digest {
+			return domain.Stale
+		}
+		if p.Active {
+			return nil
+		} // Reopening or repeating an approval preserves its first receipt.
+		if p.Revision != latest || p.ApprovedBy != nil {
+			return domain.Stale
+		}
+		if _, e = tx.Exec(ctx, "UPDATE bean_revisions SET approved_by=$1,approved_at=now() WHERE revision=$2", actor, p.Revision); e != nil {
+			return e
+		}
+		if _, e = tx.Exec(ctx, "UPDATE bean_thread SET active=$1", p.Revision); e != nil {
+			return e
+		}
+		if _, e = tx.Exec(ctx, "INSERT INTO bean_events(kind,revision,actor) VALUES('approved',$1,$2)", p.Revision, actor); e != nil {
+			return e
+		}
+		p, e = readPlan(ctx, tx, p.Revision)
+		return e
+	})
+	return p, err
+}
+func (s *Store) Comment(ctx context.Context, actor, body string) error {
+	_, e := s.Pool.Exec(ctx, "INSERT INTO bean_events(kind,actor,detail) VALUES('comment',$1,$2)", actor, body)
+	return e
+}
+
+type Summary struct {
+	Thread    string `json:"thread_id"`
+	Runs      int    `json:"run_count"`
+	Approvals int    `json:"approval_count"`
+	Comments  int    `json:"comment_count"`
+}
+
+func (s *Store) Status(ctx context.Context) (Summary, error) {
+	r := Summary{Thread: domain.Thread}
+	e := s.Pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM bean_runs),count(*) FILTER (WHERE kind='approved'),count(*) FILTER (WHERE kind='comment') FROM bean_events`).Scan(&r.Runs, &r.Approvals, &r.Comments)
+	return r, e
+}
+func (s *Store) RequestRun(ctx context.Context, sel domain.Selection) (any, error) {
+	p, e := s.Plan(ctx, sel.Revision)
+	if e != nil {
+		return nil, e
+	}
+	if e = p.Authorizes(sel); e != nil {
+		return nil, e
+	}
+	// BA-01 has no execution backend. Even an approved request cannot start a process.
+	return nil, domain.Unavailable
+}
+func Revision(v string) (int, error) {
+	n, e := strconv.Atoi(v)
+	if e != nil || n < 1 || n > 2147483647 {
+		return 0, domain.Invalid
+	}
+	return n, nil
+}
