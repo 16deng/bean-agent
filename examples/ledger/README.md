@@ -2,6 +2,8 @@
 
 这个 BA-09 样例按 `Asia/Shanghai` 的日历月份筛选账目，按输入顺序生成含本地日期、金额和备注的 UTF-8 CSV。输入使用带时区偏移的 RFC 3339 时间戳和以分计的有符号整数。金额固定输出两位小数。
 
+每条备注都按 UTF-8 校验。时间戳支持 UTC、[RFC 3339 规定的数字偏移](https://www.rfc-editor.org/rfc/rfc3339#section-5.6)及小数秒。使用 Go 能表示的时间点，闰秒输入会报错。
+
 在仓库根目录执行下面的命令，可从[两笔合成账目](testdata/transactions.csv)生成三月 CSV，并与[预期文件](testdata/2026-03.csv)逐字节比对。
 
 ```sh

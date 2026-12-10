@@ -5,10 +5,17 @@ import (
 	"encoding/csv"
 	"fmt"
 	"io"
+	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
+	"unicode/utf8"
 )
+
+// time.Parse also accepts nonstandard spellings and can normalize invalid
+// numeric offsets. Check the wire format before it picks the Shanghai date.
+var stamp = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt]([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]+)?([Zz]|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`)
 
 // ExportMonth writes the requested YYYY-MM as date,amount,note CSV in input order.
 // Input columns are timestamp (RFC 3339), amount_cents (signed integer), and note.
@@ -42,7 +49,13 @@ func ExportMonth(dst io.Writer, src io.Reader, month string) error {
 		if err != nil {
 			return fmt.Errorf("read record %d: %w", n, err)
 		}
-		at, err := time.Parse(time.RFC3339Nano, row[0])
+		if !utf8.ValidString(row[2]) {
+			return fmt.Errorf("record %d note is not UTF-8", n)
+		}
+		if !stamp.MatchString(row[0]) {
+			return fmt.Errorf("record %d has an invalid timestamp", n)
+		}
+		at, err := time.Parse(time.RFC3339Nano, strings.ToUpper(row[0]))
 		if err != nil {
 			return fmt.Errorf("record %d timestamp: %w", n, err)
 		}
