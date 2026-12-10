@@ -1,6 +1,10 @@
 # bean agent
 
-本仓库从文档起步。以下五份 aw v1.3 设计草案保留了原始名称和内容，供 bean agent 设计时参考。草案中的功能和验收用例不代表本项目已实现的能力。
+bean agent 是面向个人的终端 Agent 工作台。第一个试用目标是让用户批准后继续聊天，由主 Agent 自行派工，稍后在同一讨论中交回可签收的文件。
+
+[交付目标与逐项验收](docs/delivery-goals.md)说明第一个可试用结果、每项边界和通过条件。目前各项均待实测。
+
+以下五份 aw v1.3 设计草案保留了原始名称和内容，供 bean agent 设计时参考。
 
 - [产品需求](docs/references/aw-v1.3/aw-v1-product.md)
 - [技术架构](docs/references/aw-v1.3/aw-v1-architecture.md)
