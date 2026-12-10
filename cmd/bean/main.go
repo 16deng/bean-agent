@@ -22,7 +22,7 @@ import (
 	"github.com/16deng/bean-agent/internal/store/postgres"
 )
 
-const usage = "bean serve | draft TITLE main|owner [version] | draft-code main|owner | show REV | approve REV SHA256 | live-code REV SHA256 [--scripted] | comment TEXT | delegate REV SHA256 [--key KEY] | status | inbox | delivery RUN | open RUN | accept RUN SHA256 | publish RUN | retry-result RUN ATTEMPT | lost RUN ATTEMPT | retry-checked RUN ATTEMPT INPUT_SHA --stopped EVIDENCE | fixture-main REV SHA256 | fixture-worker RUN"
+const usage = "bean serve | draft TITLE main|owner [version] | draft-code main|owner | show REV | approve REV SHA256 | live-code REV SHA256 [--scripted] | comment TEXT | delegate REV SHA256 [--key KEY] | status | inbox | delivery RUN | open RUN | open-late RUN OLD_ATTEMPT SHA256 | accept RUN SHA256 | publish RUN | retry-result RUN ATTEMPT | lost RUN ATTEMPT | retry-checked RUN ATTEMPT INPUT_SHA --stopped EVIDENCE | fixture-main REV SHA256 | fixture-worker RUN"
 
 func main() {
 	if e := run(os.Args[1:]); e != nil {
@@ -80,6 +80,18 @@ func run(args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
+	if args[0] == "open-late" && len(args) == 4 {
+		id, err := postgres.Revision(args[1])
+		if err != nil {
+			return err
+		}
+		code, err := c.ArchivedCode(ctx, id, args[2], args[3])
+		if err != nil {
+			return err
+		}
+		_, err = os.Stdout.Write(code)
+		return err
+	}
 	if args[0] == "delegate" && len(args) == 5 && args[3] == "--key" {
 		n, err := postgres.Revision(args[1])
 		if err != nil {
