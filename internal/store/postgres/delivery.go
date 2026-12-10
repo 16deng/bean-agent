@@ -236,14 +236,15 @@ func (s *Store) Accept(ctx context.Context, id int, hash, actor string, host *pr
 		if actor != v.Spec.Acceptor {
 			return domain.Denied
 		}
-		if !v.active {
-			return domain.Unapproved
-		}
+		// A signed receipt is historical. Only a new acceptance needs a current approval.
 		if v.IssueState == "accepted" {
 			if hash != v.AcceptedHash {
 				return domain.BadArtifact
 			}
 			return nil
+		}
+		if !v.active {
+			return domain.Unapproved
 		}
 		if v.RunState != "succeeded" || v.ActualPath == "" || host == nil {
 			return domain.Pending

@@ -176,6 +176,27 @@ func TestOriginalRequiredAndRefusal(t *testing.T) {
 		t.Fatal(a)
 	}
 }
+
+func TestSignedReceiptSurvivesNewApproval(t *testing.T) {
+	f := titleProject(t)
+	h := plan(t, f, true)
+	for _, id := range []string{"1", "2"} {
+		f.call(f.main, "", "delegate", "1", h)
+		f.call(f.worker, "", "fixture-worker", id)
+	}
+	first := f.call(f.main, "", "accept", "1", expectedHash)
+	next := f.call(f.main, "", "draft", "四月账本导出", "main", "version")
+	f.call(f.owner, "", "approve", "2", next["sha256"].(string))
+	back := f.call(f.main, "", "accept", "1", expectedHash)
+	a, _ := json.Marshal(first)
+	b, _ := json.Marshal(back)
+	if !bytes.Equal(a, b) {
+		t.Fatal("old receipt changed")
+	}
+	f.call(f.main, "artifact_mismatch", "accept", "1", domain.Hash(nil))
+	f.call(f.owner, "scope_denied", "accept", "1", expectedHash)
+	f.call(f.main, "plan_not_approved", "accept", "2", expectedHash)
+}
 func TestOccupiedOutputAndWrongWorkerResult(t *testing.T) {
 	f := titleProject(t)
 	h := plan(t, f, true)
