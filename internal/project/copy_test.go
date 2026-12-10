@@ -95,3 +95,48 @@ func TestConflictingSaveRetainsCompleteStage(t *testing.T) {
 		t.Fatal("stage remained", err)
 	}
 }
+
+func TestCleanupAccountsForEveryStagedCopy(t *testing.T) {
+	root := t.TempDir()
+	h, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	dir := filepath.Join(root, "worker")
+	if err = os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path, stage := filepath.Join(dir, "candidate.go"), filepath.Join(dir, ".saving-candidate.go")
+	for _, tc := range []struct {
+		candidate, staging string
+		conflict           bool
+	}{
+		{"original", "original", false}, {"", "original", false}, {"manual", "original", true}, {"original", "manual", true}, {"", "partial", true},
+	} {
+		for n, value := range map[string]string{path: tc.candidate, stage: tc.staging} {
+			if value != "" {
+				if err = os.WriteFile(n, []byte(value), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		err = h.RemoveCopy("worker/candidate.go", []byte("original"))
+		if (err != nil) != tc.conflict {
+			t.Fatalf("%+v: %v", tc, err)
+		}
+		for n, value := range map[string]string{path: tc.candidate, stage: tc.staging} {
+			got, e := os.ReadFile(n)
+			if tc.conflict && value != "" {
+				if e != nil || string(got) != value {
+					t.Fatal("lost conflict", n, e)
+				}
+				if e = os.Remove(n); e != nil {
+					t.Fatal(e)
+				}
+			} else if !errors.Is(e, os.ErrNotExist) {
+				t.Fatal("uncleaned copy", n, e)
+			}
+		}
+	}
+}
