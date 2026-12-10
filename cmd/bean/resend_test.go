@@ -90,10 +90,11 @@ func TestRetrySavedCodingResult(t *testing.T) {
 		t.Fatalf("replay: %v %s", err, raw)
 	}
 	r.State = "already_applied"
-	if v.Receipt != r || v.Delivery.IssueState != "awaiting_acceptance" || v.Delivery.AcceptedBy != "" {
+	current := f.call(f.main, "", "delivery", "1")
+	if v.Receipt != r || current["issue_state"] != "awaiting_acceptance" || current["accepted_by"] != nil {
 		t.Fatal("receipt or business state changed", v.Receipt)
 	}
-	fileIs(t, f.root, v.Delivery.ActualPath, string(code))
+	fileIs(t, f.root, v.Write.Path, string(code))
 	fileIs(t, f.root, coding.Path, string(job.Input))
 	if _, err := box.Load(key); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("unresolved pending file", err)
@@ -108,4 +109,19 @@ func TestRetrySavedCodingResult(t *testing.T) {
 		t.Fatal(delivered, accepted, err)
 	}
 	t.Logf("attempt=%s first=applied replay=%s sha256=%s delivered=%d accepted=%d", key.Attempt, v.Receipt.State, p.Hash, delivered, accepted)
+	// Simulate another worker process still holding the acknowledged bytes.
+	if _, err := box.Save(key, code); err != nil {
+		t.Fatal(err)
+	}
+	f.call(f.main, "", "accept", "1", p.Hash)
+	put(t, f.root, v.Write.Path, "// edited after signing\n")
+	if msg, err := retry(f.addr); err == nil || !strings.Contains(string(msg), string(domain.Changed)) {
+		t.Fatalf("expected changed signed file: %v %s", err, msg)
+	}
+	kept()
+	fileIs(t, f.root, v.Write.Path, "// edited after signing\n")
+	// The signature still attests to the earlier bytes.
+	if got := f.call(f.main, "", "delivery", "1"); got["accepted_sha256"] != p.Hash || got["actual_file"] != nil {
+		t.Fatal(got)
+	}
 }
