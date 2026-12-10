@@ -55,10 +55,10 @@ func (b *Box) Save(k Key, code []byte) (Pending, error) {
 		return Pending{}, domain.Invalid
 	}
 	hash := domain.Hash(code)
-	if err = b.files.Publish(dir+"/sha256", []byte(hash)); err != nil {
+	if err = b.files.SaveCopy(dir+"/sha256", []byte(hash)); err != nil {
 		return Pending{}, err
 	}
-	if err = b.files.Publish(dir+"/candidate.go", code); err != nil {
+	if err = b.files.SaveCopy(dir+"/candidate.go", code); err != nil {
 		return Pending{}, err
 	}
 	return b.Load(k)
@@ -68,11 +68,11 @@ func (b *Box) Load(k Key) (Pending, error) {
 	if err != nil {
 		return Pending{}, err
 	}
-	hash, err := b.files.Read(dir + "/sha256")
+	hash, err := b.files.ReadCopy(dir + "/sha256")
 	if err != nil {
 		return Pending{}, err
 	}
-	code, err := b.files.Read(dir + "/candidate.go")
+	code, err := b.files.ReadCopy(dir + "/candidate.go")
 	if err != nil {
 		return Pending{}, err
 	}
@@ -90,7 +90,7 @@ func (b *Box) Confirm(p Pending, r domain.ResultReceipt) error {
 		r.Hash != p.Hash || !domain.ValidDigest(r.Hash) || domain.Hash(p.Code) != p.Hash {
 		return domain.BadArtifact
 	}
-	manifest, err := b.files.Read(dir + "/sha256")
+	manifest, err := b.files.ReadCopy(dir + "/sha256")
 	if err != nil {
 		return err
 	}

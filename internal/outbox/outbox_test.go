@@ -78,3 +78,73 @@ func TestPendingCodeSurvivesUntilMatchingReceipt(t *testing.T) {
 	}
 	t.Logf("reopened Run 1/%s at %s; unsuitable receipts retained the bytes; confirmed %s removed only the candidate", p.Attempt, p.Hash, ack.State)
 }
+
+func TestInterruptedLocalWritesAndCleanup(t *testing.T) {
+	root := t.TempDir()
+	k := Key{1, "interrupted"}
+	dir := filepath.Join(root, "pending", "run-1", k.Attempt)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	code := coding.Baseline
+	temp := filepath.Join(dir, ".saving-candidate.go")
+	// Process exited midway through writing its private, unpublished file.
+	if err := os.WriteFile(temp, code[:8], 0600); err != nil {
+		t.Fatal(err)
+	}
+	b, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	p, err := b.Save(k, code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = os.Lstat(temp); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("left interrupted write", err)
+	}
+	candidate := filepath.Join(dir, "candidate.go")
+	capture := filepath.Join(dir, ".ack-candidate.go")
+	ack := domain.ResultReceipt{Run: k.Run, Attempt: k.Attempt, Hash: p.Hash, State: "applied"}
+	// The confirmation process exited between moving the file and unlinking it.
+	if err = os.Rename(candidate, capture); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := b.Load(k); err != nil || !bytes.Equal(got.Code, code) {
+		t.Fatal("capture not recovered", err)
+	}
+	if err = os.Rename(candidate, capture); err != nil {
+		t.Fatal(err)
+	}
+	if err = b.Confirm(p, ack); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{capture, candidate} {
+		if _, err = os.Lstat(name); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("hidden confirmed file", err)
+		}
+	}
+	// A replaced entry must survive if it was captured just before interruption.
+	edited := []byte("locally edited")
+	if err = os.WriteFile(capture, edited, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = b.Confirm(p, ack); !errors.Is(err, domain.Changed) {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(candidate); err != nil || !bytes.Equal(got, edited) {
+		t.Fatal("lost local edit", err)
+	}
+	if err = os.WriteFile(capture, code, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = b.Load(k); !errors.Is(err, domain.Changed) {
+		t.Fatal("two occupied names were not reported", err)
+	}
+	for _, name := range []string{capture, candidate} {
+		if _, err = os.Lstat(name); err != nil {
+			t.Fatal("lost conflicting file", err)
+		}
+	}
+}
