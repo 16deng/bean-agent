@@ -260,8 +260,20 @@ func (s *Store) Inbox(ctx context.Context) ([]int, error) {
 	return ids, rows.Err()
 }
 func (s *Store) Publish(ctx context.Context, id int, host *project.Host) (domain.Delivery, error) {
+	return s.publish(ctx, id, host, "", "")
+}
+
+func (s *Store) publish(ctx context.Context, id int, host *project.Host, attempt, hash string) (domain.Delivery, error) {
 	var result error
 	v, e := s.change(ctx, id, func(tx pgx.Tx, v record) error {
+		if attempt != "" {
+			if v.Attempt != attempt {
+				return domain.WrongAttempt
+			}
+			if v.Spec.Operation != coding.Operation || v.OutputHash != hash {
+				return domain.BadArtifact
+			}
+		}
 		if !v.active {
 			return domain.Unapproved
 		}
@@ -306,7 +318,33 @@ func (s *Store) Publish(ctx context.Context, id int, host *project.Host) (domain
 	if e == nil {
 		e = result
 	}
+	if e == nil && attempt != "" {
+		if host == nil || v.WriteState != "written" || v.ActualPath != domain.CodingFile(id) {
+			return domain.Delivery{}, domain.Pending
+		}
+		original, err := host.Read(v.Spec.Path)
+		if err != nil || !bytes.Equal(original, v.Input) {
+			return domain.Delivery{}, domain.Changed
+		}
+		actual, err := host.Read(v.ActualPath)
+		if err != nil || !bytes.Equal(actual, v.Candidate) || domain.Hash(actual) != hash {
+			return domain.Delivery{}, domain.Changed
+		}
+	}
 	return v.Delivery, e
+}
+
+// PublishResult acknowledges the bytes read at the approved path, including
+// when a previous write has already been signed and its receipt is historical.
+func (s *Store) PublishResult(ctx context.Context, id int, host *project.Host, attempt, hash string) (domain.WriteReceipt, error) {
+	if !domain.ValidRequestKey(attempt) || !domain.ValidDigest(hash) {
+		return domain.WriteReceipt{}, domain.Invalid
+	}
+	d, err := s.publish(ctx, id, host, attempt, hash)
+	if err != nil {
+		return domain.WriteReceipt{}, err
+	}
+	return domain.WriteReceipt{Run: d.Run, Attempt: d.Attempt, Hash: d.OutputHash, Path: d.ActualPath}, nil
 }
 func (s *Store) Accept(ctx context.Context, id int, hash, actor string, host *project.Host) (domain.Delivery, error) {
 	v, e := s.change(ctx, id, func(tx pgx.Tx, v record) error {
