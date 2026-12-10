@@ -1,0 +1,183 @@
+//go:build linux || darwin
+
+package main
+
+import (
+	"bytes"
+	"encoding/base64"
+	"fmt"
+	"testing"
+
+	"github.com/16deng/bean-agent/internal/client"
+	"github.com/16deng/bean-agent/internal/coding"
+	"github.com/16deng/bean-agent/internal/domain"
+	"github.com/jackc/pgx/v5"
+)
+
+func publishReviewVersion(t *testing.T, f *fixture, id string, expr string) (string, string) {
+	t.Helper()
+	c := client.Client{Addr: f.addr, Token: f.worker}
+	ctx := t.Context()
+	path := "/v1/runs/" + id + "/"
+	var w domain.Work
+	if err := c.Value(ctx, "POST", path+"claim", nil, &w); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Call(ctx, "POST", path+"start", map[string]string{"sha256": w.InputHash}); err != nil {
+		t.Fatal(err)
+	}
+	candidate := bytes.Replace(w.Input, []byte("day > start && day <= next"), []byte(expr), 1)
+	if _, err := c.Call(ctx, "POST", path+"complete", map[string][]byte{"candidate": candidate}); err != nil {
+		t.Fatal(err)
+	}
+	f.call(f.worker, "", "publish", id)
+	return w.Attempt, domain.Hash(candidate)
+}
+func TestReviewOwnerWorkflow(t *testing.T) {
+	f := codingProject(t)
+	draft := f.call(f.main, "", "draft-code", "main", "--review-owner")
+	planHash := draft["sha256"].(string)
+	if draft["spec"].(map[string]any)["reviewer"] != "owner" || planHash == domain.CodingSpec("main").Digest() {
+		t.Fatal("reviewer was not frozen")
+	}
+	f.call(f.main, "plan_not_approved", "delegate", "1", planHash)
+	f.call(f.owner, "", "approve", "1", planHash)
+	db, err := pgx.Connect(t.Context(), f.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close(t.Context())
+	for _, view := range []string{"bean_task_specs", "bean_specs", "bean_plan_revisions", "bean_revisions"} {
+		var count int
+		if err = db.QueryRow(t.Context(), "SELECT count(*) FROM "+view+" WHERE revision=1").Scan(&count); err != nil || count != 0 {
+			t.Fatalf("old service view %s can expose review-scoped plan: %v %d", view, err, count)
+		}
+	}
+	for _, id := range []string{"1", "2"} {
+		f.call(f.main, "", "delegate", "1", planHash)
+		attempt, hash := publishReviewVersion(t, f, id, "day >= start && day < next")
+		f.call(f.main, "review_required", "accept", id, hash)
+		for _, key := range []string{f.main, f.worker} {
+			f.call(key, "scope_denied", "review-input", id, attempt, hash)
+			f.call(key, "scope_denied", "review", id, attempt, hash, "approved", "reason", "checks")
+		}
+		f.call(f.owner, "stale_revision", "review-input", id, "wrong", hash)
+		f.call(f.owner, "stale_revision", "review-input", id, attempt, domain.Hash(nil))
+		input := f.call(f.owner, "", "review-input", id, attempt, hash)
+		code, e := base64.StdEncoding.DecodeString(input["candidate"].(string))
+		if e != nil || domain.Hash(code) != hash || fmt.Sprint(input["goal"]) != coding.Goal || input["test_suite_sha256"] != coding.SuiteHash() || input["knowledge_text"] != nil {
+			t.Fatal("incomplete or overbroad review input", e)
+		}
+		decision := "approved"
+		if id == "1" {
+			decision = "changes_requested"
+		}
+		f.call(f.owner, "invalid_request", "review", id, attempt, hash, decision, " ", "tests")
+		review := f.call(f.owner, "", "review", id, attempt, hash, decision, "looked at this version", "Go suite")
+		f.call(f.owner, "", "review", id, attempt, hash, decision, "looked at this version", "Go suite")
+		f.call(f.owner, "idempotency_conflict", "review", id, attempt, hash, decision, "changed reason", "Go suite")
+		if review["candidate_sha256"] != hash || review["attempt_id"] != attempt {
+			t.Fatal(review)
+		}
+		if id == "1" {
+			f.call(f.main, "review_required", "accept", id, hash)
+			if f.call(f.main, "", "status")["run_count"] != 1.0 {
+				t.Fatal("review dispatched work")
+			}
+			f.stop()
+			f.start()
+			if f.call(f.main, "", "review-status", id)["verdict"] != "changes_requested" {
+				t.Fatal("lost rejection")
+			}
+		} else {
+			f.call(f.owner, "scope_denied", "accept", id, hash)
+			if f.call(f.main, "", "accept", id, hash)["accepted_sha256"] != hash {
+				t.Fatal("unsigned delivery")
+			}
+		}
+	}
+}
+
+func TestReworkPreservesIssueAndExactVersions(t *testing.T) {
+	f := codingProject(t)
+	draft := f.call(f.main, "", "draft-code", "main", "--review-owner")
+	planSHA := draft["sha256"].(string)
+	f.call(f.owner, "", "approve", "1", planSHA)
+	first := f.call(f.main, "", "delegate", "1", planSHA)
+	attemptA, hashA := publishReviewVersion(t, f, "1", "!(day < start || day >= next)")
+	f.call(f.main, "invalid_state", "rework", "1", attemptA, hashA)
+	f.call(f.owner, "", "review", "1", attemptA, hashA, "changes_requested", "use the direct half-open bound expression", "review of the published A source")
+	f.call(f.owner, "scope_denied", "rework", "1", attemptA, hashA)
+	f.call(f.worker, "scope_denied", "rework", "1", attemptA, hashA)
+	f.call(f.main, "stale_revision", "rework", "1", "wrong", hashA)
+	f.call(f.main, "", "comment", "please correct the expression")
+	if f.call(f.main, "", "status")["run_count"] != 1.0 {
+		t.Fatal("review or comment requested execution")
+	}
+	results := make(chan struct {
+		receipt domain.Delivery
+		err     error
+	}, 2)
+	for range 2 {
+		go func() {
+			var d domain.Delivery
+			e := (client.Client{Addr: f.addr, Token: f.main}).Value(t.Context(), "POST", "/v1/threads/ledger/deliveries/1/rework", map[string]string{"attempt_id": attemptA, "candidate_sha256": hashA}, &d)
+			results <- struct {
+				receipt domain.Delivery
+				err     error
+			}{d, e}
+		}()
+	}
+	var next domain.Delivery
+	for range 2 {
+		r := <-results
+		if r.err != nil || r.receipt.Run != 2 || r.receipt.Issue != int(first["issue_id"].(float64)) || r.receipt.RunState != "queued" || r.receipt.InputHash != first["input_sha256"] {
+			t.Fatal(r)
+		}
+		next = r.receipt
+	}
+	f.call(f.main, "plan_not_approved", "accept", "1", hashA)
+	f.call(f.worker, "plan_not_approved", "publish", "1")
+	attemptB, hashB := publishReviewVersion(t, f, "2", "day >= start && day < next")
+	if attemptA == attemptB || hashA == hashB {
+		t.Fatal("expected two distinct versions")
+	}
+	f.call(f.main, "review_required", "accept", "2", hashB)
+	f.call(f.owner, "stale_revision", "review", "2", attemptA, hashA, "approved", "old review", "old evidence")
+	f.call(f.owner, "", "review", "2", attemptB, hashB, "approved", "direct bounds verified", "source B and real Go tests")
+	f.call(f.main, "", "accept", "2", hashB)
+	f.stop()
+	f.start()
+	for _, id := range []string{"1", "2"} {
+		history := f.call(f.main, "", "review-versions", id)
+		versions := history["versions"].([]any)
+		if len(versions) != 2 || history["issue_id"] != first["issue_id"] {
+			t.Fatal(history)
+		}
+		a := versions[0].(map[string]any)
+		b := versions[1].(map[string]any)
+		if a["verdict"] != "changes_requested" || a["reason"] != "use the direct half-open bound expression" || a["candidate_sha256"] != hashA || b["verdict"] != "approved" || b["candidate_sha256"] != hashB || b["issue_state"] != "accepted" {
+			t.Fatal(history)
+		}
+		v := f.call(f.main, "", "delivery", id)
+		data, err := base64.StdEncoding.DecodeString(v["actual_file"].(string))
+		if err != nil || v["actual_path"] == "" || domain.Hash(data) != v["candidate_sha256"] {
+			t.Fatal(id, err)
+		}
+	}
+	replay := f.call(f.main, "", "rework", "1", attemptA, hashA)
+	if replay["run_id"] != float64(next.Run) || replay["run_state"] != "queued" {
+		t.Fatal(replay)
+	}
+	db, err := pgx.Connect(t.Context(), f.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close(t.Context())
+	var issues, runs, enqueues, reviews, signs int
+	err = db.QueryRow(t.Context(), "SELECT (SELECT count(*) FROM bean_issues),(SELECT count(*) FROM bean_runs),(SELECT count(*) FROM bean_events WHERE kind='queued'),(SELECT count(*) FROM bean_reviews),(SELECT count(*) FROM bean_events WHERE kind='accepted')").Scan(&issues, &runs, &enqueues, &reviews, &signs)
+	if err != nil || issues != 1 || runs != 2 || enqueues != 2 || reviews != 2 || signs != 1 {
+		t.Fatal(issues, runs, enqueues, reviews, signs, err)
+	}
+	t.Logf("same issue %v: two runs, two reviews, one signature; A %s, B %s", first["issue_id"], hashA, hashB)
+}
