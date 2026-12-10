@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"strings"
 	"time"
 
 	"github.com/16deng/bean-agent/internal/client"
@@ -20,7 +21,7 @@ import (
 	"github.com/16deng/bean-agent/internal/store/postgres"
 )
 
-const usage = "bean serve | draft TITLE main|owner [version] | show REV | approve REV SHA256 | comment TEXT | delegate REV SHA256 | status | inbox | delivery RUN | open RUN | accept RUN SHA256 | publish RUN | fixture-main REV SHA256 | fixture-worker RUN"
+const usage = "bean serve | draft TITLE main|owner [version] | draft-code main|owner | show REV | approve REV SHA256 | live-code REV SHA256 [--scripted] | comment TEXT | delegate REV SHA256 | status | inbox | delivery RUN | open RUN | accept RUN SHA256 | publish RUN | fixture-main REV SHA256 | fixture-worker RUN"
 
 func main() {
 	if e := run(os.Args[1:]); e != nil {
@@ -55,6 +56,9 @@ func run(args []string) error {
 		return errors.New("set BEAN_TOKEN for this client")
 	}
 	c := client.Client{Addr: a, Token: token}
+	if args[0] == "live-code" {
+		return liveCode(args, c)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	if args[0] == "open" && len(args) == 2 {
@@ -113,6 +117,10 @@ func run(args []string) error {
 func request(args []string) (string, string, any, error) {
 	base := "/v1/plans/ledger/revisions"
 	switch args[0] {
+	case "draft-code":
+		if len(args) == 2 {
+			return "POST", base, domain.CodingSpec(args[1]), nil
+		}
 	case "draft":
 		if len(args) == 3 || (len(args) == 4 && args[3] == "version") {
 			s := domain.Spec{Path: domain.Report, Operation: domain.FirstLine, Title: args[1], Acceptor: args[2]}
@@ -198,7 +206,16 @@ func serve(a string) error {
 			return errors.New("database belongs to a different project or is unavailable")
 		}
 	}
-	srv := http.Server{Addr: a, Handler: http.TimeoutHandler(h, 10*time.Second, "timeout"), ReadTimeout: 10 * time.Second, WriteTimeout: 12 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
+	normal := http.TimeoutHandler(h, 10*time.Second, "timeout")
+	grade := http.TimeoutHandler(h, 160*time.Second, "timeout")
+	timed := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "POST" && strings.HasPrefix(r.URL.Path, "/v1/runs/") && strings.HasSuffix(r.URL.Path, "/complete") {
+			grade.ServeHTTP(w, r)
+			return
+		}
+		normal.ServeHTTP(w, r)
+	})
+	srv := http.Server{Addr: a, Handler: timed, ReadTimeout: 10 * time.Second, WriteTimeout: 162 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
 	ln, e := net.Listen("tcp", a)
 	if e != nil {
 		return e

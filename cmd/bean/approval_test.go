@@ -87,6 +87,12 @@ func (f *fixture) start() {
 	f.server.Env = []string{"BEAN_TEST_CLI=1", "BEAN_ADDR=127.0.0.1:0", "BEAN_DATABASE_URL=" + f.dsn, "BEAN_OWNER_TOKEN=" + f.owner, "BEAN_MAIN_TOKEN=" + f.main}
 	if f.worker != "" {
 		f.server.Env = append(f.server.Env, "BEAN_WORKER_TOKEN="+f.worker, "BEAN_PROJECT_ROOT="+f.root)
+		if g, e := exec.LookPath("go"); e == nil {
+			f.server.Env = append(f.server.Env, "BEAN_GO="+g)
+		}
+		if cache, e := os.UserCacheDir(); e == nil {
+			f.server.Env = append(f.server.Env, "BEAN_GO_CACHE="+filepath.Join(cache, "go-build"))
+		}
 	}
 	pipe, e := f.server.StderrPipe()
 	if e != nil {

@@ -3,7 +3,10 @@ package postgres
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"github.com/16deng/bean-agent/internal/coding"
 
 	"github.com/16deng/bean-agent/internal/domain"
 	"github.com/16deng/bean-agent/internal/project"
@@ -45,7 +48,11 @@ func (s *Store) RequestRun(ctx context.Context, sel domain.Selection, actor stri
 		if e != nil {
 			return domain.Pending
 		}
-		if _, e = domain.EditHeading(src, p.Spec.Title); e != nil {
+		if p.Spec.Operation == coding.Operation {
+			if !bytes.Equal(src, coding.Baseline) {
+				return domain.Changed
+			}
+		} else if _, e = domain.EditHeading(src, p.Spec.Title); e != nil {
 			return e
 		}
 		var id int
@@ -73,11 +80,13 @@ type record struct {
 func lookup(ctx context.Context, q queryer, id int) (record, error) {
 	var v record
 	v.Thread = domain.Thread
-	v.Spec.Path = domain.Report
-	v.Spec.Operation = domain.FirstLine
+	var grade []byte
 	err := q.QueryRow(ctx, `SELECT r.id,i.id,r.revision,r.state,i.state,r.input_digest,coalesce(r.candidate_digest,''),i.candidate_path,i.actual_path,i.write_state,coalesce(i.accepted_by,''),coalesce(i.accepted_digest,''),
-  r.input_body,r.candidate,p.title,p.acceptor,p.output_path,coalesce(t.active=p.revision,false)
-  FROM bean_runs r JOIN bean_issues i ON i.run_id=r.id JOIN bean_plan_revisions p ON p.revision=r.revision CROSS JOIN bean_thread t WHERE r.id=$1`, id).Scan(&v.Run, &v.Issue, &v.Revision, &v.RunState, &v.IssueState, &v.InputHash, &v.OutputHash, &v.CandidatePath, &v.ActualPath, &v.WriteState, &v.AcceptedBy, &v.AcceptedHash, &v.Input, &v.Candidate, &v.Spec.Title, &v.Spec.Acceptor, &v.Spec.Output, &v.active)
+  r.input_body,r.candidate,p.title,p.acceptor,p.output_path,coalesce(t.active=p.revision,false),p.source_path,p.operation,p.goal,p.suite_digest,r.test_result
+  FROM bean_runs r JOIN bean_issues i ON i.run_id=r.id JOIN bean_specs p ON p.revision=r.revision CROSS JOIN bean_thread t WHERE r.id=$1`, id).Scan(&v.Run, &v.Issue, &v.Revision, &v.RunState, &v.IssueState, &v.InputHash, &v.OutputHash, &v.CandidatePath, &v.ActualPath, &v.WriteState, &v.AcceptedBy, &v.AcceptedHash, &v.Input, &v.Candidate, &v.Spec.Title, &v.Spec.Acceptor, &v.Spec.Output, &v.active, &v.Spec.Path, &v.Spec.Operation, &v.Spec.Goal, &v.Spec.Suite, &grade)
+	if err == nil && len(grade) > 0 {
+		err = json.Unmarshal(grade, &v.Tests)
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = domain.Missing
 	}
@@ -136,18 +145,48 @@ func (s *Store) Start(ctx context.Context, id int, hash string) (domain.Delivery
 	return v.Delivery, e
 }
 func (s *Store) Complete(ctx context.Context, id int, candidate []byte) (domain.Delivery, error) {
+	original, err := lookup(ctx, s.Pool, id)
+	if err != nil {
+		return domain.Delivery{}, err
+	}
+	if original.RunState != "running" {
+		return domain.Delivery{}, domain.WrongState
+	}
+	var grade []byte
+	if original.Spec.Operation == coding.Operation {
+		if original.Spec.Suite != coding.SuiteHash() {
+			return domain.Delivery{}, domain.BadArtifact
+		}
+		if !coding.Safe(candidate) {
+			return domain.Delivery{}, domain.BadArtifact
+		}
+		red, e := coding.Test(ctx, original.Input)
+		if e != nil {
+			return domain.Delivery{}, e
+		}
+		green, e := coding.Test(ctx, candidate)
+		if e != nil {
+			return domain.Delivery{}, e
+		}
+		if red.Exit != 1 || green.Exit != 0 {
+			return domain.Delivery{}, domain.BadArtifact
+		}
+		grade, _ = json.Marshal(coding.Checks{Before: red, After: green, Suite: original.Spec.Suite})
+	}
 	v, e := s.change(ctx, id, func(tx pgx.Tx, v record) error {
 		if v.RunState != "running" {
 			return domain.WrongState
 		}
-		expect, e := domain.EditHeading(v.Input, v.Spec.Title)
-		if e != nil || !bytes.Equal(expect, candidate) {
-			return domain.BadArtifact
+		if v.Spec.Operation != coding.Operation {
+			expect, e := domain.EditHeading(v.Input, v.Spec.Title)
+			if e != nil || !bytes.Equal(expect, candidate) {
+				return domain.BadArtifact
+			}
 		}
-		if _, e = tx.Exec(ctx, "UPDATE bean_runs SET candidate=$1,candidate_digest=$2,state='succeeded' WHERE id=$3", candidate, domain.Hash(candidate), id); e != nil {
+		if _, e := tx.Exec(ctx, "UPDATE bean_runs SET candidate=$1,candidate_digest=$2,state='succeeded',test_result=$4 WHERE id=$3", candidate, domain.Hash(candidate), id, grade); e != nil {
 			return e
 		}
-		if _, e = tx.Exec(ctx, "UPDATE bean_issues SET state='awaiting_acceptance' WHERE run_id=$1", id); e != nil {
+		if _, e := tx.Exec(ctx, "UPDATE bean_issues SET state='awaiting_acceptance' WHERE run_id=$1", id); e != nil {
 			return e
 		}
 		return event(ctx, tx, v.Revision, id, "delivered", "worker")
@@ -198,16 +237,16 @@ func (s *Store) Publish(ctx context.Context, id int, host *project.Host) (domain
 			return domain.Pending
 		}
 		path, state, candidate := "", "written", v.CandidatePath
-		current, readErr := host.Read(domain.Report)
+		current, readErr := host.Read(v.Spec.Path)
 		switch {
 		case readErr == nil && v.Spec.Output == "" && bytes.Equal(current, v.Candidate):
-			path = domain.Report
+			path = v.Spec.Path
 		case readErr != nil:
 			result = domain.Pending
 		case domain.Hash(current) != v.InputHash:
 			result = domain.Changed
-		case v.Spec.Output == domain.VersionPath:
-			dest := domain.VersionFile(id)
+		case v.Spec.Output == domain.VersionPath || v.Spec.Output == coding.OutputPath:
+			dest := fmt.Sprintf("bean-deliveries/run-%d/%s", id, v.Spec.Path)
 			if err := host.Publish(dest, v.Candidate); err == nil {
 				path = dest
 			} else {
@@ -218,7 +257,7 @@ func (s *Store) Publish(ctx context.Context, id int, host *project.Host) (domain
 		}
 		if result != nil {
 			state = result.Error()
-			dest := domain.CandidateFile(id)
+			dest := fmt.Sprintf("bean-candidates/run-%d/%s", id, v.Spec.Path)
 			if host.Publish(dest, v.Candidate) == nil {
 				candidate = dest
 			}
@@ -256,8 +295,8 @@ func (s *Store) Accept(ctx context.Context, id int, hash, actor string, host *pr
 		if e != nil || !bytes.Equal(b, v.Candidate) {
 			return domain.Pending
 		}
-		if v.Spec.Output == domain.VersionPath {
-			current, e := host.Read(domain.Report)
+		if v.Spec.Output != "" {
+			current, e := host.Read(v.Spec.Path)
 			if e != nil || domain.Hash(current) != v.InputHash {
 				return domain.Changed
 			}

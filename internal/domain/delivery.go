@@ -3,6 +3,7 @@ package domain
 import (
 	"bytes"
 	"fmt"
+	"github.com/16deng/bean-agent/internal/coding"
 	"unicode/utf8"
 )
 
@@ -30,19 +31,20 @@ func EditHeading(src []byte, title string) ([]byte, error) {
 }
 
 type Delivery struct {
-	Thread        string `json:"thread_id"`
-	Run           int    `json:"run_id"`
-	Issue         int    `json:"issue_id"`
-	Revision      int    `json:"revision"`
-	RunState      string `json:"run_state"`
-	IssueState    string `json:"issue_state"`
-	InputHash     string `json:"input_sha256"`
-	OutputHash    string `json:"candidate_sha256,omitempty"`
-	CandidatePath string `json:"candidate_path,omitempty"`
-	ActualPath    string `json:"actual_path,omitempty"`
-	WriteState    string `json:"write_state"`
-	AcceptedBy    string `json:"accepted_by,omitempty"`
-	AcceptedHash  string `json:"accepted_sha256,omitempty"`
+	Tests         *coding.Checks `json:"tests,omitempty"`
+	Thread        string         `json:"thread_id"`
+	Run           int            `json:"run_id"`
+	Issue         int            `json:"issue_id"`
+	Revision      int            `json:"revision"`
+	RunState      string         `json:"run_state"`
+	IssueState    string         `json:"issue_state"`
+	InputHash     string         `json:"input_sha256"`
+	OutputHash    string         `json:"candidate_sha256,omitempty"`
+	CandidatePath string         `json:"candidate_path,omitempty"`
+	ActualPath    string         `json:"actual_path,omitempty"`
+	WriteState    string         `json:"write_state"`
+	AcceptedBy    string         `json:"accepted_by,omitempty"`
+	AcceptedHash  string         `json:"accepted_sha256,omitempty"`
 }
 type Work struct {
 	Run       int    `json:"run_id"`

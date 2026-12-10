@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/16deng/bean-agent/internal/domain"
@@ -15,9 +16,15 @@ import (
 
 type Client struct{ Addr, Token string }
 
-var httpClient = &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+var httpClient = &http.Client{Timeout: 160 * time.Second, Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 func (c Client) Call(ctx context.Context, method, path string, body any) (json.RawMessage, error) {
+	timeout := 10 * time.Second
+	if method == "POST" && strings.HasPrefix(path, "/v1/runs/") && strings.HasSuffix(path, "/complete") {
+		timeout = 160 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	var b bytes.Buffer
 	if body != nil {
 		if e := json.NewEncoder(&b).Encode(body); e != nil {

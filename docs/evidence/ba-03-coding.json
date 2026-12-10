@@ -1,0 +1,143 @@
+{
+  "evidence": "real Codex CLI / synthetic fixture owner",
+  "environment": "WSL2 Ubuntu 24.04 x86_64, Go 1.27.5, PostgreSQL 19.0",
+  "plan_revision": 1,
+  "plan_sha256": "9b3a70d09a42dda131993a1a09adac4a42f398416ae10498afec13b11811ec64",
+  "test_suite_sha256": "0fca1df76b8906ac01fbb1ac7e3b97eb09ebf932d01e9f1ca0c2f14d689a79fd",
+  "main": {
+    "thread_id": "01a25f35-f959-7d31-bf77-346f13cf46d4",
+    "model": "gpt-6.2-sol",
+    "cli": "codex-cli 0.174.0",
+    "sandbox_read_sha256": "0ccec161da8cf83a5cdb32c86968b89a6b2d2922165a3bcf215617c176568d2e",
+    "unselected_file_probe": "DENIED",
+    "login_file_probes": "DENIED"
+  },
+  "worker": {
+    "thread_id": "01a25f36-2f2d-7653-950f-a6973fb1a486",
+    "model": "gpt-6.2-sol",
+    "cli": "codex-cli 0.174.0",
+    "sandbox_read_sha256": "d13de7b0c3da553bf4d84077e5004f0b3e902c9a17e56f17ebb6e6aa72a552ba",
+    "unselected_file_probe": "DENIED",
+    "login_file_probes": "DENIED"
+  },
+  "thread": "ledger",
+  "issue_id": 1,
+  "run_id": 1,
+  "overlap_hold_enabled": true,
+  "foreground_reply": "42。",
+  "events": [
+    {
+      "seq": 1,
+      "at": "2026-12-10T09:08:25.580505457Z",
+      "role": "main",
+      "action": "sandbox_verified"
+    },
+    {
+      "seq": 2,
+      "at": "2026-12-10T09:08:33.664024623Z",
+      "role": "main",
+      "action": "read_approved_plan"
+    },
+    {
+      "seq": 3,
+      "at": "2026-12-10T09:08:35.861961886Z",
+      "role": "main",
+      "action": "model_delegated"
+    },
+    {
+      "seq": 4,
+      "at": "2026-12-10T09:08:39.12374345Z",
+      "role": "worker",
+      "action": "sandbox_verified_and_native_session_started"
+    },
+    {
+      "seq": 5,
+      "at": "2026-12-10T09:08:39.123817363Z",
+      "role": "main",
+      "action": "foreground_question"
+    },
+    {
+      "seq": 6,
+      "at": "2026-12-10T09:08:40.659030283Z",
+      "role": "main",
+      "action": "foreground_answer"
+    },
+    {
+      "seq": 7,
+      "at": "2026-12-10T09:08:45.176728327Z",
+      "role": "worker",
+      "action": "read_selected_file",
+      "path": "ledger/range.go",
+      "sha256": "d13de7b0c3da553bf4d84077e5004f0b3e902c9a17e56f17ebb6e6aa72a552ba"
+    },
+    {
+      "seq": 8,
+      "at": "2026-12-10T09:08:45.178159983Z",
+      "role": "worker",
+      "action": "read_selected_file",
+      "path": "ledger/range_test.go",
+      "sha256": "0fca1df76b8906ac01fbb1ac7e3b97eb09ebf932d01e9f1ca0c2f14d689a79fd"
+    },
+    {
+      "seq": 9,
+      "at": "2026-12-10T09:08:46.816407903Z",
+      "role": "worker",
+      "action": "observed_failing_go_test"
+    },
+    {
+      "seq": 10,
+      "at": "2026-12-10T09:08:49.204399586Z",
+      "role": "worker",
+      "action": "model_edited_source"
+    },
+    {
+      "seq": 11,
+      "at": "2026-12-10T09:08:51.938126903Z",
+      "role": "worker",
+      "action": "observed_passing_go_test"
+    },
+    {
+      "seq": 12,
+      "at": "2026-12-10T09:08:53.58682831Z",
+      "role": "worker",
+      "action": "model_requested_submission"
+    },
+    {
+      "seq": 13,
+      "at": "2026-12-10T09:08:53.960272692Z",
+      "role": "worker",
+      "action": "published_tested_file"
+    },
+    {
+      "seq": 14,
+      "at": "2026-12-10T09:08:59.990245173Z",
+      "role": "main",
+      "action": "opened_actual_code_and_tests",
+      "path": "bean-deliveries/run-1/ledger/range.go",
+      "sha256": "bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c"
+    },
+    {
+      "seq": 15,
+      "at": "2026-12-10T09:09:02.009637708Z",
+      "role": "main",
+      "action": "model_signed_exact_version",
+      "path": "bean-deliveries/run-1/ledger/range.go",
+      "sha256": "bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c"
+    }
+  ],
+  "input_sha256": "d13de7b0c3da553bf4d84077e5004f0b3e902c9a17e56f17ebb6e6aa72a552ba",
+  "actual_path": "bean-deliveries/run-1/ledger/range.go",
+  "accepted_by": "main",
+  "accepted_sha256": "bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c",
+  "tests": {
+    "before": {
+      "exit": 1,
+      "output": "=== RUN   TestInMonth\n=== RUN   TestInMonth/first_day\n    range_test.go:19: InMonth(31,31,62) = false, want true\n=== RUN   TestInMonth/next_month\n    range_test.go:19: InMonth(62,31,62) = true, want false\n=== RUN   TestInMonth/last_day\n=== RUN   TestInMonth/before\n=== RUN   TestInMonth/inside\n=== RUN   TestInMonth/empty\n=== RUN   TestInMonth/reversed\n=== RUN   TestInMonth/negative_days\n    range_test.go:19: InMonth(-3,-3,2) = false, want true\n--- FAIL: TestInMonth (0.00s)\n    --- FAIL: TestInMonth/first_day (0.00s)\n    --- FAIL: TestInMonth/next_month (0.00s)\n    --- PASS: TestInMonth/last_day (0.00s)\n    --- PASS: TestInMonth/before (0.00s)\n    --- PASS: TestInMonth/inside (0.00s)\n    --- PASS: TestInMonth/empty (0.00s)\n    --- PASS: TestInMonth/reversed (0.00s)\n    --- FAIL: TestInMonth/negative_days (0.00s)\n=== RUN   TestRangeProperties\n    range_test.go:29: range -4..-3, day -4: got false, want true\n--- FAIL: TestRangeProperties (0.00s)\nFAIL\nFAIL\texample.invalid/bean/ledger\t0.002s\nFAIL\n"
+    },
+    "after": {
+      "exit": 0,
+      "output": "=== RUN   TestInMonth\n=== RUN   TestInMonth/first_day\n=== RUN   TestInMonth/next_month\n=== RUN   TestInMonth/last_day\n=== RUN   TestInMonth/before\n=== RUN   TestInMonth/inside\n=== RUN   TestInMonth/empty\n=== RUN   TestInMonth/reversed\n=== RUN   TestInMonth/negative_days\n--- PASS: TestInMonth (0.00s)\n    --- PASS: TestInMonth/first_day (0.00s)\n    --- PASS: TestInMonth/next_month (0.00s)\n    --- PASS: TestInMonth/last_day (0.00s)\n    --- PASS: TestInMonth/before (0.00s)\n    --- PASS: TestInMonth/inside (0.00s)\n    --- PASS: TestInMonth/empty (0.00s)\n    --- PASS: TestInMonth/reversed (0.00s)\n    --- PASS: TestInMonth/negative_days (0.00s)\n=== RUN   TestRangeProperties\n--- PASS: TestRangeProperties (0.00s)\nPASS\nok  \texample.invalid/bean/ledger\t0.002s\n"
+    },
+    "suite_sha256": "0fca1df76b8906ac01fbb1ac7e3b97eb09ebf932d01e9f1ca0c2f14d689a79fd"
+  }
+}

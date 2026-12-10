@@ -1,0 +1,214 @@
+//go:build linux || darwin
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/16deng/bean-agent/internal/client"
+	"github.com/16deng/bean-agent/internal/coding"
+	"github.com/16deng/bean-agent/internal/domain"
+	"github.com/16deng/bean-agent/internal/live"
+	"github.com/jackc/pgx/v5"
+)
+
+func codingProject(t *testing.T) *fixture {
+	t.Helper()
+	f := &fixture{t: t, root: t.TempDir(), dsn: database(t), owner: rand.Text() + rand.Text(), main: rand.Text() + rand.Text(), worker: rand.Text() + rand.Text()}
+	put(t, f.root, coding.Path, string(coding.Baseline))
+	put(t, f.root, "private/unselected.md", rand.Text())
+	f.start()
+	t.Cleanup(f.stop)
+	return f
+}
+func codePlan(t *testing.T, f *fixture) (domain.Selection, domain.Plan) {
+	t.Helper()
+	d := f.call(f.main, "", "draft-code", "main")
+	h := d["sha256"].(string)
+	f.call(f.main, "plan_not_approved", "delegate", "1", h)
+	f.call(f.main, "scope_denied", "approve", "1", h)
+	// This identity belongs only to the synthetic engineering test.
+	f.call(f.owner, "", "approve", "1", h)
+	s := domain.Selection{Revision: 1, Digest: h}
+	var p domain.Plan
+	if e := (client.Client{Addr: f.addr, Token: f.main}).Value(t.Context(), "GET", "/v1/plans/ledger/revisions/1", nil, &p); e != nil || p.Authorizes(s) != nil || p.Spec != domain.CodingSpec("main") {
+		t.Fatalf("coding approval invalid: %v", e)
+	}
+	return s, p
+}
+func TestCodingContract(t *testing.T) {
+	f := codingProject(t)
+	sel, _ := codePlan(t, f)
+	ctx := t.Context()
+	c := client.Client{Addr: f.addr, Token: f.worker}
+	f.call(f.main, "", "delegate", "1", sel.Digest)
+	var w domain.Work
+	if e := c.Value(ctx, "POST", "/v1/runs/1/claim", nil, &w); e != nil || !bytes.Equal(w.Input, coding.Baseline) {
+		t.Fatal(e)
+	}
+	_, e := c.Call(ctx, "POST", "/v1/runs/1/start", map[string]string{"sha256": w.InputHash})
+	if e != nil {
+		t.Fatal(e)
+	}
+	for _, b := range [][]byte{w.Input, append(append([]byte{}, w.Input...), []byte("func init() {}\n")...)} {
+		if _, e := c.Call(ctx, "POST", "/v1/runs/1/complete", map[string][]byte{"candidate": b}); e != domain.BadArtifact {
+			t.Fatalf("bad candidate accepted: %v", e)
+		}
+	}
+	fix := bytes.Replace(w.Input, []byte("day > start && day <= next"), []byte("day >= start && day < next"), 1)
+	db, e := pgx.Connect(ctx, f.dsn)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer db.Close(ctx)
+	// Simulate a persisted run referring to a suite this binary no longer embeds.
+	if _, e = db.Exec(ctx, "UPDATE bean_specs SET suite_digest=$1 WHERE revision=1", domain.Hash(nil)); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = c.Call(ctx, "POST", "/v1/runs/1/complete", map[string][]byte{"candidate": fix}); e != domain.BadArtifact {
+		t.Fatal("mismatched suite could label a result", e)
+	}
+	if _, e = db.Exec(ctx, "UPDATE bean_specs SET suite_digest=$1 WHERE revision=1", coding.SuiteHash()); e != nil {
+		t.Fatal(e)
+	}
+	var done domain.Delivery
+	if e = c.Value(ctx, "POST", "/v1/runs/1/complete", map[string][]byte{"candidate": fix}, &done); e != nil || done.Tests == nil || done.Tests.Before.Exit != 1 || done.Tests.After.Exit != 0 {
+		t.Fatalf("failed to grade valid patch: %v %+v", e, done)
+	}
+	f.call(f.main, "artifact_pending", "accept", "1", domain.Hash(fix))
+	f.call(f.worker, "", "publish", "1")
+	signed := f.call(f.main, "", "accept", "1", domain.Hash(fix))
+	fileIs(t, f.root, signed["actual_path"].(string), string(fix))
+	fileIs(t, f.root, coding.Path, string(coding.Baseline))
+	var visible bool
+	if e = db.QueryRow(ctx, "SELECT EXISTS (SELECT FROM bean_plan_revisions WHERE revision=1)").Scan(&visible); e != nil || visible {
+		t.Fatal("old title-only service can see coding plan", e)
+	}
+}
+func TestRealCodingTrial(t *testing.T) {
+	if os.Getenv("BEAN_TEST_LIVE_CODING") != "1" {
+		t.Skip("opt in to the isolated two-model engineering trial with BEAN_TEST_LIVE_CODING=1")
+	}
+	f := codingProject(t)
+	sel, p := codePlan(t, f)
+	c, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	defer cancel()
+	prog, e := os.Executable()
+	if e != nil {
+		t.Fatal(e)
+	}
+	cmd := exec.CommandContext(c, prog, "live-code", "1", sel.Digest, "--scripted")
+	cmd.Dir = t.TempDir()
+	cmd.Env = []string{"BEAN_TEST_CLI=1", "BEAN_TOKEN=" + f.main, "BEAN_EXECUTOR_TOKEN=" + f.worker, "BEAN_ADDR=" + f.addr, "BEAN_TEST_CANARY=" + filepath.Join(f.root, "private/unselected.md")}
+	for _, k := range []string{"HOME", "PATH", "CODEX_HOME", "XDG_CACHE_HOME", "BEAN_GO", "BEAN_GO_CACHE"} {
+		if v, ok := os.LookupEnv(k); ok {
+			cmd.Env = append(cmd.Env, k+"="+v)
+		}
+	}
+	var report live.Report
+	raw, e := cmd.Output()
+	if e != nil {
+		var msg []byte
+		if ex, ok := e.(*exec.ExitError); ok {
+			msg = ex.Stderr
+		}
+		t.Fatalf("real coding CLI failed: %v %s", e, msg)
+	}
+	if e = json.Unmarshal(raw, &report); e != nil {
+		t.Fatal(e)
+	}
+	r := report.Delivery
+	sourceRead, suiteRead, edited := false, false, false
+	opened, signed := false, false
+	for _, ev := range report.Events {
+		if ev.Role == "main" && ev.Action == "opened_actual_code_and_tests" {
+			opened = ev.Path == r.ActualPath && ev.Hash == domain.Hash(r.File)
+		}
+		if ev.Role == "main" && ev.Action == "model_signed_exact_version" {
+			if !opened || ev.Path != r.ActualPath || ev.Hash != r.AcceptedHash {
+				t.Fatal("signing did not match the observed file")
+			}
+			signed = true
+		}
+		if ev.Role != "worker" {
+			continue
+		}
+		if ev.Action == "model_edited_source" {
+			if !sourceRead || !suiteRead {
+				t.Fatal("edit preceded reading both approved inputs")
+			}
+			edited = true
+		}
+		if ev.Action == "read_selected_file" {
+			switch ev.Path {
+			case coding.Path:
+				if ev.Hash == r.InputHash {
+					sourceRead = true
+				}
+			case "ledger/range_test.go":
+				if ev.Hash == p.Spec.Suite {
+					suiteRead = true
+				}
+			default:
+				t.Fatalf("unselected path in tool receipt: %q", ev.Path)
+			}
+		}
+	}
+	if !edited {
+		t.Fatal("no real model edit in event sequence")
+	}
+	if !signed {
+		t.Fatal("no model signature for the opened file")
+	}
+	if report.Main.ID == report.Worker.ID || report.Main.ID == "" || report.Worker.ID == "" || r.Tests == nil || r.Tests.Before.Exit != 1 || r.Tests.After.Exit != 0 || r.Tests.Suite != p.Spec.Suite || r.AcceptedHash != domain.Hash(r.File) || r.AcceptedBy != "main" {
+		t.Fatal("incomplete evidence")
+	}
+	fileIs(t, f.root, r.ActualPath, string(r.File))
+	fileIs(t, f.root, coding.Path, string(coding.Baseline))
+	stats := f.call(f.main, "", "status")
+	if stats["approval_count"] != 1.0 || stats["run_count"] != 1.0 {
+		t.Fatal(stats)
+	}
+	var dbEvents int
+	db, e := pgx.Connect(c, f.dsn)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer db.Close(c)
+	if e = db.QueryRow(c, "SELECT count(*) FROM bean_events WHERE kind='accepted' AND run_id=$1", r.Run).Scan(&dbEvents); e != nil || dbEvents != 1 {
+		t.Fatal("incorrect signature count", e)
+	}
+	t.Logf("real CLI %s, model %s, native main %s worker %s, Run %d; red=%d green=%d; new source %s", report.Main.CLI, report.Main.Model, report.Main.ID, report.Worker.ID, r.Run, r.Tests.Before.Exit, r.Tests.After.Exit, r.OutputHash)
+	if parent := os.Getenv("BEAN_TEST_EVIDENCE_DIR"); parent != "" {
+		out, e := os.MkdirTemp(parent, "coding-")
+		if e != nil {
+			t.Fatal(e)
+		}
+		data, e := json.MarshalIndent(map[string]any{"approval_identity": "synthetic_fixture_owner", "model_invocations": "real", "plan": p, "trial": report}, "", "  ")
+		if e != nil {
+			t.Fatal(e)
+		}
+		put(t, out, "receipt.json", string(data)+"\n")
+		put(t, out, "before/ledger/range.go", string(r.Input))
+		put(t, out, r.ActualPath, string(r.File))
+		put(t, out, "ledger_range_test.go", string(coding.Tests))
+		put(t, out, "go-test-before.txt", r.Tests.Before.Output)
+		put(t, out, "go-test-after.txt", r.Tests.After.Output)
+		cmd := exec.Command("git", "diff", "--no-index", "--", "before/ledger/range.go", r.ActualPath)
+		cmd.Dir = out
+		patch, err := cmd.Output()
+		if ex, ok := err.(*exec.ExitError); !ok || ex.ExitCode() != 1 || len(patch) == 0 {
+			t.Fatal("missing code diff", err)
+		}
+		put(t, out, "repair.diff", string(patch))
+		t.Log("sanitized evidence:", out)
+	}
+}
