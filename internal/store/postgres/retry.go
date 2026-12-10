@@ -23,6 +23,22 @@ func readCheck(row pgx.Row) (c domain.RetryCheck, err error) {
 	return
 }
 
+func retryFiles(host *project.Host, v record) error {
+	if host == nil {
+		return domain.Pending
+	}
+	src, e := host.Read(v.Spec.Path)
+	if e != nil || !bytes.Equal(src, v.Input) || domain.Hash(src) != v.InputHash {
+		return domain.Changed
+	}
+	for _, p := range []string{domain.CodingFile(v.Run), fmt.Sprintf("bean-candidates/run-%d/%s", v.Run, coding.Path)} {
+		if _, e = host.Read(p); !errors.Is(e, os.ErrNotExist) {
+			return domain.Changed
+		}
+	}
+	return nil
+}
+
 // A stopped worker is an explicit owner observation. Independently verify the
 // project bytes and the absence of any previous writeback before reserving work.
 func (s *Store) CheckRetry(ctx context.Context, id int, old, hash, evidence, actor string, host *project.Host) (c domain.RetryCheck, err error) {
@@ -56,17 +72,8 @@ func (s *Store) CheckRetry(ctx context.Context, id int, old, hash, evidence, act
 		if hash != v.InputHash {
 			return domain.BadArtifact
 		}
-		if host == nil {
-			return domain.Pending
-		}
-		src, e := host.Read(v.Spec.Path)
-		if e != nil || !bytes.Equal(src, v.Input) || domain.Hash(src) != hash {
-			return domain.Changed
-		}
-		for _, p := range []string{domain.CodingFile(id), fmt.Sprintf("bean-candidates/run-%d/%s", id, coding.Path)} {
-			if _, e = host.Read(p); !errors.Is(e, os.ErrNotExist) {
-				return domain.Changed
-			}
+		if e = retryFiles(host, v); e != nil {
+			return e
 		}
 		next := rand.Text()
 		c, e = readCheck(tx.QueryRow(ctx, "INSERT INTO bean_retry_checks(run_id,previous_attempt,next_attempt,input_digest,evidence,checked_by) VALUES($1,$2,$3,$4,$5,$6) RETURNING "+checkColumns, id, old, next, hash, evidence, actor))
