@@ -18,10 +18,11 @@ import (
 // Both control identities are synthetic. The native adapter cannot start
 // without its required test directory, after the service has recorded start.
 func TestLauncherRecordsUncertainStart(t *testing.T) {
-	for _, mode := range []string{"granted", "lost start reply", "mismatched start", "refused", "cannot record loss"} {
+	for _, mode := range []string{"granted", "lost start reply", "gateway failed", "mismatched start", "refused", "cannot record loss", "provisional loss", "contradictory loss"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv("BEAN_OUTBOX", t.TempDir())
 			var starts, holds atomic.Int32
+			receipt := domain.Delivery{Thread: domain.Thread, Run: 1, Issue: 1, Revision: 1, Attempt: "old", RunState: "running", IssueState: "open", WriteState: "pending", InputHash: domain.Hash(coding.Baseline)}
 			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/v1/runs/1/claim":
@@ -33,14 +34,16 @@ func TestLauncherRecordsUncertainStart(t *testing.T) {
 					}
 					switch mode {
 					case "refused":
-						w.WriteHeader(409)
-						w.Write([]byte(`{"error":"invalid_state"}`))
+						http.Error(w, "forbidden", 403)
+					case "gateway failed":
+						w.WriteHeader(502)
+						w.Write([]byte(`{"error":"upstream_reset"}`))
 					case "lost start reply":
 						panic(http.ErrAbortHandler)
 					case "mismatched start":
 						w.Write([]byte(`{"run_id":1,"run_state":"running"}`))
 					default:
-						json.NewEncoder(w).Encode(domain.Delivery{Run: 1, Attempt: "old", RunState: "running", InputHash: domain.Hash(coding.Baseline)})
+						json.NewEncoder(w).Encode(receipt)
 					}
 				case "/v1/runs/1/attempts/old/lost":
 					holds.Add(1)
@@ -51,7 +54,16 @@ func TestLauncherRecordsUncertainStart(t *testing.T) {
 						w.WriteHeader(503)
 						return
 					}
-					w.Write([]byte(`{"run_id":1,"attempt_id":"old","run_state":"needs_check"}`))
+					d := receipt
+					d.RunState = "needs_check"
+					b, _ := json.Marshal(d)
+					if mode == "provisional loss" {
+						w.WriteHeader(202)
+					}
+					if mode == "contradictory loss" {
+						b = []byte(strings.Replace(string(b), "{", `{"run_state":"running",`, 1))
+					}
+					w.Write(b)
 				default:
 					t.Error("unexpected work", r.Method, r.URL.Path)
 				}
@@ -70,7 +82,7 @@ func TestLauncherRecordsUncertainStart(t *testing.T) {
 				return
 			}
 			want := "needs_check"
-			if mode == "cannot record loss" {
+			if mode == "cannot record loss" || mode == "provisional loss" || mode == "contradictory loss" {
 				want = "bean lost 1 old"
 			}
 			if holds.Load() != 1 || !strings.Contains(err.Error(), want) {

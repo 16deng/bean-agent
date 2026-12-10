@@ -284,7 +284,6 @@ func Run(parent context.Context, o Options) (report Report, err error) {
 func execute(ctx context.Context, o Options, id int, j *journal, started chan<- struct{}, release <-chan struct{}) (_ Native, runErr error) {
 	base := fmt.Sprintf("/v1/runs/%d/", id)
 	var work domain.Work
-	var d domain.Delivery
 	if e := o.Worker.Value(ctx, "POST", base+"claim", nil, &work); e != nil {
 		return Native{}, e
 	}
@@ -298,22 +297,18 @@ func execute(ctx context.Context, o Options, id int, j *journal, started chan<- 
 	defer box.Close()
 	key := outbox.Key{Run: id, Attempt: work.Attempt}
 	saved := false
-	e = o.Worker.Value(ctx, "POST", base+"attempts/"+work.Attempt+"/start", map[string]string{"sha256": work.InputHash}, &d)
-	var refusal domain.Fault
-	if e == nil || !errors.As(e, &refusal) {
+	refused, e := o.Worker.StartWork(ctx, id, work.Attempt, work.InputHash)
+	if !refused {
 		// The control service may have granted the attempt permission to write.
 		// An interrupted session cannot establish whether it used that permission.
 		defer func() {
 			if runErr != nil && !saved {
-				runErr = observeLost(ctx, o.Main, key, runErr)
+				runErr = observeLost(ctx, o.Main, key, work.InputHash, runErr)
 			}
 		}()
 	}
 	if e != nil {
 		return Native{}, e
-	}
-	if d.Run != id || d.Attempt != work.Attempt || d.RunState != "running" || d.InputHash != work.InputHash {
-		return Native{}, domain.BadArtifact
 	}
 	s, e := codex.Open(ctx, codex.Options{Role: "worker", Canary: o.Canary, Source: work.Input, Tools: workerTools(), Instructions: "You are an independent coding agent. Inspect only the authorized Go source and tests. Reproduce the bug with bean_go_test before editing, change the approved expression, run the tests again, then submit the tested file. Do not ask the user to transfer code."})
 	if e != nil {
