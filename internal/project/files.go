@@ -194,11 +194,36 @@ func (h *Host) publish(path string, b []byte, private bool) error {
 			return e
 		}
 		tmp = ".saving-" + name
+		current, err := read(dir, name)
+		exists := err == nil
+		if exists && !bytes.Equal(current, b) {
+			return domain.Changed
+		}
+		if !exists && !errors.Is(err, unix.ENOENT) {
+			return err
+		}
 		// A failed save has not been sent. Resume only the original bytes.
 		stage, err := read(dir, tmp)
 		if err == nil {
 			if !bytes.HasPrefix(b, stage) {
 				return domain.Changed
+			}
+			if !exists && bytes.Equal(stage, b) {
+				// The stage may have been written before the previous process
+				// synced it. Sync it before publishing the only complete copy.
+				n, err := unix.Openat(fd, tmp, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+				if err != nil {
+					return err
+				}
+				err = unix.Fsync(n)
+				unix.Close(n)
+				if err != nil {
+					return err
+				}
+				if err = renameExclusive(fd, tmp, name); err != nil {
+					return err
+				}
+				return dir.Sync()
 			}
 			if e = unix.Unlinkat(fd, tmp, 0); e != nil {
 				return e
@@ -208,13 +233,8 @@ func (h *Host) publish(path string, b []byte, private bool) error {
 		}
 		// A repeat save must not create another temporary copy of a file that
 		// was already made durable and might now be awaiting acknowledgement.
-		if got, err := read(dir, name); err == nil {
-			if !bytes.Equal(got, b) {
-				return domain.Changed
-			}
+		if exists {
 			return dir.Sync()
-		} else if !errors.Is(err, unix.ENOENT) {
-			return err
 		}
 	}
 	n, e := unix.Openat(fd, tmp, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
@@ -243,6 +263,13 @@ func (h *Host) publish(path string, b []byte, private bool) error {
 		e = renameExclusive(fd, tmp, name)
 		if e == nil {
 			cleanup = false
+		} else if errors.Is(e, unix.EEXIST) {
+			got, err := read(dir, name)
+			if err != nil || !bytes.Equal(got, b) {
+				// A new external entry won the name. Preserve both versions.
+				cleanup = false
+				return domain.Changed
+			}
 		}
 	} else {
 		e = unix.Linkat(fd, tmp, fd, name, 0)
