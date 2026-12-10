@@ -27,7 +27,10 @@ func event(ctx context.Context, tx pgx.Tx, rev, run int, kind, actor string) err
 }
 func lockThread(ctx context.Context, tx pgx.Tx) error {
 	var id string
-	return tx.QueryRow(ctx, "SELECT id FROM bean_thread FOR UPDATE").Scan(&id)
+	if err := tx.QueryRow(ctx, "SELECT id FROM bean_thread FOR UPDATE").Scan(&id); err != nil {
+		return err
+	}
+	return checkMainFence(ctx, tx)
 }
 func (s *Store) RequestRun(ctx context.Context, sel domain.Selection, actor string, host *project.Host, key string) (domain.Delivery, error) {
 	var d domain.Delivery

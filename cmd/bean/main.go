@@ -22,7 +22,7 @@ import (
 	"github.com/16deng/bean-agent/internal/store/postgres"
 )
 
-const usage = "bean serve | draft TITLE main|owner [version] | draft-code main|owner [--knowledge-stdin] | show REV | approve REV SHA256 | live-code REV SHA256 [--scripted] | comment TEXT | delegate REV SHA256 [--key KEY] | status | inbox | delivery RUN | open RUN | accept RUN SHA256 | publish RUN | fixture-main REV SHA256 | fixture-worker RUN"
+const usage = "bean serve | draft TITLE main|owner [version] | draft-code main|owner [--knowledge-stdin] | show REV | approve REV SHA256 | live-code REV SHA256 [--scripted] | main | handoff EPOCH NAME < NEW_TOKEN | comment TEXT | delegate REV SHA256 [--key KEY] | status | inbox | delivery RUN | open RUN | accept RUN SHA256 | publish RUN | fixture-main REV SHA256 | fixture-worker RUN"
 
 func main() {
 	if e := run(os.Args[1:]); e != nil {
@@ -199,6 +199,29 @@ func request(args []string) (string, string, any, error) {
 	case "comment":
 		if len(args) == 2 {
 			return "POST", "/v1/threads/ledger/comments", map[string]string{"body": args[1]}, nil
+		}
+	case "main":
+		if len(args) == 1 {
+			return "GET", "/v1/threads/ledger/main", nil, nil
+		}
+	case "handoff":
+		if len(args) == 3 {
+			epoch, err := postgres.Revision(args[1])
+			if err != nil {
+				return "", "", nil, err
+			}
+			if !domain.ValidRequestKey(args[2]) {
+				return "", "", nil, domain.Invalid
+			}
+			raw, err := io.ReadAll(io.LimitReader(os.Stdin, 1026))
+			if err != nil {
+				return "", "", nil, err
+			}
+			token := strings.TrimSuffix(strings.TrimSuffix(string(raw), "\n"), "\r")
+			if len(token) < 32 || len(token) > 1024 || strings.ContainsAny(token, "\r\n\x00") {
+				return "", "", nil, domain.Invalid
+			}
+			return "POST", "/v1/threads/ledger/main", domain.MainHandoff{ExpectedEpoch: epoch, Name: args[2], Digest: domain.Hash([]byte(token))}, nil
 		}
 	case "status":
 		if len(args) == 1 {
