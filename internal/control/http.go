@@ -47,6 +47,7 @@ func New(s *postgres.Store, owner, main, worker string, host *project.Host) (htt
 	mux.HandleFunc("POST /v1/runs/{run}/claim", h.route(200, true, h.claim))
 	mux.HandleFunc("POST /v1/runs/{run}/start", h.route(200, true, h.start))
 	mux.HandleFunc("POST /v1/runs/{run}/complete", h.route(200, true, h.complete))
+	mux.HandleFunc("PUT /v1/runs/{run}/attempts/{attempt}/complete", h.route(200, true, h.result))
 	mux.HandleFunc("POST /v1/runs/{run}/publish", h.route(200, true, h.publish))
 	return mux, nil
 }
@@ -92,7 +93,7 @@ func (h handler) route(success int, worker bool, fn action) http.HandlerFunc {
 					code = 403
 				case domain.Missing:
 					code = 404
-				case domain.Unapproved, domain.Stale, domain.Pending, domain.Changed, domain.WrongState, domain.BadArtifact, domain.KeyConflict:
+				case domain.Unapproved, domain.Stale, domain.Pending, domain.Changed, domain.WrongState, domain.BadArtifact, domain.KeyConflict, domain.WrongAttempt:
 					code = 409
 				case domain.Unavailable:
 					code = 501

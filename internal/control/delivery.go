@@ -58,6 +58,20 @@ func (h handler) complete(w http.ResponseWriter, r *http.Request, _ string) (any
 	}
 	return h.store.Complete(r.Context(), id, b.Candidate)
 }
+func (h handler) result(w http.ResponseWriter, r *http.Request, _ string) (any, error) {
+	id, e := runNumber(r)
+	if e != nil {
+		return nil, e
+	}
+	var b struct {
+		Hash      string `json:"sha256"`
+		Candidate []byte `json:"candidate"`
+	}
+	if e = input(w, r, &b); e != nil {
+		return nil, e
+	}
+	return h.store.Result(r.Context(), id, r.PathValue("attempt"), b.Hash, b.Candidate)
+}
 func (h handler) publish(_ http.ResponseWriter, r *http.Request, _ string) (any, error) {
 	id, e := runNumber(r)
 	if e != nil {
