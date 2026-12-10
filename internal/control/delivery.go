@@ -7,6 +7,20 @@ import (
 )
 
 func runNumber(r *http.Request) (int, error) { return postgres.Revision(r.PathValue("run")) }
+func (h handler) retry(w http.ResponseWriter, r *http.Request, actor string) (any, error) {
+	id, e := runNumber(r)
+	if e != nil {
+		return nil, e
+	}
+	var b struct {
+		Hash     string `json:"sha256"`
+		Evidence string `json:"stopped_evidence"`
+	}
+	if e = input(w, r, &b); e != nil {
+		return nil, e
+	}
+	return h.store.CheckRetry(r.Context(), id, r.PathValue("attempt"), b.Hash, b.Evidence, actor, h.host)
+}
 func (h handler) lost(_ http.ResponseWriter, r *http.Request, actor string) (any, error) {
 	id, e := runNumber(r)
 	if e != nil {
