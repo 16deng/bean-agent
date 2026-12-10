@@ -312,6 +312,7 @@ func execute(ctx context.Context, o Options, id int, j *journal, started chan<- 
 	readSource, readSuite := false, false
 	green := ""
 	submitted := false
+	var sent outbox.Returned
 	var submissionErr error
 	_, e = s.Turn(ctx, work.Spec.Goal+"\n获准的源码是 ledger/range.go；可读的验收测试是 ledger/range_test.go。", func(c context.Context, name string, raw json.RawMessage) (any, error) {
 		if submissionErr != nil {
@@ -393,7 +394,7 @@ func execute(ctx context.Context, o Options, id int, j *journal, started chan<- 
 			return map[string]string{"sha256": domain.Hash(next)}, nil
 		case "bean_submit":
 			if submitted {
-				return d, nil
+				return sent, nil
 			}
 			b, e := os.ReadFile(path)
 			if e != nil {
@@ -421,11 +422,11 @@ func execute(ctx context.Context, o Options, id int, j *journal, started chan<- 
 				submissionErr = fmt.Errorf("worker result pending; reconnect with bean retry-result %d %s: %w", id, work.Attempt, e)
 				return nil, submissionErr
 			}
-			d = result.Delivery
+			sent = result
 			j.record("worker", "result_"+result.Receipt.State, coding.Path, green)
 			submitted = true
 			j.add("worker", "published_tested_file")
-			return d, nil
+			return sent, nil
 		}
 		return nil, domain.Denied
 	})
