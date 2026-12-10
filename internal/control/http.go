@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -41,6 +42,7 @@ func New(s *postgres.Store, owner, main, worker string, host *project.Host) (htt
 	mux.HandleFunc("POST /v1/threads/ledger/comments", h.auth(201, h.comment))
 	mux.HandleFunc("GET /v1/threads/ledger", h.auth(200, h.status))
 	mux.HandleFunc("POST /v1/runs", h.auth(201, h.run))
+	mux.HandleFunc("PUT /v1/threads/ledger/run-requests/{key}", h.auth(200, h.run))
 	mux.HandleFunc("GET /v1/threads/ledger/deliveries", h.auth(200, h.inbox))
 	mux.HandleFunc("GET /v1/threads/ledger/deliveries/{run}", h.auth(200, h.inspect))
 	mux.HandleFunc("POST /v1/runs/{run}/accept", h.auth(200, h.accept))
@@ -92,7 +94,7 @@ func (h handler) route(success int, worker bool, fn action) http.HandlerFunc {
 					code = 403
 				case domain.Missing:
 					code = 404
-				case domain.Unapproved, domain.Stale, domain.Pending, domain.Changed, domain.WrongState, domain.BadArtifact:
+				case domain.Unapproved, domain.Stale, domain.Pending, domain.Changed, domain.WrongState, domain.BadArtifact, domain.KeyConflict:
 					code = 409
 				case domain.Unavailable:
 					code = 501
@@ -162,10 +164,17 @@ func (h handler) comment(w http.ResponseWriter, r *http.Request, a string) (any,
 func (h handler) status(_ http.ResponseWriter, r *http.Request, _ string) (any, error) {
 	return h.store.Status(r.Context())
 }
+
+var requestKey = regexp.MustCompile(`^[A-Za-z0-9_-]{1,96}$`)
+
 func (h handler) run(w http.ResponseWriter, r *http.Request, a string) (any, error) {
+	key := r.PathValue("key")
+	if r.Method == http.MethodPut && !requestKey.MatchString(key) {
+		return nil, domain.Invalid
+	}
 	var b domain.Selection
 	if e := input(w, r, &b); e != nil || b.Revision < 1 || b.Revision > 2147483647 || !validHash(b.Digest) {
 		return nil, domain.Invalid
 	}
-	return h.store.RequestRun(r.Context(), b, a, h.host)
+	return h.store.RequestRun(r.Context(), b, a, h.host, key)
 }
