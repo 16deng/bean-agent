@@ -101,9 +101,112 @@ func (h *Host) Read(path string) ([]byte, error) {
 	return read(dir, name)
 }
 
+// Lock cooperating outbox processes. A process exit releases the lock. Restore
+// an interrupted capture before any process reads or changes this entry.
+func prepareCopy(dir *os.File, name string) error {
+	fd := int(dir.Fd())
+	if err := unix.Flock(fd, unix.LOCK_EX); err != nil {
+		return err
+	}
+	stage := ".ack-" + name
+	if _, err := read(dir, stage); errors.Is(err, unix.ENOENT) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if err := renameExclusive(fd, stage, name); err != nil {
+		return fmt.Errorf("retained conflicting local copy %s: %w", stage, domain.Changed)
+	}
+	return dir.Sync()
+}
+
+func (h *Host) ReadCopy(path string) ([]byte, error) {
+	dir, name, err := h.parent(path, false)
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	if err = prepareCopy(dir, name); err != nil {
+		return nil, err
+	}
+	return read(dir, name)
+}
+
+// RemoveCopy is for the worker's private outbox. Capture the directory entry
+// first, then check the captured bytes. Never replace a concurrent new entry.
+func (h *Host) RemoveCopy(path string, expected []byte) error {
+	dir, name, err := h.parent(path, false)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	if err = prepareCopy(dir, name); err != nil {
+		return err
+	}
+	fd := int(dir.Fd())
+	saving := ".saving-" + name
+	stage, stageErr := read(dir, saving)
+	hasStage := stageErr == nil
+	if hasStage && !bytes.Equal(stage, expected) {
+		return domain.Changed
+	}
+	if !hasStage && !errors.Is(stageErr, unix.ENOENT) {
+		return stageErr
+	}
+	initial, err := read(dir, name)
+	if errors.Is(err, unix.ENOENT) && hasStage {
+		if err = renameExclusive(fd, saving, name); err != nil {
+			return err
+		}
+		initial, err, hasStage = stage, nil, false
+	}
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(initial, expected) {
+		return domain.Changed
+	}
+	tmp := ".ack-" + name
+	if err = renameExclusive(fd, name, tmp); err != nil {
+		return err
+	}
+	got, err := read(dir, tmp)
+	matched := err == nil && bytes.Equal(got, expected)
+	if matched && hasStage {
+		stage, err = read(dir, saving)
+		matched = err == nil && bytes.Equal(stage, expected)
+		if matched {
+			if err = unix.Unlinkat(fd, saving, 0); err != nil {
+				return err
+			}
+		}
+	}
+	if !matched {
+		// A changed entry stays available. If the original name is taken,
+		// keep the captured entry too and identify it to the operator.
+		if err = renameExclusive(fd, tmp, name); err != nil {
+			return fmt.Errorf("copy changed; retained %s in %s: %w", tmp, filepath.Dir(path), domain.Changed)
+		}
+		if err = dir.Sync(); err != nil {
+			return err
+		}
+		return domain.Changed
+	}
+	if err = unix.Unlinkat(fd, tmp, 0); err != nil {
+		return err
+	}
+	return dir.Sync()
+}
+
 // Publish never replaces an existing directory entry. Link a complete file and
 // verify the bytes under the requested name, including after a lost receipt.
 func (h *Host) Publish(path string, b []byte) error {
+	return h.publish(path, b, false)
+}
+func (h *Host) SaveCopy(path string, b []byte) error {
+	return h.publish(path, b, true)
+}
+func (h *Host) publish(path string, b []byte, private bool) error {
 	dir, name, e := h.parent(path, true)
 	if e != nil {
 		return e
@@ -111,6 +214,54 @@ func (h *Host) Publish(path string, b []byte) error {
 	defer dir.Close()
 	fd := int(dir.Fd())
 	tmp := ".bean-" + rand.Text()
+	if private {
+		if e = prepareCopy(dir, name); e != nil {
+			return e
+		}
+		tmp = ".saving-" + name
+		current, err := read(dir, name)
+		exists := err == nil
+		if exists && !bytes.Equal(current, b) {
+			return domain.Changed
+		}
+		if !exists && !errors.Is(err, unix.ENOENT) {
+			return err
+		}
+		// A failed save has not been sent. Resume only the original bytes.
+		stage, err := read(dir, tmp)
+		if err == nil {
+			if !bytes.HasPrefix(b, stage) {
+				return domain.Changed
+			}
+			if !exists && bytes.Equal(stage, b) {
+				// The stage may have been written before the previous process
+				// synced it. Sync it before publishing the only complete copy.
+				n, err := unix.Openat(fd, tmp, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+				if err != nil {
+					return err
+				}
+				err = unix.Fsync(n)
+				unix.Close(n)
+				if err != nil {
+					return err
+				}
+				if err = renameExclusive(fd, tmp, name); err != nil {
+					return err
+				}
+				return dir.Sync()
+			}
+			if e = unix.Unlinkat(fd, tmp, 0); e != nil {
+				return e
+			}
+		} else if !errors.Is(err, unix.ENOENT) {
+			return err
+		}
+		// A repeat save must not create another temporary copy of a file that
+		// was already made durable and might now be awaiting acknowledgement.
+		if exists {
+			return dir.Sync()
+		}
+	}
 	n, e := unix.Openat(fd, tmp, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
 	if e != nil {
 		return e
@@ -133,13 +284,30 @@ func (h *Host) Publish(path string, b []byte) error {
 	if ce != nil {
 		return ce
 	}
-	if e = unix.Linkat(fd, tmp, fd, name, 0); e != nil && !errors.Is(e, unix.EEXIST) {
+	if private {
+		e = renameExclusive(fd, tmp, name)
+		if e == nil {
+			cleanup = false
+		} else if errors.Is(e, unix.EEXIST) {
+			got, err := read(dir, name)
+			if err != nil || !bytes.Equal(got, b) {
+				// A new external entry won the name. Preserve both versions.
+				cleanup = false
+				return domain.Changed
+			}
+		}
+	} else {
+		e = unix.Linkat(fd, tmp, fd, name, 0)
+	}
+	if e != nil && !errors.Is(e, unix.EEXIST) {
 		return e
 	}
-	if e = unix.Unlinkat(fd, tmp, 0); e != nil {
-		return e
+	if cleanup {
+		if e = unix.Unlinkat(fd, tmp, 0); e != nil {
+			return e
+		}
+		cleanup = false
 	}
-	cleanup = false
 	if e = dir.Sync(); e != nil {
 		return e
 	}
