@@ -107,7 +107,13 @@ func TestRealCodingTrial(t *testing.T) {
 	}
 	cmd := exec.CommandContext(c, prog, "live-code", "1", sel.Digest, "--scripted")
 	cmd.Dir = t.TempDir()
-	cmd.Env = []string{"BEAN_TEST_CLI=1", "BEAN_TOKEN=" + f.main, "BEAN_EXECUTOR_TOKEN=" + f.worker, "BEAN_ADDR=" + f.addr, "BEAN_TEST_CANARY=" + filepath.Join(f.root, "private/unselected.md")}
+	addr := f.addr
+	var loss *droppedReply
+	if os.Getenv("BEAN_TEST_DROP_DISPATCH_REPLY") == "1" {
+		loss = loseFirstDispatchReply(t, addr)
+		addr = loss.addr
+	}
+	cmd.Env = []string{"BEAN_TEST_CLI=1", "BEAN_TOKEN=" + f.main, "BEAN_EXECUTOR_TOKEN=" + f.worker, "BEAN_ADDR=" + addr, "BEAN_TEST_CANARY=" + filepath.Join(f.root, "private/unselected.md")}
 	for _, k := range []string{"HOME", "PATH", "CODEX_HOME", "XDG_CACHE_HOME", "BEAN_GO", "BEAN_GO_CACHE"} {
 		if v, ok := os.LookupEnv(k); ok {
 			cmd.Env = append(cmd.Env, k+"="+v)
@@ -124,6 +130,9 @@ func TestRealCodingTrial(t *testing.T) {
 	}
 	if e = json.Unmarshal(raw, &report); e != nil {
 		t.Fatal(e)
+	}
+	if loss != nil {
+		loss.check(t, "coding-"+report.Main.ID)
 	}
 	r := report.Delivery
 	sourceRead, suiteRead, edited := false, false, false
