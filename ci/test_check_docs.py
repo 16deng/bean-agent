@@ -51,8 +51,30 @@ class DocumentChecks(unittest.TestCase):
         self.track("guide.txt", "text")
         self.track("README.md", "Paragraph.\n\n    [x](example-only.md)\n    <!--\n\n"
                    "`<!--` [a](guide.txt) <!-- [x](missing.md) --> [b](guide.txt)\n"
-                   "<!-- hidden\n```json\n[x](missing.md)\n--> [c](guide.txt)")
+                   "<!-- hidden\n```json\n[x](missing.md)\n-->\n\n[c](guide.txt)")
         self.assertEqual(check(self.root), (1, 3, 0, []))
+
+    def test_indented_code_can_follow_a_heading_or_fence_without_a_blank_line(self):
+        for prefix in ("# Notes", "Notes\n=====", "```text\ndata\n```"):
+            with self.subTest(prefix=prefix):
+                self.track("README.md", prefix + "\n    [sample](example-only.md)")
+                self.assertEqual(check(self.root), (1, 0, 0, []))
+        self.track("README.md", "Paragraph\n    [visible](example-only.md)")
+        self.assertIn("README.md:2: missing", check(self.root)[-1][0])
+
+    def test_backtick_in_comment_does_not_hide_a_later_broken_link(self):
+        self.track("README.md", "Intro <!-- literal ` marker --> tail `code`.\n\n[broken](missing.md)")
+        count, links, _, errors = check(self.root)
+        self.assertEqual((count, links, len(errors)), (1, 1, 1))
+        self.assertIn("README.md:3: missing", errors[0])
+
+    def test_references_images_and_table_links_are_checked(self):
+        self.track("guide.txt", "text")
+        self.track("README.md", "[guide][g]\n\n[g]: guide.txt\n\n"
+                   "| file |\n| --- |\n| [guide](guide.txt) ![x](missing.png) |")
+        count, links, _, errors = check(self.root)
+        self.assertEqual((count, links, len(errors)), (1, 3, 1))
+        self.assertIn("missing.png", errors[0])
 
     def test_local_link_cannot_leave_repository(self):
         self.track("README.md", "[outside](../outside.md)")
@@ -68,6 +90,12 @@ class DocumentChecks(unittest.TestCase):
             with self.subTest(reason=reason):
                 self.track("README.md", text)
                 self.assertIn(reason, check(self.root)[-1][0])
+
+    def test_quoted_json_fence_must_have_a_real_closing_marker(self):
+        self.track("README.md", "> ```json\n> {}\n> ```\n\ntext")
+        self.assertEqual(check(self.root), (1, 0, 1, []))
+        self.track("README.md", "> ```json\n> {}\n\ntext")
+        self.assertIn("unclosed code fence", check(self.root)[-1][0])
 
     def test_json_rejects_nonfinite_numbers_and_accepts_their_names_as_strings(self):
         for token in ("NaN", "Infinity", "-Infinity"):
