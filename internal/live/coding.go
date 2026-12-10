@@ -27,6 +27,8 @@ type Event struct {
 	At     time.Time `json:"at"`
 	Role   string    `json:"role"`
 	Action string    `json:"action"`
+	Path   string    `json:"path,omitempty"`
+	Hash   string    `json:"sha256,omitempty"`
 }
 type Native struct {
 	ID           string `json:"thread_id"`
@@ -63,9 +65,12 @@ type journal struct {
 }
 
 func (j *journal) add(role, action string) {
+	j.record(role, action, "", "")
+}
+func (j *journal) record(role, action, path, hash string) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	j.events = append(j.events, Event{len(j.events) + 1, time.Now().UTC(), role, action})
+	j.events = append(j.events, Event{Seq: len(j.events) + 1, At: time.Now().UTC(), Role: role, Action: action, Path: path, Hash: hash})
 }
 func (j *journal) snapshot() []Event {
 	j.mu.Lock()
@@ -87,7 +92,7 @@ func mainTools() []codex.Tool {
 		codex.Function("bean_plan", "查看本人批准的本次编程任务、范围、测试套件和指定验收人。", nil),
 		codex.Function("bean_delegate", "把已经批准的任务异步交给一个独立执行会话，立即返回 Run 编号。", nil),
 		codex.Function("bean_open_delivery", "从原讨论打开本次 Run 的真实交付、源码、版本及测试报告。", nil),
-		codex.Function("bean_accept", "签收上一次已打开且核对的实际交付，必须填写该文件的 SHA-256。", map[string]string{"sha256": "实际交付文件的完整摘要"}),
+		codex.Function("bean_accept", "签收已打开并且核对过的交付。传入打开工具返回的 open_ref。它绑定该次读取的文件及其完整 SHA-256。", map[string]string{"open_ref": "bean_open_delivery 最近一次成功读取返回的 open_ref"}),
 	}
 }
 func workerTools() []codex.Tool {
@@ -138,7 +143,7 @@ func Run(parent context.Context, o Options) (report Report, err error) {
 	report.Main = nat(main)
 	j.add("main", "sandbox_verified")
 	var run int
-	var opened string
+	var opened openedFile
 	started := make(chan struct{})
 	done := make(chan workerResult, 1)
 	release := make(chan struct{})
@@ -169,6 +174,7 @@ func Run(parent context.Context, o Options) (report Report, err error) {
 			}(run)
 			return q, nil
 		case "bean_open_delivery":
+			opened.clear()
 			if run == 0 {
 				return nil, domain.Missing
 			}
@@ -182,20 +188,24 @@ func Run(parent context.Context, o Options) (report Report, err error) {
 			if v.Tests == nil || v.Tests.Before.Exit != 1 || v.Tests.After.Exit != 0 || v.Tests.Suite != plan.Spec.Suite || len(v.File) == 0 || !bytes.Equal(v.File, v.Candidate) || domain.Hash(v.File) != v.OutputHash {
 				return nil, domain.BadArtifact
 			}
-			opened = v.OutputHash
-			j.add("main", "opened_actual_code_and_tests")
-			return map[string]any{"file": string(v.File), "before": string(v.Input), "receipt": v.Delivery}, nil
+			ref := opened.bind(run, v.OutputHash)
+			j.record("main", "opened_actual_code_and_tests", v.ActualPath, v.OutputHash)
+			return map[string]any{"open_ref": ref, "sha256": v.OutputHash, "file": string(v.File), "before": string(v.Input), "receipt": v.Delivery}, nil
 		case "bean_accept":
 			var a struct {
-				SHA string `json:"sha256"`
+				Ref string `json:"open_ref"`
 			}
-			if decode(raw, &a) != nil || opened == "" || a.SHA != opened {
+			if decode(raw, &a) != nil {
 				return nil, domain.BadArtifact
 			}
-			if e := o.Main.Value(c, "POST", fmt.Sprintf("/v1/runs/%d/accept", run), map[string]string{"sha256": a.SHA}, &final); e != nil {
+			hash, e := opened.resolve(run, a.Ref)
+			if e != nil {
 				return nil, e
 			}
-			j.add("main", "model_signed_exact_version")
+			if e := o.Main.Value(c, "POST", fmt.Sprintf("/v1/runs/%d/accept", run), map[string]string{"sha256": hash}, &final); e != nil {
+				return nil, e
+			}
+			j.record("main", "model_signed_exact_version", final.ActualPath, final.AcceptedHash)
 			return final, nil
 		}
 		return nil, domain.Denied
@@ -221,16 +231,15 @@ func Run(parent context.Context, o Options) (report Report, err error) {
 	if run == 0 {
 		return report, errors.New("real main returned without delegating")
 	}
-	select {
-	case <-started:
-	case r := <-done:
-		report.Worker = r.id
-		if r.err != nil {
-			return report, r.err
-		}
-		return report, errors.New("worker finished before foreground check")
-	case <-ctx.Done():
-		return report, ctx.Err()
+	past, e := awaitStart(ctx, started, done)
+	if past != nil {
+		report.Worker = past.id
+	}
+	if e != nil {
+		return report, e
+	}
+	if past != nil {
+		j.add("worker", "finished_before_followup")
 	}
 	j.add("main", "foreground_question")
 	reply, e := turn(1)
@@ -254,19 +263,15 @@ func Run(parent context.Context, o Options) (report Report, err error) {
 		}
 		close(release)
 	}
-	select {
-	case r := <-done:
-		report.Worker = r.id
-		if r.err != nil {
-			return report, r.err
-		}
-	case <-ctx.Done():
-		return report, ctx.Err()
+	completed, e := awaitResult(ctx, past, done)
+	report.Worker = completed.id
+	if e != nil {
+		return report, e
 	}
 	if _, e = turn(2); e != nil {
 		return report, e
 	}
-	if main.ID == report.Worker.ID || report.Worker.ID == "" || final.Run != run || final.IssueState != "accepted" || final.AcceptedBy != "main" || final.AcceptedHash != opened {
+	if main.ID == report.Worker.ID || report.Worker.ID == "" || final.Run != run || final.IssueState != "accepted" || final.AcceptedBy != "main" || final.AcceptedHash == "" || final.AcceptedHash != opened.hash {
 		return report, errors.New("real main did not sign the exact opened version")
 	}
 	err = o.Main.Value(ctx, "GET", fmt.Sprintf("/v1/threads/ledger/deliveries/%d", run), nil, &report.Delivery)
@@ -294,6 +299,7 @@ func execute(ctx context.Context, o Options, id int, j *journal, started chan<- 
 	close(started)
 	path := filepath.Join(s.Dir, coding.Path)
 	red := false
+	readSource, readSuite := false, false
 	green := ""
 	submitted := false
 	_, e = s.Turn(ctx, work.Spec.Goal+"\n获准的源码是 ledger/range.go；可读的验收测试是 ledger/range_test.go。", func(c context.Context, name string, raw json.RawMessage) (any, error) {
@@ -313,7 +319,14 @@ func execute(ctx context.Context, o Options, id int, j *journal, started chan<- 
 			if e != nil {
 				return nil, domain.Missing
 			}
-			j.add("worker", "read_selected_file")
+			digest := domain.Hash(b)
+			if a.Path == coding.Path && digest == work.InputHash {
+				readSource = true
+			}
+			if a.Path == "ledger/range_test.go" && digest == work.Spec.Suite {
+				readSuite = true
+			}
+			j.record("worker", "read_selected_file", a.Path, digest)
 			return map[string]string{"path": a.Path, "content": string(b)}, nil
 		case "bean_go_test":
 			b, e := os.ReadFile(path)
@@ -334,6 +347,9 @@ func execute(ctx context.Context, o Options, id int, j *journal, started chan<- 
 			}
 			return res, nil
 		case "bean_edit_source":
+			if !readSource || !readSuite {
+				return nil, errors.New("read both approved files with bean_read_file before editing")
+			}
 			if !red || submitted {
 				return nil, domain.WrongState
 			}

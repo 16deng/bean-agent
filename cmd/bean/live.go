@@ -49,7 +49,7 @@ func liveCode(args []string, mainClient client.Client) error {
 			}
 		}()
 		o.Ask = func(stage int) (string, error) {
-			fmt.Fprintln(os.Stderr, []string{"请输入获批的代码修复目标。", "后台正在处理，继续在原讨论输入问题。", "后台已返回，请在原讨论检查交付并决定是否签收。"}[stage])
+			fmt.Fprintln(os.Stderr, []string{"请输入获批的代码修复目标。", "请继续在原讨论输入问题。", "后台已返回，请在原讨论检查交付并决定是否签收。"}[stage])
 			var input string
 			var ok bool
 			select {

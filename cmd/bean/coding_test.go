@@ -64,6 +64,21 @@ func TestCodingContract(t *testing.T) {
 		}
 	}
 	fix := bytes.Replace(w.Input, []byte("day > start && day <= next"), []byte("day >= start && day < next"), 1)
+	db, e := pgx.Connect(ctx, f.dsn)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer db.Close(ctx)
+	// Simulate a persisted run referring to a suite this binary no longer embeds.
+	if _, e = db.Exec(ctx, "UPDATE bean_specs SET suite_digest=$1 WHERE revision=1", domain.Hash(nil)); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = c.Call(ctx, "POST", "/v1/runs/1/complete", map[string][]byte{"candidate": fix}); e != domain.BadArtifact {
+		t.Fatal("mismatched suite could label a result", e)
+	}
+	if _, e = db.Exec(ctx, "UPDATE bean_specs SET suite_digest=$1 WHERE revision=1", coding.SuiteHash()); e != nil {
+		t.Fatal(e)
+	}
 	var done domain.Delivery
 	if e = c.Value(ctx, "POST", "/v1/runs/1/complete", map[string][]byte{"candidate": fix}, &done); e != nil || done.Tests == nil || done.Tests.Before.Exit != 1 || done.Tests.After.Exit != 0 {
 		t.Fatalf("failed to grade valid patch: %v %+v", e, done)
@@ -73,11 +88,6 @@ func TestCodingContract(t *testing.T) {
 	signed := f.call(f.main, "", "accept", "1", domain.Hash(fix))
 	fileIs(t, f.root, signed["actual_path"].(string), string(fix))
 	fileIs(t, f.root, coding.Path, string(coding.Baseline))
-	db, e := pgx.Connect(ctx, f.dsn)
-	if e != nil {
-		t.Fatal(e)
-	}
-	defer db.Close(ctx)
 	var visible bool
 	if e = db.QueryRow(ctx, "SELECT EXISTS (SELECT FROM bean_plan_revisions WHERE revision=1)").Scan(&visible); e != nil || visible {
 		t.Fatal("old title-only service can see coding plan", e)
@@ -116,6 +126,48 @@ func TestRealCodingTrial(t *testing.T) {
 		t.Fatal(e)
 	}
 	r := report.Delivery
+	sourceRead, suiteRead, edited := false, false, false
+	opened, signed := false, false
+	for _, ev := range report.Events {
+		if ev.Role == "main" && ev.Action == "opened_actual_code_and_tests" {
+			opened = ev.Path == r.ActualPath && ev.Hash == domain.Hash(r.File)
+		}
+		if ev.Role == "main" && ev.Action == "model_signed_exact_version" {
+			if !opened || ev.Path != r.ActualPath || ev.Hash != r.AcceptedHash {
+				t.Fatal("signing did not match the observed file")
+			}
+			signed = true
+		}
+		if ev.Role != "worker" {
+			continue
+		}
+		if ev.Action == "model_edited_source" {
+			if !sourceRead || !suiteRead {
+				t.Fatal("edit preceded reading both approved inputs")
+			}
+			edited = true
+		}
+		if ev.Action == "read_selected_file" {
+			switch ev.Path {
+			case coding.Path:
+				if ev.Hash == r.InputHash {
+					sourceRead = true
+				}
+			case "ledger/range_test.go":
+				if ev.Hash == p.Spec.Suite {
+					suiteRead = true
+				}
+			default:
+				t.Fatalf("unselected path in tool receipt: %q", ev.Path)
+			}
+		}
+	}
+	if !edited {
+		t.Fatal("no real model edit in event sequence")
+	}
+	if !signed {
+		t.Fatal("no model signature for the opened file")
+	}
 	if report.Main.ID == report.Worker.ID || report.Main.ID == "" || report.Worker.ID == "" || r.Tests == nil || r.Tests.Before.Exit != 1 || r.Tests.After.Exit != 0 || r.Tests.Suite != p.Spec.Suite || r.AcceptedHash != domain.Hash(r.File) || r.AcceptedBy != "main" {
 		t.Fatal("incomplete evidence")
 	}

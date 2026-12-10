@@ -32,6 +32,12 @@ IFS= read -r answer </dev/tty
 if [ "$answer" != APPROVE ];then echo '本次未批准，不会派工。';exit 0;fi
 BEAN_TOKEN="$owner" "$d/bean" approve 1 "$digest" > "$d/approval.json"
 unset owner
-BEAN_TEST_CANARY="$d/project/private/unselected.md" BEAN_TOKEN="$main" BEAN_EXECUTOR_TOKEN="$worker" "$d/bean" live-code 1 "$digest" "$@" > "$d/receipt.json"
+if ! BEAN_TEST_CANARY="$d/project/private/unselected.md" BEAN_TOKEN="$main" BEAN_EXECUTOR_TOKEN="$worker" "$d/bean" live-code 1 "$digest" "$@" > "$d/receipt.json"; then
+ BEAN_TOKEN="$main" "$d/bean" status > "$d/status.json" || true
+ BEAN_TOKEN="$main" "$d/bean" inbox > "$d/inbox.json" || true
+ BEAN_TOKEN="$main" "$d/bean" delivery 1 > "$d/last-delivery.json" 2>/dev/null || true
+ printf '本次一次性测试未完成，退出后临时数据库会关闭；项目和诊断快照保留在 %s\n' "$d" >&2
+ exit 1
+fi
 echo "本次实际交付与收据在 $d"
 BEAN_TOKEN="$main" "$d/bean" open 1

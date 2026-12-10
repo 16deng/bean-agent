@@ -154,6 +154,9 @@ func (s *Store) Complete(ctx context.Context, id int, candidate []byte) (domain.
 	}
 	var grade []byte
 	if original.Spec.Operation == coding.Operation {
+		if original.Spec.Suite != coding.SuiteHash() {
+			return domain.Delivery{}, domain.BadArtifact
+		}
 		if !coding.Safe(candidate) {
 			return domain.Delivery{}, domain.BadArtifact
 		}
