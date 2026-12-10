@@ -121,6 +121,24 @@ func (c Client) Report(ctx context.Context, run int, attempt, hash string, code 
 	return r, nil
 }
 
+// PublishCode asks for a current file receipt; a historical delivery cannot
+// substitute for the control service reopening the authorized version.
+func (c Client) PublishCode(ctx context.Context, run int, attempt, hash string) (r domain.WriteReceipt, err error) {
+	if run < 1 || !domain.ValidRequestKey(attempt) || !domain.ValidDigest(hash) {
+		return r, domain.Invalid
+	}
+	path := fmt.Sprintf("/v1/runs/%d/attempts/%s/publish", run, attempt)
+	raw, err := c.call(ctx, "PUT", path, map[string]string{"sha256": hash}, http.StatusOK)
+	if err != nil {
+		return r, err
+	}
+	if !exactFields(raw, map[string]any{"run_id": &r.Run, "attempt_id": &r.Attempt, "sha256": &r.Hash, "actual_path": &r.Path}) ||
+		r.Run != run || r.Attempt != attempt || r.Hash != hash || r.Path != domain.CodingFile(run) {
+		return domain.WriteReceipt{}, domain.BadArtifact
+	}
+	return r, nil
+}
+
 // Dispatch may resend once after a missing receipt. Both sends use the same
 // URL and selection; never fall back to the legacy unkeyed POST.
 func (c Client) Dispatch(ctx context.Context, key string, sel domain.Selection) (domain.Delivery, error) {

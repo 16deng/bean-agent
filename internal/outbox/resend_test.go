@@ -25,19 +25,29 @@ func TestRefusedReceiptKeepsCode(t *testing.T) {
 		t.Fatal(err)
 	}
 	ok := fmt.Sprintf(`{"run_id":1,"attempt_id":"trial","sha256":"%s","status":"applied"}`, p.Hash)
-	for _, valid := range []bool{false, true} {
+	written := fmt.Sprintf(`{"run_id":1,"attempt_id":"trial","sha256":"%s","actual_path":"bean-deliveries/run-1/ledger/range.go"}`, p.Hash)
+	for _, tc := range []struct {
+		valid  bool
+		status int
+		file   string
+	}{
+		{false, 200, written}, {true, 202, written},
+		{true, 200, strings.Replace(written, "{", `{"actual_path":"ledger/range.go",`, 1)},
+		{true, 200, strings.Replace(written, "bean-deliveries/run-1/", "", 1)},
+	} {
 		var sent atomic.Int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			sent.Add(1)
 			switch {
 			case r.Method == "PUT" && r.URL.Path == "/v1/runs/1/attempts/trial/complete":
-				if valid {
+				if tc.valid {
 					fmt.Fprint(w, ok)
 				} else {
 					fmt.Fprint(w, strings.Replace(ok, "trial", "old", 1))
 				}
-			case valid && r.Method == "POST" && r.URL.Path == "/v1/runs/1/publish":
-				fmt.Fprintf(w, `{"thread_id":"ledger","issue_id":1,"run_id":1,"attempt_id":"trial","run_state":"succeeded","issue_state":"awaiting_acceptance","candidate_sha256":"%s","write_state":"written","actual_path":"ledger/range.go"}`, p.Hash)
+			case tc.valid && r.Method == "PUT" && r.URL.Path == "/v1/runs/1/attempts/trial/publish":
+				w.WriteHeader(tc.status)
+				fmt.Fprint(w, tc.file)
 			default:
 				t.Error("unexpected request", r.Method, r.URL.Path)
 			}
@@ -46,7 +56,7 @@ func TestRefusedReceiptKeepsCode(t *testing.T) {
 		srv.Close()
 		v, readErr := box.Load(p.Key)
 		want := int32(1)
-		if valid {
+		if tc.valid {
 			want = 2
 		}
 		if err == nil || sent.Load() != want || readErr != nil || !bytes.Equal(v.Code, p.Code) {
