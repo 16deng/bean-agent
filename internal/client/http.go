@@ -70,7 +70,7 @@ func (c Client) Dispatch(ctx context.Context, key string, sel domain.Selection) 
 		b, e := c.Call(ctx, "PUT", "/v1/threads/ledger/run-requests/"+key, sel)
 		if e == nil && json.Unmarshal(b, &d) == nil &&
 			d.Thread == domain.Thread && d.Run > 0 && d.Issue > 0 && d.Revision == sel.Revision &&
-			d.RunState == "queued" && d.IssueState == "open" && d.WriteState == "pending" && len(d.InputHash) == 64 {
+			d.RunState == "queued" && d.IssueState == "open" && d.WriteState == "pending" && domain.ValidDigest(d.InputHash) {
 			return d, nil
 		}
 		if e != nil && !errors.Is(e, noReply) {
