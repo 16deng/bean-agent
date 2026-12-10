@@ -4,12 +4,14 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"testing"
 
 	"github.com/16deng/bean-agent/internal/client"
 	"github.com/16deng/bean-agent/internal/coding"
 	"github.com/16deng/bean-agent/internal/domain"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func checkedJob(t *testing.T, f *fixture) (domain.Work, string, client.Client) {
@@ -21,6 +23,40 @@ func checkedJob(t *testing.T, f *fixture) (domain.Work, string, client.Client) {
 	f.call(f.main, "", "lost", "1", old.Attempt)
 	r := f.call(f.owner, "", "retry-checked", "1", old.Attempt, old.InputHash, "--stopped", "synthetic worker stopped; no project changes")
 	return old, r["next_attempt_id"].(string), c
+}
+
+func TestOldDispatcherCannotCreateRunDuringReplacement(t *testing.T) {
+	f := codingProject(t)
+	old, next, c := checkedJob(t, f)
+	ctx := t.Context()
+	db, err := pgx.Connect(ctx, f.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close(ctx)
+	check := func() {
+		t.Helper()
+		// Older services issue this insert after checking only the states they know.
+		_, err := db.Exec(ctx, `INSERT INTO bean_runs(revision,input_body,input_digest)
+			SELECT revision,input_body,input_digest FROM bean_runs WHERE id=1`)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "55000" {
+			t.Fatalf("unresolved replacement allowed legacy dispatch: %v", err)
+		}
+	}
+	check()
+	if _, err = c.Call(ctx, "POST", "/v1/runs/1/attempts/"+next+"/claim", nil); err != nil {
+		t.Fatal(err)
+	}
+	check()
+	if _, err = c.StartWork(ctx, 1, next, old.InputHash); err != nil {
+		t.Fatal(err)
+	}
+	check()
+	var runs int
+	if err = db.QueryRow(ctx, "SELECT count(*) FROM bean_runs").Scan(&runs); err != nil || runs != 1 {
+		t.Fatal(err, runs)
+	}
 }
 
 func TestOnlyCheckedReplacementWrites(t *testing.T) {
