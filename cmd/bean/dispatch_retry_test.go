@@ -25,13 +25,23 @@ type droppedReply struct {
 }
 
 func loseFirstDispatchReply(t *testing.T, addr string) *droppedReply {
+	return loseFirstReply(t, addr, func(path string) bool { return strings.HasPrefix(path, "/v1/threads/ledger/run-requests/") })
+}
+
+func loseFirstResultReply(t *testing.T, addr string) *droppedReply {
+	return loseFirstReply(t, addr, func(path string) bool {
+		return strings.HasPrefix(path, "/v1/runs/") && strings.HasSuffix(path, "/complete")
+	})
+}
+
+func loseFirstReply(t *testing.T, addr string, match func(string) bool) *droppedReply {
 	t.Helper()
 	trace := &droppedReply{}
 	dst := &url.URL{Scheme: "http", Host: addr}
 	proxy := httputil.NewSingleHostReverseProxy(dst)
 	drop := errors.New("test discarded committed response")
 	proxy.ModifyResponse = func(r *http.Response) error {
-		if r.Request.Method != "PUT" || r.StatusCode != 200 || !strings.HasPrefix(r.Request.URL.Path, "/v1/threads/ledger/run-requests/") {
+		if r.Request.Method != "PUT" || r.StatusCode != 200 || !match(r.Request.URL.Path) {
 			return nil
 		}
 		b, err := io.ReadAll(r.Body)
