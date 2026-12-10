@@ -43,6 +43,8 @@ func New(s *postgres.Store, owner, main, worker string, host *project.Host) (htt
 	mux.HandleFunc("PUT /v1/threads/ledger/run-requests/{key}", h.auth(200, h.run))
 	mux.HandleFunc("GET /v1/threads/ledger/deliveries", h.auth(200, h.inbox))
 	mux.HandleFunc("GET /v1/threads/ledger/deliveries/{run}", h.auth(200, h.inspect))
+	mux.HandleFunc("GET /v1/threads/ledger/deliveries/{run}/conflicts", h.auth(200, h.conflicts))
+	mux.HandleFunc("GET /v1/threads/ledger/deliveries/{run}/conflicts/{attempt}/{sha}", h.auth(200, h.conflict))
 	mux.HandleFunc("POST /v1/runs/{run}/accept", h.auth(200, h.accept))
 	mux.HandleFunc("POST /v1/runs/{run}/claim", h.route(200, true, h.claim))
 	mux.HandleFunc("POST /v1/runs/{run}/start", h.route(200, true, h.start))
