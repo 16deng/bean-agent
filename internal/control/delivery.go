@@ -12,7 +12,11 @@ func (h handler) knowledge(_ http.ResponseWriter, r *http.Request, _ string) (an
 	if e != nil {
 		return nil, e
 	}
-	return h.store.Knowledge(r.Context(), id, r.PathValue("attempt"), r.PathValue("hash"))
+	v, err := h.store.Knowledge(r.Context(), id, r.PathValue("attempt"), r.PathValue("hash"))
+	if err != nil {
+		return nil, err
+	}
+	return v.Wire(), nil
 }
 func (h handler) inbox(_ http.ResponseWriter, r *http.Request, _ string) (any, error) {
 	ids, e := h.store.Inbox(r.Context())

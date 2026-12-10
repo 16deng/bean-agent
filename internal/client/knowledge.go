@@ -2,8 +2,11 @@ package client
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"unicode/utf8"
 
 	"github.com/16deng/bean-agent/internal/domain"
 )
@@ -17,9 +20,24 @@ func (c Client) Knowledge(ctx context.Context, run int, attempt, hash string) (v
 	if err != nil {
 		return v, err
 	}
-	if !exactFields(raw, map[string]any{"run_id": &v.Run, "attempt_id": &v.Attempt, "knowledge_sha256": &v.Hash, "text": &v.Text}) ||
-		v.Run != run || v.Attempt != attempt || v.Hash != hash || len(v.Text) == 0 || len(v.Text) > domain.MaxKnowledgeBytes || domain.Hash([]byte(v.Text)) != hash {
+	var content json.RawMessage
+	if !utf8.Valid(raw) || !exactFields(raw, map[string]any{"run_id": &v.Run, "attempt_id": &v.Attempt, "knowledge_sha256": &v.Hash, "content": &content}) ||
+		v.Run != run || v.Attempt != attempt || v.Hash != hash {
 		return domain.KnowledgeRead{}, domain.BadArtifact
 	}
+	b, ok := knowledgeBytes(content)
+	if !ok || domain.Hash(b) != hash {
+		return domain.KnowledgeRead{}, domain.BadArtifact
+	}
+	v.Text = string(b)
 	return v, nil
+}
+
+func knowledgeBytes(raw json.RawMessage) ([]byte, bool) {
+	var s string
+	if len(raw) < 2 || raw[0] != '"' || json.Unmarshal(raw, &s) != nil {
+		return nil, false
+	}
+	b, err := base64.StdEncoding.Strict().DecodeString(s)
+	return b, err == nil && len(b) > 0 && len(b) <= domain.MaxKnowledgeBytes && utf8.Valid(b) && base64.StdEncoding.EncodeToString(b) == s
 }
