@@ -1,6 +1,9 @@
 package domain
 
-import "strings"
+import (
+	"strings"
+	"unicode/utf8"
+)
 
 const KnowledgeBudget Fault = "knowledge_budget_exceeded"
 
@@ -21,6 +24,24 @@ func ValidKnowledgeLevel(level string) bool {
 	return level == "title" || level == "summary" || level == "full"
 }
 
+// Split without normalizing: every delivered line retains its original bytes.
+func knowledgeLines(s string) []string {
+	var lines []string
+	for len(s) > 0 {
+		i := strings.IndexAny(s, "\r\n\u2028\u2029")
+		if i < 0 {
+			return append(lines, s)
+		}
+		_, size := utf8.DecodeRuneInString(s[i:])
+		if s[i] == '\r' && i+1 < len(s) && s[i+1] == '\n' {
+			size++
+		}
+		lines = append(lines, s[:i+size])
+		s = s[i+size:]
+	}
+	return lines
+}
+
 // Title is the first nonblank line, summary the following nonblank paragraph.
 // Keep original line endings and never substitute a longer layer for a missing one.
 func (n KnowledgeRead) Layer(level string, limit int) (KnowledgeLayer, error) {
@@ -28,9 +49,16 @@ func (n KnowledgeRead) Layer(level string, limit int) (KnowledgeLayer, error) {
 		return KnowledgeLayer{}, Invalid
 	}
 	if level != "full" {
-		lines := strings.SplitAfter(n.Text, "\n")
+		lines := knowledgeLines(n.Text)
+		blank := func(i int) bool {
+			line := lines[i]
+			if i == 0 {
+				line = strings.TrimPrefix(line, "\uFEFF")
+			}
+			return strings.TrimSpace(line) == ""
+		}
 		next := func(i int) int {
-			for i < len(lines) && strings.TrimSpace(lines[i]) == "" {
+			for i < len(lines) && blank(i) {
 				i++
 			}
 			return i
@@ -47,7 +75,7 @@ func (n KnowledgeRead) Layer(level string, limit int) (KnowledgeLayer, error) {
 				return KnowledgeLayer{}, Missing
 			}
 			j := i + 1
-			for j < len(lines) && strings.TrimSpace(lines[j]) != "" {
+			for j < len(lines) && !blank(j) {
 				j++
 			}
 			n.Text = strings.Join(lines[i:j], "")

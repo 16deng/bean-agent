@@ -21,6 +21,6 @@ bean show 1
 
 ## K-03 按层取获准的字节
 
-工作机可向 `GET /v1/runs/{run}/attempts/{attempt}/knowledge/{hash}/layers/{level}?max_bytes=N` 请求标题、概要或全文。`title` 为首个非空行，`summary` 为标题后的第一个非空段落，`full` 为完整笔记。返回的内容保留原换行符。回执包含知识摘要、层名、这一层的 SHA-256 和实际 UTF-8 字节数。概要缺失时返回未找到。若整层不能放入本次字节上限，返回 `knowledge_budget_exceeded`，不会截断或改发全文。
+工作机可向 `GET /v1/runs/{run}/attempts/{attempt}/knowledge/{hash}/layers/{level}?max_bytes=N` 请求标题、概要或全文。`title` 为首个非空行，`summary` 为标题后的第一个非空段落，`full` 为完整笔记。支持 LF、CRLF、单独 CR 以及 Unicode 行和段分隔符，返回的内容保留原换行符。文件开头只有 UTF-8 BOM 和空白的行会跳过，BOM 与标题在同一行时保留原字节。回执包含知识摘要、层名、这一层的 SHA-256 和实际 UTF-8 字节数。概要缺失时返回未找到。若整层不能放入本次字节上限，返回 `knowledge_budget_exceeded`，不会截断或改发全文。
 
 [分层读取测试](../cmd/bean/knowledge_layer_test.go)覆盖中文、CRLF、多行概要、缺失层、边界字节和错误尝试。
