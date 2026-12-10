@@ -50,7 +50,7 @@ func (h handler) start(w http.ResponseWriter, r *http.Request, _ string) (any, e
 	if e != nil {
 		return nil, e
 	}
-	return h.store.Start(r.Context(), id, hash)
+	return h.store.Start(r.Context(), id, hash, r.PathValue("attempt"))
 }
 func (h handler) complete(w http.ResponseWriter, r *http.Request, _ string) (any, error) {
 	id, e := runNumber(r)

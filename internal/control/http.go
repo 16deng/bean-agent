@@ -47,6 +47,7 @@ func New(s *postgres.Store, owner, main, worker string, host *project.Host) (htt
 	mux.HandleFunc("PUT /v1/runs/{run}/attempts/{attempt}/lost", h.auth(200, h.lost))
 	mux.HandleFunc("POST /v1/runs/{run}/claim", h.route(200, true, h.claim))
 	mux.HandleFunc("POST /v1/runs/{run}/start", h.route(200, true, h.start))
+	mux.HandleFunc("POST /v1/runs/{run}/attempts/{attempt}/start", h.route(200, true, h.start))
 	mux.HandleFunc("POST /v1/runs/{run}/complete", h.route(200, true, h.complete))
 	mux.HandleFunc("PUT /v1/runs/{run}/attempts/{attempt}/complete", h.route(200, true, h.result))
 	mux.HandleFunc("POST /v1/runs/{run}/publish", h.route(200, true, h.publish))

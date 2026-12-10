@@ -298,7 +298,7 @@ func execute(ctx context.Context, o Options, id int, j *journal, started chan<- 
 	defer box.Close()
 	key := outbox.Key{Run: id, Attempt: work.Attempt}
 	saved := false
-	e = o.Worker.Value(ctx, "POST", base+"start", map[string]string{"sha256": work.InputHash}, &d)
+	e = o.Worker.Value(ctx, "POST", base+"attempts/"+work.Attempt+"/start", map[string]string{"sha256": work.InputHash}, &d)
 	var refusal domain.Fault
 	if e == nil || !errors.As(e, &refusal) {
 		// The control service may have granted the attempt permission to write.
