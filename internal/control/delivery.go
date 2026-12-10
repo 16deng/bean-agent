@@ -29,7 +29,7 @@ func hashBody(w http.ResponseWriter, r *http.Request) (string, error) {
 	var b struct {
 		Hash string `json:"sha256"`
 	}
-	if e := input(w, r, &b); e != nil || !validHash(b.Hash) {
+	if e := input(w, r, &b); e != nil || !domain.ValidDigest(b.Hash) {
 		return "", domain.Invalid
 	}
 	return b.Hash, nil

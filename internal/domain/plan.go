@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"github.com/16deng/bean-agent/internal/coding"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -62,6 +63,14 @@ func CodingSpec(acceptor string) Spec {
 func Hash(b []byte) string    { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
 func (s Spec) Digest() string { b, _ := json.Marshal(s); return Hash(b) }
 
+func ValidDigest(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(s)
+	return err == nil && s == strings.ToLower(s)
+}
+
 type Plan struct {
 	Revision   int        `json:"revision"`
 	Digest     string     `json:"sha256"`
@@ -74,6 +83,10 @@ type Selection struct {
 	Revision int    `json:"revision"`
 	Digest   string `json:"sha256"`
 }
+
+var requestKey = regexp.MustCompile(`^[A-Za-z0-9_-]{1,96}$`)
+
+func ValidRequestKey(key string) bool { return requestKey.MatchString(key) }
 
 func (p Plan) Authorizes(s Selection) error {
 	if p.Revision != s.Revision || p.Digest != s.Digest {

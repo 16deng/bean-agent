@@ -3,12 +3,10 @@ package control
 import (
 	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
-	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -132,10 +130,6 @@ func (h handler) plan(_ http.ResponseWriter, r *http.Request, _ string) (any, er
 	}
 	return h.store.Plan(r.Context(), n)
 }
-func validHash(s string) bool {
-	_, e := hex.DecodeString(s)
-	return len(s) == 64 && e == nil && strings.ToLower(s) == s
-}
 func (h handler) approve(w http.ResponseWriter, r *http.Request, a string) (any, error) {
 	if a != "owner" {
 		return nil, domain.Denied
@@ -147,7 +141,7 @@ func (h handler) approve(w http.ResponseWriter, r *http.Request, a string) (any,
 	var b struct {
 		Digest string `json:"sha256"`
 	}
-	if e = input(w, r, &b); e != nil || !validHash(b.Digest) {
+	if e = input(w, r, &b); e != nil || !domain.ValidDigest(b.Digest) {
 		return nil, domain.Invalid
 	}
 	return h.store.Approve(r.Context(), a, domain.Selection{Revision: rev, Digest: b.Digest})
@@ -165,15 +159,13 @@ func (h handler) status(_ http.ResponseWriter, r *http.Request, _ string) (any, 
 	return h.store.Status(r.Context())
 }
 
-var requestKey = regexp.MustCompile(`^[A-Za-z0-9_-]{1,96}$`)
-
 func (h handler) run(w http.ResponseWriter, r *http.Request, a string) (any, error) {
 	key := r.PathValue("key")
-	if r.Method == http.MethodPut && !requestKey.MatchString(key) {
+	if r.Method == http.MethodPut && !domain.ValidRequestKey(key) {
 		return nil, domain.Invalid
 	}
 	var b domain.Selection
-	if e := input(w, r, &b); e != nil || b.Revision < 1 || b.Revision > 2147483647 || !validHash(b.Digest) {
+	if e := input(w, r, &b); e != nil || b.Revision < 1 || b.Revision > 2147483647 || !domain.ValidDigest(b.Digest) {
 		return nil, domain.Invalid
 	}
 	return h.store.RequestRun(r.Context(), b, a, h.host, key)

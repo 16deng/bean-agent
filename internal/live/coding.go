@@ -141,6 +141,9 @@ func Run(parent context.Context, o Options) (report Report, err error) {
 	}
 	defer main.Close()
 	report.Main = nat(main)
+	// One coding delegation per native coordinator session. A lost reply must
+	// never turn a tool retry into a second Run.
+	dispatchKey := "coding-" + main.ID
 	j.add("main", "sandbox_verified")
 	var run int
 	var opened openedFile
@@ -160,8 +163,8 @@ func Run(parent context.Context, o Options) (report Report, err error) {
 			if run != 0 {
 				return map[string]any{"run_id": run, "already_dispatched": true}, nil
 			}
-			var q domain.Delivery
-			if e := o.Main.Value(c, "POST", "/v1/runs", o.Selection, &q); e != nil {
+			q, e := o.Main.Dispatch(c, dispatchKey, o.Selection)
+			if e != nil {
 				return nil, e
 			}
 			run = q.Run
