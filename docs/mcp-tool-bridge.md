@@ -23,4 +23,6 @@
 
 先从 BeanAgent 审批确切的计划版本，再让已接入的 CLI 派工。派工是异步的，结果由工作机会话完成后在原讨论读取。工作机执行和签收仍使用已有入口。
 
+**V2 派工：** `bean_dispatch_issue` 用 `project_id`、`revision`、`digest`、`issue_key` 和 `idempotency_key`，在已获 owner 批准的确切方案中排队一个 Issue 的首次 Run。它不审批、不启动 Worker、不返工或签收；依赖尚未签收时不排队。返回的 V2 `run_id` 是字符串，不应传入旧的 `bean_get_run`。回执丢失时，用完全相同的参数和请求键重试，可以查回原排队回执；不要换一个键重试。
+
 用 `sh scripts/test-postgres.sh go test -count=1 -run '^TestMCP' ./cmd/bean` 可验证 stdio 协商、工具列表、审批、身份、幂等重放和同一讨论读回。该测试使用真实 BeanAgent CLI、控制端和临时 PostgreSQL。不同厂商 CLI 和模型完成同一任务的实测另见 [V1 台账](https://github.com/16deng/bean-agent/issues/47)。
