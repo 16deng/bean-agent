@@ -33,7 +33,7 @@ func NewWithFollowObserver(s *postgres.Store, owner, main, worker string, host *
 }
 
 // NewWithWorkflowAdmission accepts a control-side policy backed by verified
-// Harness profiles. A nil policy denies V2 claims.
+// Harness profiles. A nil policy denies V2 discovery and claims.
 func NewWithWorkflowAdmission(s *postgres.Store, owner, main, worker string, host *project.Host, observer *postgres.FollowObserver, admit func(domain.WorkflowClaimScope) bool) (http.Handler, error) {
 	if len(owner) < 32 || len(main) < 32 || owner == main {
 		return nil, errors.New("configure two distinct random tokens of at least 32 bytes")
@@ -59,6 +59,7 @@ func NewWithWorkflowAdmission(s *postgres.Store, owner, main, worker string, hos
 	h.registerProjects(mux)
 	h.registerWorkflowPlans(mux)
 	h.registerWorkflowRuns(mux)
+	mux.HandleFunc("POST /v2/projects/{project_id}/eligible-runs", h.route(http.StatusOK, true, h.listWorkflowEligibleRuns))
 	mux.HandleFunc("PUT /v2/projects/{project_id}/runs/{run_id}/claim", h.route(http.StatusOK, true, h.claimWorkflowExecute))
 	mux.HandleFunc("PUT /v2/projects/{project_id}/runs/{run_id}/attempts/{attempt}/review-claim", h.route(http.StatusOK, true, h.claimWorkflowReview))
 	mux.HandleFunc("PUT /v2/projects/{project_id}/runs/{run_id}/attempts/{attempt}/start", h.route(http.StatusOK, true, h.startWorkflowExecute))
