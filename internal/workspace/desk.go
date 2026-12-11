@@ -31,6 +31,7 @@ var deskMenu = []struct {
 }
 
 const discussionReplyPendingNotice = "Wait for the current reply before sending."
+const deskPageReservedRows = 5
 
 type row struct {
 	label, detail  string
@@ -90,6 +91,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 		return composer.checkpoint()
 	}
 	issueViews := make(map[int]*issueDiscussionView)
+	var readComments map[int]int
 	var discussion *issueDiscussionView
 	var acceptance *deliveryAcceptance
 	defer func() {
@@ -147,6 +149,12 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 			latest, readErr := s.read()
 			if readErr == nil {
 				state = latest
+				if readComments == nil {
+					readComments = make(map[int]int, len(state.Issues))
+					for _, existing := range state.Issues {
+						readComments[existing.Number] = len(existing.Comments)
+					}
+				}
 			} else if composer == nil || composer.issue == 0 {
 				return readErr
 			} else if notice == "" {
@@ -158,6 +166,9 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 		var items []row
 		if composer == nil {
 			items = s.rows(state, issue, page)
+			if page == 1 {
+				addIssueUnreadLabels(items, &state, readComments)
+			}
 			if selected >= len(items) && len(items) != 0 {
 				selected = len(items) - 1
 			}
@@ -175,6 +186,8 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 		var screen string
 		var discussionAnchors []detailAnchor
 		var confirmationAction rune
+		var shownIssueTail *Issue
+		issueHistoryFits := columns >= 12 && height >= 8
 		if menuSelection >= 0 {
 			items := make([]row, len(deskMenu))
 			for n, option := range deskMenu {
@@ -185,6 +198,9 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 		} else if composer != nil && composer.issue != 0 {
 			opened, _ := state.issue(composer.issue)
 			screen = composer.renderIssue(opened, columns, height, notice)
+			if opened != nil && issueHistoryFits {
+				shownIssueTail = opened
+			}
 		} else if composer != nil {
 			history := mainHistory.recentLines(state.Discussion, max(12, columns)-1, max(8, height))
 			screen = renderDiscussionComposer(composer.draft, state.Config.Main, history, columns, height, notice, reply)
@@ -201,6 +217,13 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 				} else {
 					issue = opened
 					content, discussionAnchors, viewOffset, heading, footer = discussion.show(opened, max(12, columns)-1)
+					if unread := len(opened.Comments) - readComments[opened.Number]; !discussion.plan && unread > 0 {
+						if issueHistoryFits && issueTailVisible(content, viewOffset, height-deskPageReservedRows) {
+							shownIssueTail = opened
+						} else {
+							heading += "  " + issueUnreadLabel(unread)
+						}
+					}
 				}
 			}
 			if acceptance != nil {
@@ -217,6 +240,9 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 		}
 		if err := display.paint(out, screen, columns, height); err != nil {
 			return err
+		}
+		if shownIssueTail != nil {
+			readComments[shownIssueTail.Number] = len(shownIssueTail.Comments)
 		}
 		select {
 		case <-ctx.Done():
@@ -744,7 +770,7 @@ func renderDeskPageLines(st State, issue *Issue, rows []row, width, height, page
 		header = fmt.Sprintf("%s  (%d/%d)", sections[page], page+1, len(sections))
 	}
 	lines := []string{title, header, heading}
-	size := height - 5 - len(reply)
+	size := height - deskPageReservedRows - len(reply)
 	if len(content) != 0 {
 		offset := min(offset, len(content)-1)
 		lines = append(lines, content[offset:min(len(content), offset+size)]...)

@@ -305,6 +305,120 @@ def check_reflow(frontend, env, repo, ledger, digests):
                       "discussion_and_plan_anchors_restored": True, "ledger_unchanged": True}))
 
 
+def check_unread(binary, env, repo, root, initial):
+    down, up = b"\x1b[B", b"\x1b[A"
+    older = [f"Earlier reply line {n:02d}" for n in range(25)]
+    second_reply = "Issue two appended at the tail"
+    first_replies = ("Issue one external first", "Issue one external second")
+    second_followup = "Issue two follow-up comment"
+    own_reply, draft = "Issue one saved here", "保留草稿e\u0301"
+    sizes = ((40, 20), (80, 24))
+    for columns, height in sizes:
+        state = root / f"unread-{columns}"
+        state.mkdir(mode=0o700)
+        ledger = state / "workspace.json"
+        ledger.write_bytes(initial)
+        ledger.chmod(0o600)
+        cli = [binary, "workspace", "--state", state]
+
+        def inject(number, text):
+            subprocess.run([*cli, "comment", str(number), "-", text], env=env, cwd=repo,
+                           check=True, stdout=subprocess.DEVNULL, timeout=10)
+
+        for number in (1, 2):
+            inject(number, "\n".join(older))
+        transcript, controls = bytearray(), {}
+        blank_caret = f"\x1b[{height - 2};3H"
+        read_caret = f"\x1b[{height - 1};36H"
+        draft_caret = f"\x1b[{height - 2};11H"
+        with terminal([*cli, "desk"], env, columns, repo, transcript=transcript, controls=controls,
+                      controlling=sys.platform == "linux") as (_, expect, send, leave):
+            expect("Talk to lead")
+            if height != 20:
+                controls["resize"](columns, height)
+            expect(blank_caret)
+            send(b"\t")
+            expect("↑↓ Navigate", visible=("#1  draft  First issue", "#2  draft  Second issue"), hidden=(" new]",))
+            send(b"\r")
+            browse_issue(expect, send, 2)
+            expect("i Write", hidden=(" new]",))
+            send(down * 2)
+            expect("\x1b[4;1Hfixture task")
+            expect(read_caret)
+
+            inject(2, second_reply)
+            expect("#2 Issue discussion  [1 new]")
+            expect(read_caret, hidden=(second_reply,))
+            assert painted_rows(transcript)[4] == b"fixture task"
+            for message in first_replies:
+                inject(1, message)
+            external = ledger.read_bytes()
+            send("p")
+            expect("#2 Plan")
+            expect("q Discussion")
+            send("q")
+            expect("#2 Issue discussion  [1 new]")
+            expect("i Write", hidden=(second_reply,))
+            assert painted_rows(transcript)[4] == b"fixture task"
+
+            # The old block starts at row index 5. One blank row precedes
+            # the new reply, and two trailing separators follow it.
+            before_latest = 5 + len(older) + 1 - (height - 5)
+            send(down * (before_latest - 2))
+            expect("\x1b[4;1H" + older[before_latest - 5], visible=("#2 Issue discussion  [1 new]",),
+                   hidden=(second_reply,))
+            expect(read_caret)
+            send(down)
+            expect(second_reply, visible=("#2 Issue discussion",), hidden=(" new]",))
+            assert ledger.read_bytes() == external
+
+            send("q")
+            expect("↑↓ Navigate", visible=("[2 new]  #1  draft", "#2  draft  Second issue"), hidden=("[1 new]  #2",))
+            inject(2, second_followup)
+            expect("[1 new]  #2  draft", visible=("[2 new]  #1  draft",))
+            before_send = json.loads(ledger.read_bytes())
+            send(down * 2 + b"\r")
+            expect("#1 Issue message")
+            expect(blank_caret, visible=first_replies, hidden=(second_followup,))
+            send(own_reply + "\r")
+            expect("Message saved to issue #1")
+            expect(blank_caret, visible=("#1 Issue message", own_reply), hidden=("> " + own_reply,))
+            after_send = ledger.read_bytes()
+            applied = json.loads(after_send)
+            receipts = applied.pop("discussion_commands")
+            assert len(receipts) == 1 and receipts[0]
+            assert applied["issues"][0]["comments"].pop()["text"] == own_reply
+            assert applied == before_send
+
+            send(draft)
+            expect("> " + draft)
+            send(b"\x1b[D")
+            expect(draft_caret)
+            send(b"\x07")
+            expect("#1 Issue discussion")
+            expect("i Write", hidden=(" new]",))
+            draft_file = state / "issue-1-draft.json"
+            assert json.loads(draft_file.read_bytes()) == {"text": draft, "cursor": len("保留草稿".encode())}
+            send("i")
+            expect("#1 Issue message")
+            expect(draft_caret, visible=("> " + draft,))
+            send(b"\x07q")
+            expect("↑↓ Navigate", visible=("[1 new]  #2  draft", "#1  draft  First issue"), hidden=(" new]  #1",))
+
+            send(up * 2 + b"\r")
+            expect("#2 Issue message")
+            expect(blank_caret, visible=(second_followup,), hidden=(draft, own_reply))
+            send(b"\x07q")
+            expect("↑↓ Navigate", visible=("#1  draft  First issue", "#2  draft  Second issue"), hidden=(" new]",))
+            assert ledger.read_bytes() == after_send
+            leave()
+        assert ledger.read_bytes() == after_send
+    print(json.dumps({"unread_sizes": sizes, "issues": [1, 2], "snapshot_comments_already_read": True,
+                      "independent_unread_counts": True, "early_anchor_preserved": True,
+                      "clears_on_visible_tail": True, "own_saved_tail_read": True,
+                      "draft_and_cursor_preserved": True, "read_actions_leave_ledger_unchanged": True}))
+
+
 def run(binary, root):
     env = {**os.environ, "HOME": str(root / "home"), "TERM": "xterm"}
     env.pop("OPENAI_API_KEY", None)
@@ -436,6 +550,7 @@ def run(binary, root):
                       "terminal_sizes": sizes, "issue_number_pinned_after_scroll": True,
                       "per_issue_discussion_and_plan_offsets_restored": True, "main_input_restored": True,
                       "read_only": True, "real_models": False}))
+    check_unread(binary, env, repo, root, state_bytes)
     bean("comment", "1", "-", "甲" * 19 + "\t" + "乙" * 19 + "e\u0301" + "丙" * 45)
     bean("comment", "2", "-", "第二条定位段落\n" + "丁" * 19 + "\t" + "戊" * 19 + "a\u0308" + "己" * 45)
     check_reflow([*argv, "desk"], env, repo, home / "workspace.json", {1: first["digest"], 2: second["digest"]})

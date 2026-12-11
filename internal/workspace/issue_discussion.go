@@ -52,6 +52,35 @@ func detailRowAt(anchors []detailAnchor, target detailAnchor) int {
 	return max(0, after-1)
 }
 
+func addIssueUnreadLabels(items []row, state *State, readComments map[int]int) {
+	for n := range items {
+		item := &items[n]
+		if item.issueNumber == 0 {
+			continue
+		}
+		issue, err := state.issue(item.issueNumber)
+		if err != nil {
+			continue
+		}
+		if unread := len(issue.Comments) - readComments[issue.Number]; unread > 0 {
+			item.label = issueUnreadLabel(unread) + "  " + item.label
+		}
+	}
+}
+
+func issueUnreadLabel(count int) string {
+	return fmt.Sprintf("[%d new]", count)
+}
+
+func issueTailVisible(lines []string, offset, visible int) bool {
+	for last := len(lines) - 1; last >= offset; last-- {
+		if strings.TrimSpace(lines[last]) != "" {
+			return last < offset+visible
+		}
+	}
+	return false
+}
+
 func issueDiscussionText(issue *Issue) string {
 	var textBuilder strings.Builder
 	fmt.Fprintf(&textBuilder, "%s\n\n", issue.Plan.Goal)
