@@ -289,9 +289,16 @@ func (s Store) accept(id int, sha string) error {
 	return s.acceptDiscussionCommand(id, sha, "")
 }
 
-var errAcceptanceDigest = errors.New("acceptance requires the exact final tested digest")
+var (
+	errAcceptanceDigest   = errors.New("acceptance requires the exact final tested digest")
+	errAcceptanceRecorded = errors.New("the delivery was already accepted")
+)
 
 func (s Store) acceptDiscussionCommand(issue int, sha, id string) error {
+	return s.recordDeliveryAcceptance(issue, sha, id, false)
+}
+
+func (s Store) recordDeliveryAcceptance(issue int, sha, id string, pendingOnly bool) error {
 	return s.updateDiscussionCommand(id, func(state *State) error {
 		i, err := state.issue(issue)
 		if err != nil {
@@ -299,6 +306,9 @@ func (s Store) acceptDiscussionCommand(issue int, sha, id string) error {
 		}
 		if sha == "" || i.Final != sha || (i.Phase != "awaiting_acceptance" && i.Phase != "accepted") {
 			return errAcceptanceDigest
+		}
+		if pendingOnly && (i.Accepted || i.Phase == "accepted") {
+			return errAcceptanceRecorded
 		}
 		candidate, err := s.candidate(i, "integration", 1, sha)
 		if err != nil {

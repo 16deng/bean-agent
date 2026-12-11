@@ -113,14 +113,28 @@ def run(binary, root, columns):
         expected = json.loads(subprocess.check_output([*cli, "status"], env=env, cwd=repo))
         send("a")
         expect("y Confirm  n Cancel")
-        send("yyay")
-        expect("Accepted delivery #2")
-        accepted = json.loads(file.read_text())
-        receipts = accepted.pop("discussion_commands")
-        assert len(receipts) == 1 and receipts[0]
-        expected["issues"][1].update(phase="accepted", accepted=True)
-        assert accepted == expected
-        recorded = file.read_bytes()
+        with terminal([*cli, "desk"], env, columns, repo) as (_, second_expect, second_send, second_leave):
+            second_expect("Talk to lead")
+            second_send(b"\t\t\t\r")
+            second_expect("#2 Delivery")
+            second_expect(replacement["final"][:16])
+            second_expect("a Accept")
+            second_send("a")
+            second_expect("y Confirm  n Cancel")
+
+            send("yyay")
+            expect("Accepted delivery #2")
+            accepted = json.loads(file.read_text())
+            receipts = accepted.pop("discussion_commands")
+            assert len(receipts) == 1 and receipts[0]
+            expected["issues"][1].update(phase="accepted", accepted=True)
+            assert accepted == expected
+            recorded = file.read_bytes()
+
+            second_send("y")
+            second_expect("Delivery #2 already accepted")
+            assert file.read_bytes() == recorded
+            second_leave()
         send(b"q\x1b[B\r")
         expect("+replacement patch")
         expect("Tab Switch", absent=("a Accept",))

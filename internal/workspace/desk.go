@@ -214,10 +214,13 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 			if acceptance != nil && acceptance.command != "" {
 				switch event.key.value {
 				case 'y':
-					err := s.acceptDiscussionCommand(acceptance.issue, acceptance.digest, acceptance.command)
+					err := s.recordDeliveryAcceptance(acceptance.issue, acceptance.digest, acceptance.command, true)
 					switch {
 					case err == nil || errors.Is(err, errDiscussionAlreadyReceived):
 						notice = fmt.Sprintf("Accepted delivery #%d", acceptance.issue)
+						acceptance = nil
+					case errors.Is(err, errAcceptanceRecorded):
+						notice = fmt.Sprintf("Delivery #%d already accepted", acceptance.issue)
 						acceptance = nil
 					case errors.Is(err, errAcceptanceDigest):
 						notice = "Delivery changed. Reopen Inbox."
