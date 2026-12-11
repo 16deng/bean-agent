@@ -66,7 +66,8 @@ func readDeskKey(in *bufio.Reader, fd int) (deskKey, error) {
 			return deskKey{}, nil
 		}
 		if b == '\x1b' {
-			return deskKey{value: r}, nil
+			// A new key may follow an unfinished terminal sequence.
+			return deskKey{}, in.UnreadByte()
 		}
 		if size < len(seq) {
 			seq[size] = b
