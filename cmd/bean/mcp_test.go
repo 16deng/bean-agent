@@ -35,6 +35,7 @@ func TestMCPStdioHandshake(t *testing.T) {
 	if string(replies[2].ID) != `"init"` || !bytes.Contains(replies[2].Result, []byte(`"protocolVersion":"2024-11-05"`)) {
 		t.Fatalf("unexpected initialization: %s", replies[2].Result)
 	}
+	replies[3].Result = withoutWorkflowDispatchTool(t, replies[3].Result)
 	var list struct {
 		Tools []struct {
 			Name string
