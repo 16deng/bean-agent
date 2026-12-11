@@ -92,6 +92,10 @@ def terminal(argv, env, columns, cwd, transcript=None, controls=None, controllin
 
     def exit_normally():
         send(b"\x03")
+        # Read the final screen while the child is still alive. A controlling
+        # PTY can otherwise wait for output to drain during terminal teardown.
+        cleanup = expect("\x1b[?1049l")
+        assert b"\x1b[?2004l" in cleanup
         assert proc.wait(timeout=8) == 0
         # A restored canonical tty must accept input in the next foreground
         # program. This also clears Darwin's transient PENDIN flag.
@@ -100,7 +104,6 @@ def terminal(argv, env, columns, cwd, transcript=None, controls=None, controllin
         assert os.read(slave, 128) == b"restore-probe\n", "terminal line processing was not restored"
         actual = termios.tcgetattr(slave)
         assert actual == original, f"terminal attributes differ: before={original!r}, after={actual!r}"
-        expect("\x1b[?2004l")
 
     try:
         if ready is not None:
@@ -216,7 +219,9 @@ def run(binary, root, project_entry):
         expect("Go to")
         send(b"\x1b")
         split_at = time.monotonic()
-        time.sleep(0.08)
+        # Split the sequence across reads with room for host scheduling inside
+        # the parser's 150 ms inter-byte deadline.
+        time.sleep(0.03)
         menu_split_ms = round(1000 * (time.monotonic() - split_at), 1)
         send(b"[B")
         try:
@@ -224,7 +229,7 @@ def run(binary, root, project_entry):
         except AssertionError as error:
             raise AssertionError(f"split arrow after {menu_split_ms} ms: {error}") from error
         send(b"\x1b[")
-        time.sleep(0.08)
+        time.sleep(0.03)
         send(b"\x1b[B")
         expect("› Inbox", visible=("Go to",), hidden=("[B",))
         send(b"\x1b[\x1b\r")

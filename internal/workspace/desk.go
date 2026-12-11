@@ -21,10 +21,12 @@ import (
 
 var sections = []string{"Discussion", "Issues", "Agents", "Inbox", "Knowledge", "Terminal"}
 
-var deskMenu = []struct {
+type deskMenuEntry struct {
 	label string
 	page  int
-}{
+}
+
+var deskMenu = []deskMenuEntry{
 	{label: "Main conversation", page: 0},
 	{label: "Issues", page: 1},
 	{label: "Inbox", page: 3},
@@ -101,6 +103,8 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 	keys()
 	page, selected, offset := 0, 0, 0
 	menuSelection, menuNotice := -1, ""
+	menuWide := false
+	conversationsHidden := false
 	var display deskRenderer
 	var mainHistory discussionHistoryView
 	requireConfirmationReview := func() {
@@ -156,6 +160,13 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 			refreshState = false
 		}
 		issue, _ := state.current()
+		wide := columns >= deskSidebarMinColumns && height >= 8
+		showSidebar := wide && !conversationsHidden && menuSelection < 0 && confirmation == nil &&
+			(page == 0 || page == 1 || page == 3)
+		contentColumns := columns
+		if showSidebar {
+			contentColumns -= deskSidebarSpace
+		}
 		var items []row
 		if composer == nil {
 			items = s.rows(state, issue, page)
@@ -171,24 +182,35 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 		}
 		if send != nil && inMain && detail == "" {
 			refresh = replyTicks.C
-			reply = send.replyLines(columns, received != nil)
+			reply = send.replyLines(contentColumns, received != nil)
 		}
 		var screen string
+		var activeDiscussion *Issue
 		var discussionAnchors []detailAnchor
+		var menu []deskMenuEntry
 		var confirmationAction rune
 		if menuSelection >= 0 {
-			items := make([]row, len(deskMenu))
-			for n, option := range deskMenu {
+			menu = deskMenu
+			if menuWide {
+				label := "Hide conversations"
+				if conversationsHidden {
+					label = "Show conversations"
+				}
+				menu = append(menu, deskMenuEntry{label: label, page: deskToggleConversations})
+			}
+			items := make([]row, len(menu))
+			for n, option := range menu {
 				items[n].label = option.label
 			}
 			screen = renderDeskPage(state, issue, items, columns, height, page, menuSelection, 0, "", menuNotice,
 				"Go to", "↑↓ Select  Enter Open  Esc Back", nil)
 		} else if composer != nil && composer.issue != 0 {
 			opened, _ := state.issue(composer.issue)
-			screen = composer.renderIssue(opened, columns, height, notice)
+			activeDiscussion = opened
+			screen = composer.renderIssue(opened, contentColumns, height, notice)
 		} else if composer != nil {
-			history := mainHistory.recentLines(state.Discussion, max(12, columns)-1, max(8, height))
-			screen = renderDiscussionComposer(composer.draft, state.Config.Main, history, columns, height, notice, reply)
+			history := mainHistory.recentLines(state.Discussion, max(12, contentColumns)-1, max(8, height))
+			screen = renderDiscussionComposer(composer.draft, state.Config.Main, history, contentColumns, height, notice, reply)
 		} else if confirmation != nil && confirmation.command != "" {
 			screen, confirmationAction = confirmation.confirmationScreen(columns, height, notice)
 		} else {
@@ -201,7 +223,8 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 					notice = "Issue is unavailable"
 				} else {
 					issue = opened
-					content, discussionAnchors, viewOffset, heading, footer = discussion.show(opened, max(12, columns)-1)
+					activeDiscussion = opened
+					content, discussionAnchors, viewOffset, heading, footer = discussion.show(opened, max(12, contentColumns)-1)
 				}
 			}
 			if confirmation != nil && confirmation.approvePlan {
@@ -212,12 +235,16 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 				footer = "↑↓ Read  a Accept  q Back"
 			}
 			if footer == "" {
-				screen = renderDesk(state, issue, items, columns, height, page, selected, viewOffset, detail, notice, reply)
+				screen = renderDesk(state, issue, items, contentColumns, height, page, selected, viewOffset, detail, notice, reply)
 			} else if content != nil {
-				screen = renderDeskPageLines(state, issue, items, columns, height, page, selected, viewOffset, content, notice, heading, footer, nil)
+				screen = renderDeskPageLines(state, issue, items, contentColumns, height, page, selected, viewOffset, content, notice, heading, footer, nil)
 			} else {
-				screen = renderDeskPage(state, issue, items, columns, height, page, selected, viewOffset, detail, notice, heading, footer, nil)
+				screen = renderDeskPage(state, issue, items, contentColumns, height, page, selected, viewOffset, detail, notice, heading, footer, nil)
 			}
+		}
+		if showSidebar {
+			sidebar := deskSidebar(state.Issues, activeDiscussion, page, height)
+			screen = withDeskSidebar(screen, sidebar, contentColumns, height)
 		}
 		if err := display.paint(out, screen, columns, height); err != nil {
 			return err
@@ -225,8 +252,10 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-confirmationResize:
-			requireConfirmationReview()
+		case <-resize:
+			if confirmationResize != nil {
+				requireConfirmationReview()
+			}
 		case err := <-runner:
 			if err != nil {
 				notice = err.Error()
@@ -270,7 +299,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 			}
 			if event.key.value == '\x10' && (confirmation == nil || confirmation.command == "") {
 				if menuSelection < 0 {
-					menuSelection = 0
+					menuSelection, menuWide = 0, wide
 				} else {
 					menuSelection = -1
 				}
@@ -285,9 +314,14 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 				case deskUp:
 					menuSelection = max(0, menuSelection-1)
 				case deskDown:
-					menuSelection = min(len(deskMenu)-1, menuSelection+1)
+					menuSelection = min(len(menu)-1, menuSelection+1)
 				case '\r', '\n':
-					destination := deskMenu[menuSelection].page
+					destination := menu[menuSelection].page
+					if destination == deskToggleConversations {
+						conversationsHidden = !conversationsHidden
+						menuSelection = -1
+						break
+					}
 					if destination == 0 && composer != nil && composer.issue == 0 {
 						menuSelection = -1
 						break
@@ -443,7 +477,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 					delta = 1
 				}
 				if detail != "" {
-					offset = max(0, min(len(detailLines(detail, max(12, columns)-1))-1, offset+delta))
+					offset = max(0, min(len(detailLines(detail, max(12, contentColumns)-1))-1, offset+delta))
 				} else {
 					selected = max(0, min(len(items)-1, selected+delta))
 				}
