@@ -94,6 +94,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 	}
 	issueViews := make(map[int]*issueDiscussionView)
 	var discussion *issueDiscussionView
+	var issueDelivery *deskIssueDelivery
 	var confirmation *deskConfirmation
 	defer func() {
 		if composer != nil {
@@ -161,14 +162,14 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 		}
 		issue, _ := state.current()
 		wide := columns >= deskSidebarMinColumns && height >= 8
-		showSidebar := wide && !conversationsHidden && menuSelection < 0 && confirmation == nil &&
+		showSidebar := wide && !conversationsHidden && menuSelection < 0 && issueDelivery == nil && confirmation == nil &&
 			(page == 0 || page == 1 || page == 3)
 		contentColumns := columns
 		if showSidebar {
 			contentColumns -= deskSidebarSpace
 		}
 		var items []row
-		if composer == nil {
+		if composer == nil && issueDelivery == nil {
 			items = s.rows(state, issue, page)
 			if selected >= len(items) && len(items) != 0 {
 				selected = len(items) - 1
@@ -198,17 +199,21 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 				}
 				menu = append(menu, deskMenuEntry{label: label, page: deskToggleConversations})
 			}
+			if discussion != nil {
+				issue, _ = state.issue(discussion.number)
+				menu = append(menu, deskMenuEntry{label: "Delivery, checks and diff", page: deskOpenIssueDelivery})
+			}
 			items := make([]row, len(menu))
 			for n, option := range menu {
 				items[n].label = option.label
 			}
 			screen = renderDeskPage(state, issue, items, columns, height, page, menuSelection, 0, "", menuNotice,
 				"Go to", "↑↓ Select  Enter Open  Esc Back", nil)
-		} else if composer != nil && composer.issue != 0 {
+		} else if issueDelivery == nil && composer != nil && composer.issue != 0 {
 			opened, _ := state.issue(composer.issue)
 			activeDiscussion = opened
 			screen = composer.renderIssue(opened, contentColumns, height, notice)
-		} else if composer != nil {
+		} else if issueDelivery == nil && composer != nil {
 			history := mainHistory.recentLines(state.Discussion, max(12, contentColumns)-1, max(8, height))
 			screen = renderDiscussionComposer(composer.draft, state.Config.Main, history, contentColumns, height, notice, reply)
 		} else if confirmation != nil && confirmation.command != "" {
@@ -216,7 +221,10 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 		} else {
 			var content []string
 			viewOffset, heading, footer := offset, "", ""
-			if discussion != nil {
+			if issueDelivery != nil {
+				issue = nil
+				heading, footer = fmt.Sprintf("#%d Delivery", issueDelivery.issue), "↑↓ Read  q Back"
+			} else if discussion != nil {
 				opened, err := state.issue(discussion.number)
 				if err != nil {
 					discussion = nil
@@ -225,6 +233,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 					issue = opened
 					activeDiscussion = opened
 					content, discussionAnchors, viewOffset, heading, footer = discussion.show(opened, max(12, contentColumns)-1)
+					heading += "  Ctrl+P Menu"
 				}
 			}
 			if confirmation != nil && confirmation.approvePlan {
@@ -297,7 +306,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 			if event.err != nil {
 				return event.err
 			}
-			if event.key.value == '\x10' && (confirmation == nil || confirmation.command == "") {
+			if event.key.value == '\x10' && issueDelivery == nil && (confirmation == nil || confirmation.command == "") {
 				if menuSelection < 0 {
 					menuSelection, menuWide = 0, wide
 				} else {
@@ -317,6 +326,17 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 					menuSelection = min(len(menu)-1, menuSelection+1)
 				case '\r', '\n':
 					destination := menu[menuSelection].page
+					if destination == deskOpenIssueDelivery {
+						body, action, err := s.openIssueDelivery(discussion.number)
+						if err != nil {
+							menuNotice = err.Error()
+							break
+						}
+						// Retain the editor lease and the original reading position.
+						issueDelivery = &deskIssueDelivery{issue: discussion.number, returnNotice: notice}
+						detail, confirmation, notice, offset, menuSelection = body, action, "", 0, -1
+						break
+					}
 					if destination == deskToggleConversations {
 						conversationsHidden = !conversationsHidden
 						menuSelection = -1
@@ -342,7 +362,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 				keys()
 				continue
 			}
-			if composer != nil {
+			if composer != nil && issueDelivery == nil {
 				switch event.key.value {
 				case '\x07', '\t':
 					if event.key.value == '\t' && composer.issue != 0 {
@@ -396,7 +416,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 				}
 				continue
 			}
-			if discussion != nil {
+			if discussion != nil && issueDelivery == nil {
 				switch event.key.value {
 				case deskUp, deskDown:
 					delta := -1
@@ -481,12 +501,19 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 				} else {
 					selected = max(0, min(len(items)-1, selected+delta))
 				}
-			case 'q':
-				if detail == "" {
+			case 'q', '\x1b':
+				if issueDelivery != nil {
+					notice, issueDelivery = issueDelivery.returnNotice, nil
+				} else if event.key.value == '\x1b' {
+					break
+				} else if detail == "" {
 					return nil
 				}
 				detail, offset, confirmation = "", 0, nil
 			case '\t':
+				if issueDelivery != nil {
+					break
+				}
 				page, selected, detail, offset = (page+1)%len(sections), 0, "", 0
 				confirmation = nil
 				if page == 0 {
@@ -691,7 +718,7 @@ func (s Store) inboxRows(st State) []row {
 		if i.Final != "" {
 			final := s.deliveryRow(i, "integration", 1, i.Final)
 			switch {
-			case i.Phase == "awaiting_acceptance" && !i.Accepted:
+			case i.deliveryAcceptancePending():
 				final.label = "Accept delivery  " + final.label
 				final.acceptDelivery = &i
 				pending = append(pending, final)

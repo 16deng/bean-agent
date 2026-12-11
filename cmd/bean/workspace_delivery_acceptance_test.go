@@ -16,6 +16,10 @@ func TestWorkspaceDeliveryAcceptancePTY(t *testing.T) {
 	testWorkspaceDecisionPTY(t, "test-delivery-acceptance.py")
 }
 
+func TestWorkspaceIssueDeliveryViewPTY(t *testing.T) {
+	testWorkspaceDecisionPTY(t, "test-issue-delivery-view.py")
+}
+
 func TestWorkspacePlanApprovalPTY(t *testing.T) {
 	testWorkspaceDecisionPTY(t, "test-plan-approval.py")
 }

@@ -12,12 +12,20 @@ import (
 	"golang.org/x/term"
 )
 
+const deskOpenIssueDelivery = -3
+
+type deskIssueDelivery struct {
+	issue        int
+	returnNotice string
+}
+
 type deskConfirmation struct {
 	issue          int
 	digest         string
 	command        string
 	reviewRequired bool
 	approvePlan    bool
+	fromIssue      bool
 }
 
 func (a deskConfirmation) confirmationScreen(columns, height int, notice string) (string, rune) {
@@ -84,16 +92,47 @@ func (s Store) openDeskDetail(item row) (string, *deskConfirmation) {
 		return item.load(), &deskConfirmation{issue: i.Number, digest: i.Digest, approvePlan: true}
 	}
 	if i := item.acceptDelivery; i != nil {
-		detail, err := s.deliveryDetail(*i, "integration", 1, i.Final)
+		detail, confirmation, err := s.openDeskDelivery(i)
 		if err != nil {
 			return err.Error(), nil
 		}
-		return detail, &deskConfirmation{issue: i.Number, digest: i.Final}
+		return detail, confirmation
 	}
 	if item.load != nil {
 		return item.load(), nil
 	}
 	return item.detail, nil
+}
+
+func (i Issue) deliveryAcceptancePending() bool {
+	return i.Phase == "awaiting_acceptance" && !i.Accepted
+}
+
+func (s Store) openDeskDelivery(i *Issue) (string, *deskConfirmation, error) {
+	if i.Final == "" {
+		return "", nil, fmt.Errorf("No final delivery for #%d", i.Number)
+	}
+	detail, err := s.deliveryDetail(*i, "integration", 1, i.Final)
+	if err != nil || !i.deliveryAcceptancePending() {
+		return detail, nil, err
+	}
+	return detail, &deskConfirmation{issue: i.Number, digest: i.Final}, nil
+}
+
+func (s Store) openIssueDelivery(number int) (string, *deskConfirmation, error) {
+	latest, err := s.read()
+	if err != nil {
+		return "", nil, err
+	}
+	issue, err := latest.issue(number)
+	if err != nil {
+		return "", nil, err
+	}
+	detail, confirmation, err := s.openDeskDelivery(issue)
+	if confirmation != nil {
+		confirmation.fromIssue = true
+	}
+	return detail, confirmation, err
 }
 
 func (s Store) recordDeskConfirmation(ctx context.Context, action deskConfirmation) (string, bool) {
@@ -117,6 +156,9 @@ func (s Store) recordDeskConfirmation(ctx context.Context, action deskConfirmati
 	case errors.Is(err, errAcceptanceRecorded):
 		return fmt.Sprintf("Delivery #%d already accepted", action.issue), true
 	case errors.Is(err, errAcceptanceDigest):
+		if action.fromIssue {
+			return "Delivery changed. Reopen delivery.", true
+		}
 		return "Delivery changed. Reopen Inbox.", true
 	default:
 		return err.Error(), false

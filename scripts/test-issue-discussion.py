@@ -510,7 +510,7 @@ def run(binary, root):
             expect("#2  draft")
             send(b"\x1b[B\x1b[B\r")
             browse_issue(expect, send, 1)
-            expect("i Write", visible=("#1 Issue discussion\nFirst discussion only",))
+            expect("i Write", visible=("#1 Issue discussion  Ctrl+P Menu\nFirst discussion only",))
             send("p")
             expect("#1 Plan")
             expect(f'\x1b[{plan_number_row - 2};1H  "number": 1', hidden=("SHA256 ",))
