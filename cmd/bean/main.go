@@ -28,6 +28,9 @@ const usage = "bean shell | serve | draft TITLE main|owner [version] | draft-cod
 
 func main() {
 	if e := run(os.Args[1:]); e != nil {
+		if e.Error() == clientUsage {
+			e = errors.New(clientUsage + " | lost RUN ATTEMPT")
+		}
 		fmt.Fprintln(os.Stderr, e)
 		os.Exit(1)
 	}
@@ -165,6 +168,14 @@ func run(args []string) error {
 func request(args []string) (string, string, any, error) {
 	base := "/v1/plans/ledger/revisions"
 	switch args[0] {
+	case "lost":
+		if len(args) == 3 && domain.ValidRequestKey(args[2]) {
+			id, err := postgres.Revision(args[1])
+			if err != nil {
+				return "", "", nil, err
+			}
+			return "PUT", fmt.Sprintf("/v1/runs/%d/attempts/%s/lost", id, args[2]), nil, nil
+		}
 	case "draft-code":
 		if len(args) == 3 && args[2] == "--knowledge-stdin" {
 			b, err := io.ReadAll(io.LimitReader(os.Stdin, domain.MaxKnowledgeBytes+1))

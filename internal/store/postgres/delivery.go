@@ -61,6 +61,13 @@ func (s *Store) RequestRun(ctx context.Context, sel domain.Selection, actor stri
 		if e = p.Authorizes(sel); e != nil {
 			return e
 		}
+		var uncertain bool
+		if e = tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM bean_runs WHERE revision=$1 AND state='needs_check')", sel.Revision).Scan(&uncertain); e != nil {
+			return e
+		}
+		if uncertain {
+			return domain.WrongState
+		}
 		if host == nil {
 			return domain.Unavailable
 		}
