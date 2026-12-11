@@ -44,7 +44,11 @@ func NativeHandshake() error {
 }
 
 func nativeEnvironment() []string {
-	env := []string{"PATH=/usr/bin:/bin", nativeHandshakeEnv + "=3"}
+	return append(terminalEnvironment(), nativeHandshakeEnv+"=3")
+}
+
+func terminalEnvironment() []string {
+	env := []string{"PATH=/usr/bin:/bin"}
 	for _, name := range []string{"TERM", "COLORTERM", "NO_COLOR", "LANG", "LC_ALL", "LC_CTYPE", "LC_COLLATE", "LC_MESSAGES", "LC_MONETARY", "LC_NUMERIC", "LC_TIME", "TZ"} {
 		if value, ok := os.LookupEnv(name); ok {
 			env = append(env, name+"="+value)

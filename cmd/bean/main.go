@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/16deng/bean-agent/internal/client"
@@ -72,6 +73,12 @@ func run(args []string) error {
 		return terminal.NativeHandshake()
 	case "native-run":
 		return nativeRun(args[1:])
+	case "terminal":
+		code, err := terminal.ManagedTerminal(args[1:])
+		if err == nil && code != 0 {
+			return nativeExit(code)
+		}
+		return err
 	}
 	a, e := address()
 	if e != nil {
@@ -471,7 +478,7 @@ func readHandoffDigest(r io.Reader) (string, error) {
 }
 
 func serve(a string) error {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	initCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -515,6 +522,14 @@ func serve(a string) error {
 	if e != nil {
 		return e
 	}
+	defer ln.Close()
+	managed, e := managedTerminalService(host)
+	if e != nil {
+		return e
+	}
+	if managed != nil {
+		defer managed.Close()
+	}
 	if host != nil {
 		writerCtx, cancelWriter := context.WithCancel(ctx)
 		writerDone := make(chan struct{})
@@ -535,4 +550,4 @@ func serve(a string) error {
 	return e
 }
 
-const clientUsage = usage + " | mcp | resume-code RUN NEXT_ATTEMPT | open-late RUN OLD_ATTEMPT SHA256 | list-late RUN OLD_ATTEMPT [AFTER_SHA256] | retry-result RUN ATTEMPT [--wait] | retry-checked RUN ATTEMPT INPUT_SHA --stopped EVIDENCE | send-inputs RUN ATTEMPT | receive-inputs RUN ATTEMPT | checkpoint show|retry SEQ | " + projectMarkdownUsage + " | " + deviceUsage + " | " + workNoteUsage
+const clientUsage = usage + " | terminal start|attach|status | mcp | resume-code RUN NEXT_ATTEMPT | open-late RUN OLD_ATTEMPT SHA256 | list-late RUN OLD_ATTEMPT [AFTER_SHA256] | retry-result RUN ATTEMPT [--wait] | retry-checked RUN ATTEMPT INPUT_SHA --stopped EVIDENCE | send-inputs RUN ATTEMPT | receive-inputs RUN ATTEMPT | checkpoint show|retry SEQ | " + projectMarkdownUsage + " | " + deviceUsage + " | " + workNoteUsage
