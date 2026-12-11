@@ -27,6 +27,7 @@ type row struct {
 	label, detail  string
 	load           func() string
 	issueNumber    int
+	reviewPlan     *Issue
 	acceptDelivery *Issue
 }
 
@@ -82,7 +83,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 	}
 	issueViews := make(map[int]*issueDiscussionView)
 	var discussion *issueDiscussionView
-	var acceptance *deliveryAcceptance
+	var confirmation *deskConfirmation
 	defer func() {
 		if composer != nil {
 			result = errors.Join(result, composer.close())
@@ -92,8 +93,8 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 	page, selected, offset := 0, 0, 0
 	var display deskRenderer
 	var mainHistory discussionHistoryView
-	requireDeliveryReview := func() {
-		acceptance.reviewRequired = true
+	requireConfirmationReview := func() {
+		confirmation.reviewRequired = true
 		display = deskRenderer{}
 	}
 	detail, notice := "", ""
@@ -119,10 +120,10 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 			signaledResize = true
 		default:
 		}
-		if acceptance != nil && acceptance.command != "" {
+		if confirmation != nil && confirmation.command != "" {
 			confirmationResize = resize
 			if signaledResize || display.rows != nil && (columns != display.columns || height != display.height) {
-				requireDeliveryReview()
+				requireConfirmationReview()
 			}
 		}
 		if composer == nil || refreshState {
@@ -162,8 +163,8 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 		} else if composer != nil {
 			history := mainHistory.recentLines(state.Discussion, max(12, columns)-1, max(8, height))
 			screen = renderDiscussionComposer(composer.draft, state.Config.Main, history, columns, height, notice, reply)
-		} else if acceptance != nil && acceptance.command != "" {
-			screen, confirmationAction = acceptance.confirmationScreen(columns, height, notice)
+		} else if confirmation != nil && confirmation.command != "" {
+			screen, confirmationAction = confirmation.confirmationScreen(columns, height, notice)
 		} else {
 			viewDetail = detail
 			viewOffset, heading, footer := offset, "", ""
@@ -177,8 +178,11 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 					viewDetail, viewOffset, heading, footer = discussion.show(opened)
 				}
 			}
-			if acceptance != nil {
-				heading = fmt.Sprintf("#%d Delivery", acceptance.issue)
+			if confirmation != nil && confirmation.approvePlan {
+				heading = fmt.Sprintf("Plan #%d awaiting approval", confirmation.issue)
+				footer = "↑↓ Read  a Approve  q Back"
+			} else if confirmation != nil {
+				heading = fmt.Sprintf("#%d Delivery", confirmation.issue)
 				footer = "↑↓ Read  a Accept  q Back"
 			}
 			if footer == "" {
@@ -194,7 +198,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 		case <-ctx.Done():
 			return nil
 		case <-confirmationResize:
-			requireDeliveryReview()
+			requireConfirmationReview()
 		case err := <-runner:
 			if err != nil {
 				notice = err.Error()
@@ -328,49 +332,40 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 				keys()
 				continue
 			}
-			if acceptance != nil && acceptance.command != "" {
+			if confirmation != nil && confirmation.command != "" {
 				switch event.key.value {
 				case 'a':
 					if confirmationAction != 'a' {
 						break
 					}
-					if deliveryViewportChanged(confirmationResize, int(out.Fd()), columns, height) {
-						requireDeliveryReview()
+					if confirmationViewportChanged(confirmationResize, int(out.Fd()), columns, height) {
+						requireConfirmationReview()
 					} else {
-						acceptance.reviewRequired, notice = false, ""
+						confirmation.reviewRequired, notice = false, ""
 					}
 				case 'y':
 					if confirmationAction != 'y' {
 						break
 					}
-					if !stableDeliveryViewport(ctx, confirmationResize, int(out.Fd()), columns, height) {
-						requireDeliveryReview()
+					if !stableConfirmationViewport(ctx, confirmationResize, int(out.Fd()), columns, height) {
+						requireConfirmationReview()
 						break
 					}
-					err := s.recordDeliveryAcceptance(acceptance.issue, acceptance.digest, acceptance.command, true)
-					switch {
-					case err == nil || errors.Is(err, errDiscussionAlreadyReceived):
-						notice = fmt.Sprintf("Accepted delivery #%d", acceptance.issue)
-						acceptance = nil
-					case errors.Is(err, errAcceptanceRecorded):
-						notice = fmt.Sprintf("Delivery #%d already accepted", acceptance.issue)
-						acceptance = nil
-					case errors.Is(err, errAcceptanceDigest):
-						notice = "Delivery changed. Reopen Inbox."
-						acceptance = nil
-					default:
-						notice = err.Error()
+					var done bool
+					notice, done = s.recordDeskConfirmation(ctx, *confirmation)
+					if done {
+						confirmation = nil
 					}
 				case 'n', 'q', '\x07':
-					acceptance.command, notice = "", ""
+					confirmation.command, notice = "", ""
 				}
 				keys()
 				continue
 			}
 			switch event.key.value {
 			case 'a':
-				if acceptance != nil {
-					acceptance.command, acceptance.reviewRequired, notice = rand.Text(), false, ""
+				if confirmation != nil {
+					confirmation.command, confirmation.reviewRequired, notice = rand.Text(), false, ""
 				}
 			case deskUp, deskDown:
 				delta := -1
@@ -386,10 +381,10 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 				if detail == "" {
 					return nil
 				}
-				detail, offset, acceptance = "", 0, nil
+				detail, offset, confirmation = "", 0, nil
 			case '\t':
 				page, selected, detail, offset = (page+1)%len(sections), 0, "", 0
-				acceptance = nil
+				confirmation = nil
 				if page == 0 {
 					openComposer(0)
 				}
@@ -424,7 +419,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 					discussion.plan = false
 					openComposer(number)
 				case len(items) != 0 && detail == "":
-					detail, acceptance = s.openDeskDetail(items[selected])
+					detail, confirmation = s.openDeskDetail(items[selected])
 					offset, notice = 0, ""
 				}
 			}
@@ -575,10 +570,11 @@ func (s Store) inboxRows(st State) []row {
 		current := n == len(st.Issues)-1
 		if current && !i.Approved && i.Phase == "draft" {
 			pending = append(pending, row{
-				label: fmt.Sprintf("Review plan  #%d  %s", i.Number, i.Plan.Goal),
+				label:      fmt.Sprintf("Review plan  #%d  %s", i.Number, i.Plan.Goal),
+				reviewPlan: &i,
 				load: func() string {
 					plan, _ := json.MarshalIndent(i.Plan, "", "  ")
-					return fmt.Sprintf("Plan #%d awaiting approval\n%s\n\n%s", i.Number, i.Digest, plan)
+					return i.Digest + "\n\n" + string(plan)
 				},
 			})
 		}

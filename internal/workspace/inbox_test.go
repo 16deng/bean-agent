@@ -55,12 +55,20 @@ func TestInboxPrioritizesOwnerActionsAndOpensExactReceipts(t *testing.T) {
 func TestInboxOnlyShowsOutstandingDecisions(t *testing.T) {
 	s := Store{}
 	old := Issue{Number: 1, Phase: "draft", Digest: "obsolete"}
-	i := Issue{Number: 2, Phase: "draft", Digest: "current", Plan: Plan{Proposal: Proposal{Goal: "new plan"}}}
+	i := Issue{Number: 2, Phase: "draft", Plan: Plan{Proposal: Proposal{Goal: "new plan"}}}
+	i.Digest = digest(i.Plan)
 	st := State{Issues: []Issue{old, i}}
 	rows := s.inboxRows(st)
 	if len(rows) != 1 || !strings.Contains(rows[0].label, "Review plan  #2") ||
-		!strings.Contains(rows[0].load(), "new plan") || !strings.Contains(rows[0].load(), "current") {
+		!strings.Contains(rows[0].load(), "new plan") || !strings.Contains(rows[0].load(), i.Digest) {
 		t.Fatalf("wrong draft: %v", rows)
+	}
+	if _, action := s.openDeskDetail(rows[0]); action == nil || !action.approvePlan || action.issue != i.Number || action.digest != i.Digest {
+		t.Fatalf("pending detail did not bind the plan: %+v", action)
+	}
+	st.Issues[1].Digest = "changed"
+	if detail, action := s.openDeskDetail(s.inboxRows(st)[0]); action != nil || !strings.Contains(detail, "Plan changed") {
+		t.Fatalf("displayed an unverified plan: %s, %+v", detail, action)
 	}
 	for _, tt := range []struct{ phase, final, label string }{
 		{"working", "", ""}, {"needs_check", "", "Check integration"}, {"blocked", "final", "Check integration"},
