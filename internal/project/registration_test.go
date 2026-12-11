@@ -177,3 +177,59 @@ func TestRepositoryRegistrationWaitsOnTheCommonDirectory(t *testing.T) {
 		t.Fatalf("linked init must see the completed binding: %v", err)
 	}
 }
+
+func TestReadRepositoryBindingDistinguishesMissingMarker(t *testing.T) {
+	root := t.TempDir()
+	registrationGit(t, root, "init", "--template=")
+	initial := registrationCommit(t, root)
+	linked := filepath.Join(t.TempDir(), "linked")
+	registrationGit(t, root, "worktree", "add", "--detach", linked, initial)
+	path := filepath.Join(root, ".git", BindingFile)
+	for _, dir := range []string{root, linked} {
+		if _, err := ReadRepositoryBinding(t.Context(), dir); !errors.Is(err, ErrUnregisteredProject) || errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("missing marker in %s: %v", dir, err)
+		}
+	}
+	checkRejected := func(dir string) {
+		t.Helper()
+		if _, err := ReadRepositoryBinding(t.Context(), dir); err == nil || errors.Is(err, ErrUnregisteredProject) {
+			t.Fatalf("must reject without classifying as unregistered: %v", err)
+		}
+	}
+	checkRejected(t.TempDir())
+
+	binding := domain.ProjectBinding{ProjectID: "proj_fixture", Name: "Fixture", ControlAddr: "127.0.0.1:8389", InitialCommit: initial}
+	pending := bindingDocument{Pending: &registrationIntent{
+		ControlAddr: binding.ControlAddr,
+		Request:     domain.ProjectRegistration{ProjectID: binding.ProjectID, Name: binding.Name, InitialCommit: initial},
+	}}
+	writeMarker := func(value any) {
+		t.Helper()
+		body, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, body, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeMarker(pending)
+	checkRejected(linked)
+	writeMarker(map[string]string{"unexpected": "corrupt marker"})
+	checkRejected(root)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("missing-fixture", path); err != nil {
+		t.Fatal(err)
+	}
+	checkRejected(linked)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	writeMarker(binding)
+	got, err := ReadRepositoryBinding(t.Context(), linked)
+	if err != nil || got != binding {
+		t.Fatalf("completed binding in linked worktree: %+v, %v", got, err)
+	}
+}

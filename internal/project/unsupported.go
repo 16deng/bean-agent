@@ -8,6 +8,10 @@ import (
 	"github.com/16deng/bean-agent/internal/domain"
 )
 
+func ReadRepositoryBinding(context.Context, string) (domain.ProjectBinding, error) {
+	return domain.ProjectBinding{}, domain.Unavailable
+}
+
 type Host struct{}
 
 func (h *Host) Identity() string { return "" }
