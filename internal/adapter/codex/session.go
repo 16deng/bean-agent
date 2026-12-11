@@ -118,8 +118,7 @@ func (s *Session) Close() {
 }
 
 type launchBinding struct {
-	cli, auth         string
-	cliInfo, authInfo os.FileInfo
+	cli, auth, identity string
 }
 
 func resolveLaunch(cli string) (launchBinding, error) {
@@ -155,8 +154,17 @@ func resolveLaunch(cli string) (launchBinding, error) {
 	if err != nil || !authInfo.Mode().IsRegular() {
 		return launchBinding{}, errors.New("log in with the Codex CLI on this Linux account first")
 	}
-	return launchBinding{cli: cli, auth: auth, cliInfo: cliInfo, authInfo: authInfo}, nil
+	cliStamp, authStamp := launchFileStamp(cliInfo), launchFileStamp(authInfo)
+	if cliStamp == "" || authStamp == "" {
+		return launchBinding{}, errors.New("could not verify Codex launch identity")
+	}
+	identity := sha256.Sum256(fmt.Appendf(nil, "%q %s\n%q %s", cli, cliStamp, auth, authStamp))
+	return launchBinding{cli: cli, auth: auth, identity: hex.EncodeToString(identity[:])}, nil
 }
+
+// LaunchIdentity is a digest of paths and filesystem metadata. It does not
+// contain the credentials or read the login file.
+func (s *Session) LaunchIdentity() string { return s.launch.identity }
 
 // CanContinue checks the live transport and local launch identity without
 // reading credentials or making a protocol request.
@@ -167,12 +175,7 @@ func (s *Session) CanContinue(executable string) bool {
 	default:
 	}
 	current, err := resolveLaunch(executable)
-	unchanged := func(previous, current os.FileInfo) bool {
-		return os.SameFile(previous, current) && previous.Size() == current.Size() &&
-			previous.Mode() == current.Mode() && previous.ModTime().Equal(current.ModTime())
-	}
-	return err == nil && current.cli == s.launch.cli && current.auth == s.launch.auth &&
-		unchanged(s.launch.cliInfo, current.cliInfo) && unchanged(s.launch.authInfo, current.authInfo)
+	return err == nil && current.identity == s.launch.identity
 }
 
 func Open(ctx context.Context, o Options) (s *Session, err error) {

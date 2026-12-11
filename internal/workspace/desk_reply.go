@@ -22,6 +22,7 @@ type discussionSend struct {
 	received chan struct{}
 	finished chan discussionSendResult
 	main     *mainChat
+	limited  bool // Written before the local receipt is signalled.
 
 	mu     sync.Mutex
 	itemID string

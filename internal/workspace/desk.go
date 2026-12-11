@@ -92,7 +92,11 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 	var composer *discussionComposer
 	var received <-chan struct{}
 	var finished <-chan discussionSendResult
+	var mainNotice string
 	clearSentDraft := func() error {
+		if send.limited {
+			mainNotice = "Codex context narrowed · check history"
+		}
 		composer.draft = discussionDraft{}
 		return composer.checkpoint()
 	}
@@ -114,7 +118,6 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 		display = deskRenderer{}
 	}
 	detail, notice := "", ""
-	var mainNotice string
 	refreshState := true
 	openComposer := func(number int) {
 		var err error
@@ -193,7 +196,12 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 			screen = composer.renderIssue(opened, columns, height, notice)
 		} else if composer != nil {
 			history := mainHistory.recentLines(state.Discussion, max(12, columns)-1, max(8, height))
-			screen = renderDiscussionComposer(composer.draft, state.Config.Main, history, columns, height, notice, reply)
+			contextNotice := notice
+			if contextNotice == "" && send == nil && main.session == nil && len(state.Discussion) > 0 &&
+				state.Config.Agents[state.Config.Main].Kind == "codex" {
+				contextNotice = "New Codex session · check context"
+			}
+			screen = renderDiscussionComposer(composer.draft, state.Config.Main, history, columns, height, contextNotice, reply)
 		} else if confirmation != nil && confirmation.command != "" {
 			screen, confirmationAction = confirmation.confirmationScreen(columns, height, notice)
 		} else {
@@ -526,11 +534,14 @@ func (s Store) submitDiscussionText(ctx context.Context, text, id string) error 
 }
 
 func (s Store) submitDiscussionTextWithUpdates(ctx context.Context, text, id string, send *discussionSend) error {
-	var received func()
+	var received func(bool)
 	var observe func(codex.TurnUpdate)
 	var main *mainChat
 	if send != nil {
-		received = func() { close(send.received) }
+		received = func(limited bool) {
+			send.limited = limited
+			close(send.received)
+		}
 		observe = send.update
 		main = send.main
 	}

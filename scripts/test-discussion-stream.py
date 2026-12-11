@@ -61,6 +61,9 @@ for line in sys.stdin:
     if method == "initialize":
         emit(id=packet["id"], result={})
     elif method == "thread/start":
+        if (ROOT / "hold-start").exists():
+            (ROOT / "held-start.json").write_text('{"waiting": true}')
+            wait(ROOT / "release-start")
         emit(id=packet["id"], result={"thread": {"id": thread}, "model": "fixture-model"})
     elif method == "turn/start":
         assert params["threadId"] == thread
@@ -297,9 +300,11 @@ def run_reuse(binary, root, columns):
     def messages():
         return [row for row in wire() if row["packet"]["method"] == "turn/start"]
 
-    def verify_seed(row, body, material):
+    def verify_seed(row, expected, material):
         seed = json.loads(row["packet"]["params"]["input"][0]["text"])
-        assert [entry["text"] for entry in seed["discussion"]] == [body]
+        assert [entry["text"] for entry in seed["discussion"]] == expected
+        assert all("context_scope" not in entry and "reply_pending" not in entry
+                   for entry in seed["discussion"])
         assert seed["files"] == {"README.md": material + "\n"}
         assert "unselected synthetic material" not in json.dumps(seed)
 
@@ -327,7 +332,7 @@ def run_reuse(binary, root, columns):
         assert second_wire["packet"]["params"] == {
             "environments": [], "input": [{"type": "text", "text": second}], "threadId": thread,
         }
-        verify_seed(first_wire, first, "approved project fixture v1")
+        verify_seed(first_wire, [first], "approved project fixture v1")
         assert second_wire["bytes"] < first_wire["bytes"]
         assert [row["session"] for row in rows() if row["role"] == "main"] == [thread, thread]
         assert all(not row.get("reply_pending") for row in rows())
@@ -338,7 +343,8 @@ def run_reuse(binary, root, columns):
         assert len(messages()) == 3 and messages()[-1]["thread"] == thread
         send("new after loss\r")
         expect("reply to new after loss")
-        verify_seed(messages()[-1], "new after loss", "approved project fixture v1")
+        verify_seed(messages()[-1], [first, "reply to " + first, second, "reply to " + second, "new after loss"],
+                    "approved project fixture v1")
         assert messages()[-1]["thread"] != thread
 
         # Change one authority input at each width. The original draft must
@@ -360,10 +366,37 @@ def run_reuse(binary, root, columns):
         send("\r")
         expect("reply to kept draft")
         assert len(messages()) == 5 and messages()[-1]["thread"] != messages()[-2]["thread"]
-        verify_seed(messages()[-1], "kept draft", material)
+        verify_seed(messages()[-1], ["kept draft"], material)
         if columns == 80:
             launches = [row["packet"]["params"] for row in wire() if row["packet"]["method"] == "thread/start"]
             assert launches[-1]["model"] == "replacement-fixture-model"
+            auth = Path(env["CODEX_HOME"]) / "auth.json"
+            before = auth.stat()
+            auth.write_text("[]")
+            os.utime(auth, ns=(before.st_atime_ns, before.st_mtime_ns))
+            after = auth.stat()
+            assert (after.st_mtime_ns, after.st_ino, after.st_size, after.st_mode) == (
+                before.st_mtime_ns, before.st_ino, before.st_size, before.st_mode)
+            assert before.st_ctime_ns != after.st_ctime_ns
+            send("after auth change\r")
+            expect("Codex session changed or ended")
+            assert await_json(draft, lambda value: value["text"] == "after auth change")["cursor"] == 17
+            assert len(messages()) == 5
+            send("\r")
+            expect("reply to after auth change")
+            assert len(messages()) == 6 and messages()[-1]["thread"] != messages()[-2]["thread"]
+            verify_seed(messages()[-1], ["after auth change"], material)
+        leave()
+
+    before_reopen = messages()[-1]["thread"]
+    last = "after auth change" if columns == 80 else "kept draft"
+    with terminal([binary], env, columns, repo, controlling=True) as (_, expect, send, leave):
+        expect("New Codex session")
+        expect("Ctrl+J Newline")
+        send("same scope after reopen\r")
+        expect("reply to same scope after reopen")
+        assert messages()[-1]["thread"] != before_reopen
+        verify_seed(messages()[-1], [last, "reply to " + last, "same scope after reopen"], material)
         leave()
 
     for pid in {row["pid"] for row in wire()}:
@@ -378,7 +411,37 @@ def run_reuse(binary, root, columns):
     print(json.dumps({"columns": columns, "rows": 20 if columns == 40 else 24, "thread": thread,
                       "first_two_methods": method_counts, "turn_bytes": [first_wire["bytes"], second_wire["bytes"]],
                       "wrong_project": "refused", "concurrent_owner": "refused", "lost_ack": "no replay",
-                      "changed_scope": "git HEAD" if columns == 40 else "model", "real_models": 0}))
+                      "changed_scope": "git HEAD" if columns == 40 else "model and same-mtime auth rewrite",
+                      "reopened_history": "settled and same scope only", "real_models": 0}))
+
+
+def run_startup_guard(binary, root):
+    env, repo, state = setup(binary, root, "unused first", "unused second", reuse=True)
+    log = root / "wire.jsonl"
+    history, draft = state / "workspace.json", state / "discussion-draft.json"
+    (root / "hold-start").touch()
+    body = "draft during startup"
+    with terminal([binary], env, 80, repo, controlling=True) as (_, expect, send, leave):
+        expect("Ctrl+J Newline")
+        send(body + "\r")
+        await_json(root / "held-start.json", lambda value: value["waiting"])
+        subprocess.run([binary, "workspace", "use-model", "lead", "new-startup-model"],
+                       cwd=repo, env=env, check=True, stdout=subprocess.DEVNULL)
+        (root / "release-start").touch()
+        expect("Codex session changed or ended")
+        assert await_json(draft, lambda value: value["text"] == body)["cursor"] == len(body)
+        assert not json.loads(history.read_text()).get("discussion")
+        assert [json.loads(line)["packet"]["method"] for line in log.read_text().splitlines()] == [
+            "initialize", "initialized", "thread/start",
+        ]
+        send("\r")
+        expect("reply to " + body)
+        assert [row["text"] for row in json.loads(history.read_text())["discussion"]] == [body, "reply to " + body]
+        assert len([line for line in log.read_text().splitlines()
+                    if json.loads(line)["packet"]["method"] == "turn/start"]) == 1
+        leave()
+    print(json.dumps({"changed_scope_during_startup": "kept draft", "turns_before_confirmation": 0,
+                      "turns_after_confirmation": 1, "real_models": 0}))
 
 
 if __name__ == "__main__":
@@ -387,4 +450,6 @@ if __name__ == "__main__":
             run(Path(sys.argv[1]).resolve(), Path(temp), columns)
         with tempfile.TemporaryDirectory(prefix="bean-native-reuse-") as temp:
             run_reuse(Path(sys.argv[1]).resolve(), Path(temp), columns)
+    with tempfile.TemporaryDirectory(prefix="bean-native-startup-") as temp:
+        run_startup_guard(Path(sys.argv[1]).resolve(), Path(temp))
     print("PASS: native delta, responsive editor, multiline history, failed turn, and frontend cleanup at 40 and 80 columns")

@@ -68,7 +68,7 @@ func recentDiscussion(entries []Discussion) []Discussion {
 	recent := append([]Discussion(nil), entries[start:]...)
 	recent = slices.DeleteFunc(recent, func(entry Discussion) bool { return entry.ReplyPending })
 	for n := range recent {
-		recent[n].MessageID = ""
+		recent[n].MessageID, recent[n].ContextScope = "", ""
 	}
 	return recent
 }
@@ -83,107 +83,75 @@ func (s Store) discussMessage(ctx context.Context, message string, plan bool, id
 	return s.discussMessageWithUpdates(ctx, message, plan, id, nil, nil, nil)
 }
 
-func (s Store) discussMessageWithUpdates(ctx context.Context, message string, plan bool, id string,
-	received func(), observe func(codex.TurnUpdate), main *mainChat) (any, error) {
+func (s Store) discussMessageWithUpdates(ctx context.Context, message string, plan bool, id string, received func(bool), observe func(codex.TurnUpdate), main *mainChat) (any, error) {
 	if strings.TrimSpace(message) == "" || len(message) > maxDiscussionBytes {
 		return nil, errors.New("enter a message of at most 8192 bytes")
 	}
-	keepChat := false
-	defer func() {
-		if !keepChat {
-			main.close()
-		}
-	}()
 	unlock, err := lock(filepath.Join(s.Dir, "discussion.lock"), true)
 	if err != nil {
+		main.close()
 		return nil, err
 	}
 	defer unlock()
-	var state State
-	var base, scope string
-	var first int
-	var managed bool
-	if err = s.update(func(current *State) error {
-		if current.receivedDiscussion(id) {
+	if main != nil && !plan && id != "" {
+		state, err := s.read()
+		if err != nil {
+			main.close()
+			return nil, err
+		}
+		if main.project != state.ProjectID || main.repository != state.Repository {
+			main.close()
+			return nil, errors.New("workspace project changed. Reopen bean from the authorized worktree")
+		}
+		profile := state.Config.Agents[state.Config.Main]
+		if state.ProjectID != "" && profile.Kind == "codex" {
+			return s.discussMainChat(ctx, main, state, profile, message, id, received, observe)
+		}
+		if main.session != nil {
+			main.close()
+			return nil, errMainChatChanged
+		}
+	}
+	if err = s.update(func(state *State) error {
+		if state.receivedDiscussion(id) {
 			return errDiscussionAlreadyReceived
 		}
-		if main != nil && (main.project != current.ProjectID || main.repository != current.Repository) {
-			return errors.New("workspace project changed. Reopen bean from the authorized worktree")
-		}
-		if err := current.verifyExecutionProject(ctx); err != nil {
+		if err := state.verifyExecutionProject(ctx); err != nil {
 			return err
 		}
-		profile := current.Config.Agents[current.Config.Main]
-		managed = main != nil && !plan && id != "" && current.ProjectID != "" && profile.Kind == "codex"
-		if managed {
-			var err error
-			base, err = head(ctx, current.Repository)
-			if err != nil {
-				return err
-			}
-			scope = mainChatScope(current, base)
-			first = len(current.Discussion)
+		if main != nil && (main.project != state.ProjectID || main.repository != state.Repository) {
+			return errors.New("workspace project changed. Reopen bean from the authorized worktree")
 		}
-		if main != nil && main.session != nil {
-			if !managed || !main.mayContinue(current, scope, profile) {
-				return fmt.Errorf("%w. Check the draft and send again to start a new session", errMainChatChanged)
-			}
-			first = main.first
-		}
-		current.addDiscussion("user", message, "")
-		entry := &current.Discussion[len(current.Discussion)-1]
-		entry.MessageID, entry.ReplyPending = id, managed
-		state = *current
+		state.addDiscussion("user", message, "")
+		state.Discussion[len(state.Discussion)-1].MessageID = id
 		return nil
 	}); err != nil {
 		return nil, err
 	}
 	if received != nil {
-		received()
+		received(false)
 	}
-	var answer reply
-	var history string
-	if managed {
-		profile := state.Config.Agents[state.Config.Main]
-		var seed *request
-		if main.session == nil {
-			entry := state.Discussion[len(state.Discussion)-1]
-			entry.MessageID, entry.ReplyPending = "", false
-			r, err := discussionRequest(ctx, state, base, []Discussion{entry})
-			if err != nil {
-				return nil, err
-			}
-			seed = &r
-		}
-		history = digest(state.Discussion[first:])
-		guard := func(ctx context.Context) error { return s.verifyMainChatInput(ctx, scope, first, history) }
-		answer, err = main.turn(ctx, profile, seed, message, guard, observe)
-		if err != nil {
-			return nil, fmt.Errorf("Codex reply needs check: %w", err)
-		}
-	} else {
-		state, err = s.read()
-		if err != nil {
-			return nil, err
-		}
-		base, err = head(ctx, state.Repository)
-		if err != nil {
-			return nil, err
-		}
-		r, err := discussionRequest(ctx, state, base, recentDiscussion(state.Discussion))
-		if err != nil {
-			return nil, err
-		}
-		if plan {
-			observe = nil
-			r.Role = "planning"
-			r.Instructions += " Return only JSON {\"goal\":\"...\",\"tickets\":[{\"id\":\"short-id\",\"title\":\"...\",\"brief\":\"standalone task without private discussion\",\"agent\":\"configured name\",\"read\":[\"existing paths\"],\"write\":[\"exact paths, including new files\"],\"knowledge\":[\"registered path\"],\"depends\":[\"task-id\"],\"checks\":[\"configured check\"]}]}. Use distinct workspace paths for parallel tasks. The owner will inspect and approve this exact plan before execution. Include only files required for each task."
-			r.Instructions += " For a rename, put both the source and destination in the same ticket's write list."
-		}
-		answer, err = callAgentWithUpdates(ctx, state.Config.Agents[state.Config.Main], r, observe)
-		if err != nil {
-			return nil, err
-		}
+	state, err := s.read()
+	if err != nil {
+		return nil, err
+	}
+	base, err := head(ctx, state.Repository)
+	if err != nil {
+		return nil, err
+	}
+	r, err := discussionRequest(ctx, state, base, recentDiscussion(state.Discussion))
+	if err != nil {
+		return nil, err
+	}
+	if plan {
+		observe = nil
+		r.Role = "planning"
+		r.Instructions += " Return only JSON {\"goal\":\"...\",\"tickets\":[{\"id\":\"short-id\",\"title\":\"...\",\"brief\":\"standalone task without private discussion\",\"agent\":\"configured name\",\"read\":[\"existing paths\"],\"write\":[\"exact paths, including new files\"],\"knowledge\":[\"registered path\"],\"depends\":[\"task-id\"],\"checks\":[\"configured check\"]}]}. Use distinct workspace paths for parallel tasks. The owner will inspect and approve this exact plan before execution. Include only files required for each task."
+		r.Instructions += " For a rename, put both the source and destination in the same ticket's write list."
+	}
+	answer, err := callAgentWithUpdates(ctx, state.Config.Agents[state.Config.Main], r, observe)
+	if err != nil {
+		return nil, err
 	}
 	if strings.TrimSpace(answer.Text) == "" {
 		return nil, errors.New("main Agent returned an empty reply")
@@ -192,24 +160,10 @@ func (s Store) discussMessageWithUpdates(ctx context.Context, message string, pl
 		if len(answer.Text) > 32768 {
 			return nil, errors.New("main Agent reply exceeds the discussion limit")
 		}
-		err = s.update(func(current *State) error {
-			if managed {
-				if current.ProjectID != state.ProjectID || current.Repository != state.Repository ||
-					len(current.Discussion) != len(state.Discussion) || digest(current.Discussion[first:]) != history {
-					return errors.New("the saved discussion changed before the Codex reply could be recorded")
-				}
-				current.Discussion[len(current.Discussion)-1].ReplyPending = false
-			}
-			current.addDiscussion("main", answer.Text, answer.Session)
-			if managed {
-				history = digest(current.Discussion[first:])
-			}
+		err = s.update(func(state *State) error {
+			state.addDiscussion("main", answer.Text, answer.Session)
 			return nil
 		})
-		if err == nil && managed {
-			main.scope, main.history, main.first = scope, history, first
-			keepChat = true
-		}
 		return answer.Text, err
 	}
 	var proposal Proposal

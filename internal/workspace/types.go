@@ -81,6 +81,7 @@ type Discussion struct {
 	Session      string    `json:"session,omitempty"`
 	MessageID    string    `json:"message_id,omitempty"`
 	ReplyPending bool      `json:"reply_pending,omitempty"`
+	ContextScope string    `json:"context_scope,omitempty"`
 }
 
 type Comment struct {
