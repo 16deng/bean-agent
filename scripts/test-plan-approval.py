@@ -71,7 +71,7 @@ def run(binary, root, columns, rows):
         wrapped = "\n".join(digest[n:n + width] for n in range(0, len(digest), width))
         expect("a Approve", absent=("\x1b]0;plan-title", "\x1b[35m"),
                visible=("Goal: Freeze fixture plan", "Base:", "SHA-256", "\n" + wrapped + "\n",
-                        "Tickets", "Agent: lead", "Write: first.txt", "Depends:", "Checks: unit", "plan-title"),
+                        "Tickets", "Agent: lead", 'Write: "first.txt"', "Depends:", "Checks: unit", "plan-title"),
                hidden=('"goal":',))
 
     def confirm(expect, send, issue):

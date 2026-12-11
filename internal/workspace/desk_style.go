@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -103,15 +104,23 @@ func deskPlanText(i Issue) string {
 	fmt.Fprintf(&text, "%s\n\nGoal: %s\nBase: %s\n\nTickets", i.Digest, i.Plan.Goal, i.Plan.Base)
 	for _, t := range i.Plan.Tickets {
 		fmt.Fprintf(&text, "\n\n%s · %s\n%s\n  Agent: %s\n  Write: %s\n  Depends: %s\n  Checks: %s",
-			t.ID, t.Title, t.Brief, t.Agent, deskPlanList(t.Write), deskPlanList(t.Depends), deskPlanList(t.Checks))
+			t.ID, t.Title, t.Brief, t.Agent, deskPlanPaths(t.Write), deskPlanList(t.Depends), deskPlanList(t.Checks))
 		if len(t.Read) != 0 {
-			fmt.Fprintf(&text, "\n  Read: %s", deskPlanList(t.Read))
+			fmt.Fprintf(&text, "\n  Read: %s", deskPlanPaths(t.Read))
 		}
 		if len(t.Knowledge) != 0 {
-			fmt.Fprintf(&text, "\n  Knowledge: %s", deskPlanList(t.Knowledge))
+			fmt.Fprintf(&text, "\n  Knowledge: %s", deskPlanPaths(t.Knowledge))
 		}
 	}
 	return text.String()
+}
+
+func deskPlanPaths(paths []string) string {
+	quoted := make([]string, len(paths))
+	for i, path := range paths {
+		quoted[i] = strconv.Quote(path)
+	}
+	return deskPlanList(quoted)
 }
 
 func deskPlanList(values []string) string {

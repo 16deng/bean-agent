@@ -93,6 +93,18 @@ func TestDeskDiffStylesOnlySanitizedPatchRows(t *testing.T) {
 	}
 }
 
+func TestDeskPlanDistinguishesCommasInWritePaths(t *testing.T) {
+	i := Issue{Plan: Plan{Proposal: Proposal{Tickets: []Ticket{
+		{ID: "one", Write: []string{"dir/a, dir/b"}},
+		{ID: "two", Write: []string{"dir/a", "dir/b"}},
+	}}}}
+	text := deskPlanText(i)
+	if !strings.Contains(text, "Write: \"dir/a, dir/b\"\n") ||
+		!strings.Contains(text, "Write: \"dir/a\", \"dir/b\"\n") {
+		t.Fatalf("plan summary has an ambiguous write list:\n%s", text)
+	}
+}
+
 func TestDeskDraftLayoutWrapsKeycaps(t *testing.T) {
 	const keycap = "1️⃣"
 	text := strings.Repeat(keycap, 5)
