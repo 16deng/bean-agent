@@ -94,22 +94,26 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 	var mainNotice string
 	var state State
 	refreshState := true
-	openComposer := func() {
+	openComposer := func(number int) {
 		var err error
-		composer, err = s.openDiscussionComposer(0)
+		composer, err = s.openDiscussionComposer(number)
 		notice = ""
 		if err != nil {
 			notice = err.Error()
 		}
 		refreshState = true
 	}
-	openComposer()
+	openComposer(0)
 	for {
 		columns, height, _ := term.GetSize(int(out.Fd()))
-		if composer == nil || composer.issue == 0 && refreshState {
-			state, err = s.read()
-			if err != nil {
-				return err
+		if composer == nil || refreshState {
+			latest, readErr := s.read()
+			if readErr == nil {
+				state = latest
+			} else if composer == nil || composer.issue == 0 {
+				return readErr
+			} else if notice == "" {
+				notice = readErr.Error()
 			}
 			refreshState = false
 		}
@@ -133,7 +137,8 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 		}
 		var screen, viewDetail string
 		if composer != nil && composer.issue != 0 {
-			screen = composer.renderIssue(columns, height, notice)
+			opened, _ := state.issue(composer.issue)
+			screen = composer.renderIssue(opened, columns, height, notice)
 		} else if composer != nil {
 			history := mainHistory.recentLines(state.Discussion, max(12, columns)-1, max(8, height))
 			screen = renderDiscussionComposer(composer.draft, state.Config.Main, history, columns, height, notice, reply)
@@ -233,9 +238,9 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 						notice = ""
 						sent, err := s.sendIssueDiscussionDraft(composer)
 						if sent {
-							err = errors.Join(err, composer.close())
+							err = errors.Join(err, composer.checkpoint())
 							notice = fmt.Sprintf("Message saved to issue #%d", composer.issue)
-							composer = nil
+							refreshState = true
 						}
 						if err != nil {
 							if notice != "" {
@@ -276,11 +281,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 					discussion.plan = true
 				case 'i':
 					if !discussion.plan {
-						composer, err = s.openDiscussionComposer(discussion.number)
-						notice = ""
-						if err != nil {
-							notice = err.Error()
-						}
+						openComposer(discussion.number)
 					}
 				case 'q':
 					if discussion.plan {
@@ -297,12 +298,12 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 					}
 				case 'm':
 					discussion, page, selected = nil, 0, 0
-					openComposer()
+					openComposer(0)
 				case '\t':
 					discussion, page, selected = nil, (page+1)%len(sections), 0
 					notice = ""
 					if page == 0 {
-						openComposer()
+						openComposer(0)
 					}
 				}
 				keys()
@@ -355,12 +356,12 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 				page, selected, detail, offset = (page+1)%len(sections), 0, "", 0
 				acceptance = nil
 				if page == 0 {
-					openComposer()
+					openComposer(0)
 				}
 			case '\r', '\n':
 				switch {
 				case page == 0 && selected == 0 && detail == "":
-					openComposer()
+					openComposer(0)
 				case page == 5 && detail == "":
 					if err := state.verifyExecutionProject(ctx); err != nil {
 						notice = err.Error()
@@ -386,7 +387,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 						issueViews[number] = discussion
 					}
 					discussion.plan = false
-					notice = ""
+					openComposer(number)
 				case len(items) != 0 && detail == "":
 					detail, acceptance = s.openDeskDetail(items[selected])
 					offset, notice = 0, ""

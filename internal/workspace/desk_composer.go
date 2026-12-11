@@ -23,6 +23,7 @@ type discussionDraft struct {
 
 type discussionComposer struct {
 	draft, saved discussionDraft
+	history      discussionHistoryView
 	dir, path    string
 	issue        int
 	unlock       func()
@@ -209,19 +210,32 @@ func renderDiscussionComposer(d discussionDraft, main string, history []string, 
 	return strings.Join(screen, "\n") + fmt.Sprintf("\x1b[%d;%dH", cursorRow, 3+col)
 }
 
-func (c *discussionComposer) renderIssue(width, height int, notice string) string {
+func (c *discussionComposer) renderIssue(issue *Issue, width, height int, notice string) string {
 	width, height = max(12, width), max(8, height)
 	lines, row, col := layoutDiscussionDraft(c.draft, width-3)
-	visible := height - 4
+	visible := min(4, (height-4)/2)
 	start := max(0, row-visible+1)
-	screen := []string{fmt.Sprintf("#%d Issue message", c.issue), detailLines("Enter Send  Ctrl+J Newline  Ctrl+G Back", width-1)[0]}
-	for _, line := range lines[start:min(len(lines), start+visible)] {
-		screen = append(screen, "> "+line)
+	input := lines[start:min(len(lines), start+visible)]
+	screen := []string{fmt.Sprintf("#%d Issue message", c.issue)}
+	if issue == nil {
+		screen = append(screen, deskLine("Issue is unavailable", width))
+	} else {
+		history := c.history.recentLines(issueDiscussionEntries(issue, height), width-1, height)
+		historySize := height - len(screen) - len(input) - 3
+		screen = append(screen, history[max(0, len(history)-historySize):]...)
 	}
 	if notice != "" {
-		screen = append(screen, detailLines(notice, width-1)[0])
+		screen = append(screen, deskLine(notice, width))
 	}
-	return strings.Join(screen, "\n") + fmt.Sprintf("\x1b[%d;%dH", 3+row-start, 3+col)
+	for len(screen) < height-len(input)-2 {
+		screen = append(screen, "")
+	}
+	cursorRow := len(screen) + row - start + 1
+	for _, line := range input {
+		screen = append(screen, "> "+line)
+	}
+	screen = append(screen, deskLine("Enter Send  Ctrl+J Newline", width), deskLine("Ctrl+G Browse  Tab Indent", width))
+	return strings.Join(screen, "\n") + fmt.Sprintf("\x1b[%d;%dH", cursorRow, 3+col)
 }
 
 func layoutDiscussionDraft(d discussionDraft, columns int) ([]string, int, int) {
