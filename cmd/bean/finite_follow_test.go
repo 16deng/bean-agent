@@ -3,12 +3,18 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"reflect"
+	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -47,7 +53,29 @@ func TestFiniteFollowPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := httptest.NewServer(handler)
+	const thread = "/v1/threads/ledger"
+	const claim = thread + "/follow-claim"
+	eventsRead := make(chan struct{}, 1)
+	claimsAnswered := make(chan struct{}, 1)
+	var claimCount atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case thread + "/events":
+			select {
+			case eventsRead <- struct{}{}:
+			default:
+			}
+		case claim:
+			claimCount.Add(1)
+		}
+		handler.ServeHTTP(w, r)
+		if r.URL.Path == claim {
+			select {
+			case claimsAnswered <- struct{}{}:
+			default:
+			}
+		}
+	}))
 	defer server.Close()
 	credential := func(token string) client.Client {
 		return client.Client{Addr: server.Listener.Addr().String(), Token: token}
@@ -69,8 +97,6 @@ func TestFiniteFollowPostgres(t *testing.T) {
 			t.Fatalf("%s %s wanted %s, got %v", method, path, want, err)
 		}
 	}
-	const thread = "/v1/threads/ledger"
-	const claim = thread + "/follow-claim"
 	const selectRun = thread + "/follow-selections/1"
 	var plan domain.Plan
 	spec := domain.Spec{
@@ -98,9 +124,11 @@ func TestFiniteFollowPostgres(t *testing.T) {
 		ExpectedEpoch: 1, Name: "fixture-main", Digest: domain.Hash([]byte(nextKey)),
 	}, &term)
 	in := domain.FollowClaimInput{Revision: 1, ExpectedEpoch: term.Epoch}
+	wrongRun := domain.FollowClaimInput{Revision: 1, ExpectedEpoch: term.Epoch, ExpectedRun: other.Run}
 	refuse(owner, "POST", claim, in, domain.Denied)
 	refuse(worker, "POST", claim, in, domain.Denied)
 	refuse(next, "POST", claim, map[string]any{"revision": 1, "expected_epoch": term.Epoch, "idle": true}, domain.Invalid)
+	refuse(next, "POST", claim, wrongRun, domain.Stale)
 
 	finish := func(run int) domain.Work {
 		t.Helper()
@@ -174,6 +202,7 @@ func TestFiniteFollowPostgres(t *testing.T) {
 	if replay.err != nil || !replay.receipt.Replayed || !reflect.DeepEqual(replay.receipt.FollowReceipt, got.receipt.FollowReceipt) {
 		t.Fatal("replay did not return the original receipt")
 	}
+	refuse(next, "POST", claim, wrongRun, domain.Stale)
 	refuse(next, "POST", claim, domain.FollowClaimInput{Revision: 1, ExpectedEpoch: 1}, domain.Stale)
 	var count int
 	if err := store.Pool.QueryRow(ctx, "SELECT count(*) FROM bean_follow_receipts").Scan(&count); err != nil || count != 1 {
@@ -198,10 +227,10 @@ func TestFiniteFollowPostgres(t *testing.T) {
 		call(next, "POST", "/v1/runs", domain.Selection{Revision: revision, Digest: draft.Digest}, &delivery)
 		call(owner, "PUT", fmt.Sprintf("%s/follow-selections/%d", thread, revision),
 			domain.FollowSelectionInput{Digest: draft.Digest, Run: delivery.Run}, nil)
-		finish(delivery.Run)
-		return domain.FollowClaimInput{Revision: revision, ExpectedEpoch: term.Epoch}
+		return domain.FollowClaimInput{Revision: revision, ExpectedEpoch: term.Epoch, ExpectedRun: delivery.Run}
 	}
 	uncertain := approveAndSelect(2)
+	finish(uncertain.ExpectedRun)
 	var lostRun domain.Delivery
 	call(next, "POST", "/v1/runs", domain.Selection{Revision: 2, Digest: spec.Digest()}, &lostRun)
 	lostPath := fmt.Sprintf("/v1/runs/%d", lostRun.Run)
@@ -213,6 +242,7 @@ func TestFiniteFollowPostgres(t *testing.T) {
 	refuse(next, "POST", claim, uncertain, domain.FollowBlocked)
 
 	expired := approveAndSelect(3)
+	finish(expired.ExpectedRun)
 	// Set the fixture's clock boundary without sleeping through a real approval window.
 	if _, err := store.Pool.Exec(ctx, "UPDATE bean_review_specs SET approved_at=clock_timestamp()-interval '301 seconds' WHERE revision=3"); err != nil {
 		t.Fatal(err)
@@ -222,5 +252,79 @@ func TestFiniteFollowPostgres(t *testing.T) {
 	if err := store.Pool.QueryRow(ctx, "SELECT count(*) FROM bean_follow_receipts").Scan(&count); err != nil || count != 1 {
 		t.Fatalf("uncertain or expired follow spent a slot, count %d, error %v", count, err)
 	}
-	t.Log("real PostgreSQL and HTTP verified one selected delivery using a synthetic observer; replay retained the same receipt")
+	// A real CLI process starts with an unrelated delivery already in the feed.
+	// It waits for revision 4's selected delivery before issuing any claim.
+	watch := approveAndSelect(4)
+	prog, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	watchCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	command := func() *exec.Cmd {
+		cmd := exec.CommandContext(watchCtx, prog, "follow-watch", strconv.Itoa(watch.Revision),
+			strconv.Itoa(watch.ExpectedRun), strconv.Itoa(watch.ExpectedEpoch))
+		cmd.Env = []string{"BEAN_TEST_CLI=1", "BEAN_ADDR=" + next.Addr, "BEAN_TOKEN=" + nextKey}
+		return cmd
+	}
+	claimsBefore := claimCount.Load()
+	select {
+	case <-claimsAnswered:
+	default:
+	}
+	observer.Invalidate()
+	watchResult := make(chan result, 1)
+	go func() {
+		var res result
+		var raw []byte
+		raw, res.err = command().Output()
+		if res.err == nil {
+			res.err = json.Unmarshal(raw, &res.receipt)
+		}
+		watchResult <- res
+	}()
+	select {
+	case <-eventsRead:
+	case <-watchCtx.Done():
+		t.Fatal(watchCtx.Err())
+	}
+	// Let the watcher process one page that has no selected delivery.
+	select {
+	case <-eventsRead:
+	case <-watchCtx.Done():
+		t.Fatal(watchCtx.Err())
+	}
+	if claimCount.Load() != claimsBefore {
+		t.Fatal("follow watcher tried to claim without an event for its selected Run")
+	}
+	observed := finish(watch.ExpectedRun)
+	select {
+	case <-claimsAnswered:
+	case <-watchCtx.Done():
+		t.Fatal(watchCtx.Err())
+	}
+	if err := store.Pool.QueryRow(ctx, "SELECT count(*) FROM bean_follow_receipts WHERE revision=4").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("watcher persisted a receipt without a trusted observation: %d %v", count, err)
+	}
+	observer.Publish(busy)
+	select {
+	case watched := <-watchResult:
+		if watched.err != nil || watched.receipt.Replayed || watched.receipt.Run != watch.ExpectedRun ||
+			watched.receipt.Attempt != observed.Attempt || watched.receipt.CandidateDigest != expectedHash {
+			t.Fatalf("unexpected watcher receipt: %+v %v", watched.receipt, watched.err)
+		}
+		observer.Invalidate()
+		raw, err := command().Output()
+		var again domain.FollowResult
+		if err != nil || json.Unmarshal(raw, &again) != nil || !again.Replayed ||
+			!reflect.DeepEqual(watched.receipt.FollowReceipt, again.FollowReceipt) {
+			t.Fatalf("fresh watch did not return the same receipt: %s %v", raw, err)
+		}
+	case <-watchCtx.Done():
+		t.Fatal(watchCtx.Err())
+	}
+	if err := store.Pool.QueryRow(ctx, "SELECT count(*) FROM bean_follow_receipts WHERE revision=4").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("watcher persisted %d receipts: %v", count, err)
+	}
+	t.Log("real PostgreSQL and HTTP verified one selected delivery from an independent event-driven CLI process using a synthetic observer; restart replay retained the same receipt")
 }
