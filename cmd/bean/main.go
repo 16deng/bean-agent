@@ -61,6 +61,9 @@ func run(args []string) error {
 		}
 		return terminal.Shell()
 	}
+	if args[0] == "worker" {
+		return pairWorker(context.Background(), args[1:], os.Stdin, os.Stdout)
+	}
 	switch args[0] {
 	case "native-handshake":
 		if len(args) != 1 {
@@ -82,6 +85,9 @@ func run(args []string) error {
 		return errors.New("set BEAN_TOKEN for this client")
 	}
 	c := client.Client{Addr: a, Token: token}
+	if args[0] == "devices" {
+		return manageDevice(context.Background(), c, args[1:], os.Stdout)
+	}
 	if args[0] == "tui" {
 		if len(args) != 1 {
 			return errors.New("usage: bean tui")
@@ -437,4 +443,4 @@ func serve(a string) error {
 	return e
 }
 
-const clientUsage = usage + " | mcp | retry-result RUN ATTEMPT [--wait] | send-inputs RUN ATTEMPT | receive-inputs RUN ATTEMPT | " + projectMarkdownUsage
+const clientUsage = usage + " | mcp | retry-result RUN ATTEMPT [--wait] | send-inputs RUN ATTEMPT | receive-inputs RUN ATTEMPT | " + projectMarkdownUsage + " | " + deviceUsage
