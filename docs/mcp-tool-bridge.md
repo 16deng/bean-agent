@@ -1,0 +1,24 @@
+# 本地 MCP 工具桥
+
+`bean mcp` 使用标准输入和标准输出接收 MCP 消息。把它登记为本地 stdio 服务，可以让支持 MCP 的 CLI 在同一个 BeanAgent 控制端派工和查询结果。启动前由本机启动器设置 `BEAN_ADDR` 和当前主会话的 `BEAN_TOKEN`。凭据权限以控制端的当前记录为准。
+
+```json
+{
+  "mcpServers": {
+    "bean": {
+      "command": "/absolute/path/to/bean",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+如果客户端隔离了子进程环境，使用该客户端的环境变量传递功能或本机启动器注入这两个变量。把凭据保存在启动器的私有环境中。
+
+- `bean_delegate` 用获批计划的 `revision`、`sha256` 及本次调用的 `key` 创建 Run。丢失回复时，用相同的键和参数重试。返回的 `run_id` 可用于读取交付。
+- `bean_inbox` 列出当前身份可见的原讨论 Run。
+- `bean_get_run` 按 `run_id` 读取当前状态及可用交付。结果与 `bean delivery RUN` 使用同一个控制端入口。
+
+先从 BeanAgent 审批确切的计划版本，再让已接入的 CLI 派工。派工是异步的，结果由工作机会话完成后在原讨论读取。工作机执行和签收仍使用已有入口。
+
+用 `sh scripts/test-postgres.sh go test -count=1 -run '^TestMCP' ./cmd/bean` 可验证 stdio 协商、工具列表、审批、身份、幂等重放和同一讨论读回。该测试使用真实 BeanAgent CLI、控制端和临时 PostgreSQL。不同厂商 CLI 和模型完成同一任务的实测另见 [V1 台账](https://github.com/16deng/bean-agent/issues/47)。

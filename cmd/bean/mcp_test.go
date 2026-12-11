@@ -1,0 +1,152 @@
+//go:build linux || darwin
+
+package main
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+
+	"github.com/16deng/bean-agent/internal/client"
+	"github.com/16deng/bean-agent/internal/domain"
+)
+
+func TestMCPStdioHandshake(t *testing.T) {
+	replies := runMCP(t, "127.0.0.1:1", "synthetic",
+		"{",
+		`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`,
+		mcpInitialize,
+		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
+		`{"jsonrpc":"2.0","id":"list","method":"tools/list"}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"bean_approve"}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"bean_get_run","arguments":{"run_id":-1}}}`,
+	)
+	if len(replies) != 6 || replies[0].Error.Code != -32700 || replies[1].Error.Code != -32002 {
+		t.Fatalf("unexpected reply frames: %+v", replies)
+	}
+	if string(replies[2].ID) != `"init"` || !bytes.Contains(replies[2].Result, []byte(`"protocolVersion":"2024-11-05"`)) {
+		t.Fatalf("unexpected initialization: %s", replies[2].Result)
+	}
+	var list struct {
+		Tools []struct {
+			Name string
+		}
+	}
+	if err := json.Unmarshal(replies[3].Result, &list); err != nil ||
+		string(replies[3].ID) != `"list"` || len(list.Tools) != 3 ||
+		list.Tools[0].Name != "bean_delegate" || list.Tools[1].Name != "bean_inbox" || list.Tools[2].Name != "bean_get_run" {
+		t.Fatalf("unexpected tool list: %s", replies[3].Result)
+	}
+	if replies[4].Error.Code != -32602 {
+		t.Fatalf("unlisted tool returned: %+v", replies[4])
+	}
+	replies[5].check(t, string(domain.Invalid))
+}
+
+func TestMCPDispatchesOnlyApprovedPlan(t *testing.T) {
+	f := codingProject(t)
+	draft := f.call(f.main, "", "draft-code", "main")
+	hash := draft["sha256"].(string)
+	call := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"bean_delegate","arguments":{"revision":1,"sha256":"` + hash + `","key":"mcp-coding"}}}`
+	runMCP(t, f.addr, f.main, mcpInitialize, call)[1].check(t, string(domain.Unapproved))
+	f.call(f.owner, "", "approve", "1", hash)
+	runMCP(t, f.addr, f.worker, mcpInitialize, call)[1].check(t, string(domain.Denied))
+	wrong := strings.Replace(call, hash, domain.Hash(nil), 1)
+	runMCP(t, f.addr, f.main, mcpInitialize, wrong)[1].check(t, string(domain.Stale))
+	first := runMCP(t, f.addr, f.main, mcpInitialize, call)[1].check(t, "")
+	const getRun = `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"bean_get_run","arguments":{"run_id":1}}}`
+	replies := runMCP(t, f.addr, f.main, mcpInitialize, call,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"bean_inbox"}}`,
+		getRun,
+	)
+	if first["run_id"] != 1.0 || first["run_state"] != "queued" || replies[1].check(t, "")["run_id"] != first["run_id"] {
+		t.Fatalf("unexpected queue or replay result: %+v", first)
+	}
+	ids, ok := replies[2].check(t, "")["run_ids"].([]any)
+	if !ok || len(ids) != 1 || ids[0] != 1.0 || replies[3].check(t, "")["run_state"] != "queued" {
+		t.Fatalf("unexpected inbox or run: %+v", replies[2:])
+	}
+	runMCP(t, f.addr, f.worker, mcpInitialize, getRun)[1].check(t, string(domain.Denied))
+
+	worker := client.Client{Addr: f.addr, Token: f.worker}
+	var work domain.Work
+	if err := worker.Value(t.Context(), "POST", "/v1/runs/1/claim", nil, &work); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := worker.StartWork(t.Context(), work.Run, work.Attempt, work.InputHash); err != nil {
+		t.Fatal(err)
+	}
+	fix := bytes.Replace(work.Input, []byte("day > start && day <= next"), []byte("day >= start && day < next"), 1)
+	if _, err := worker.Report(t.Context(), work.Run, work.Attempt, domain.Hash(fix), fix); err != nil {
+		t.Fatal(err)
+	}
+	f.call(f.worker, "", "publish", "1")
+	delivered := runMCP(t, f.addr, f.main, mcpInitialize, getRun)[1].check(t, "")
+	if delivered["run_id"] != first["run_id"] || delivered["thread_id"] != first["thread_id"] ||
+		delivered["write_state"] != "written" || delivered["candidate_sha256"] != domain.Hash(fix) ||
+		delivered["actual_file"] != base64.StdEncoding.EncodeToString(fix) {
+		t.Fatalf("unexpected delivery: %+v", delivered)
+	}
+}
+
+const mcpInitialize = `{"jsonrpc":"2.0","id":"init","method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}`
+
+type mcpReply struct {
+	ID     json.RawMessage
+	Result json.RawMessage
+	Error  struct {
+		Code int
+	}
+}
+
+func runMCP(t *testing.T, addr, token string, frames ...string) []mcpReply {
+	t.Helper()
+	prog, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), prog, "mcp")
+	cmd.Env = []string{"BEAN_TEST_CLI=1", "BEAN_ADDR=" + addr, "BEAN_TOKEN=" + token}
+	cmd.Stdin = strings.NewReader(strings.Join(frames, "\n") + "\n")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("bean mcp: %v: %s", err, stderr.String())
+	}
+	decoder := json.NewDecoder(bytes.NewReader(out))
+	var replies []mcpReply
+	for {
+		var reply mcpReply
+		err := decoder.Decode(&reply)
+		if err == io.EOF {
+			return replies
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		replies = append(replies, reply)
+	}
+}
+
+func (reply mcpReply) check(t *testing.T, code string) map[string]any {
+	t.Helper()
+	var result struct {
+		Content []struct{ Type, Text string }
+		IsError bool
+	}
+	if err := json.Unmarshal(reply.Result, &result); err != nil || len(result.Content) != 1 ||
+		result.Content[0].Type != "text" || result.IsError != (code != "") {
+		t.Fatalf("unexpected tool response: %s", reply.Result)
+	}
+	var body map[string]any
+	if err := json.Unmarshal([]byte(result.Content[0].Text), &body); err != nil || (code != "" && body["error"] != code) {
+		t.Fatalf("want error %q, got %s", code, result.Content[0].Text)
+	}
+	return body
+}

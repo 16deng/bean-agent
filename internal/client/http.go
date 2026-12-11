@@ -32,6 +32,14 @@ func (c Client) call(ctx context.Context, method, path string, body any, wantSta
 }
 
 func (c Client) response(ctx context.Context, method, path string, body any, wantStatus int, status *int) (json.RawMessage, error) {
+	return c.request(ctx, method, path, body, wantStatus, "Bearer "+c.Token, true, status)
+}
+
+type replyStatus int
+
+func (s replyStatus) Error() string { return fmt.Sprintf("BeanAgent returned HTTP %d", int(s)) }
+
+func (c Client) request(ctx context.Context, method, path string, body any, wantStatus int, authorization string, exposeFault bool, status *int) (json.RawMessage, error) {
 	timeout := 10 * time.Second
 	if (method == "POST" || method == "PUT") && strings.HasPrefix(path, "/v1/runs/") && strings.HasSuffix(path, "/complete") {
 		timeout = 160 * time.Second
@@ -48,7 +56,9 @@ func (c Client) response(ctx context.Context, method, path string, body any, wan
 	if e != nil {
 		return nil, e
 	}
-	req.Header.Set("Authorization", "Bearer "+c.Token)
+	if authorization != "" {
+		req.Header.Set("Authorization", authorization)
+	}
 	req.Header.Set("Content-Type", "application/json")
 	res, e := httpClient.Do(req)
 	if e != nil {
@@ -57,6 +67,9 @@ func (c Client) response(ctx context.Context, method, path string, body any, wan
 	defer res.Body.Close()
 	if status != nil {
 		*status = res.StatusCode
+	}
+	if !exposeFault && res.StatusCode/100 != 2 {
+		return nil, replyStatus(res.StatusCode)
 	}
 	raw, e := io.ReadAll(io.LimitReader(res.Body, maxReply+1))
 	if res.StatusCode/100 != 2 {
@@ -112,12 +125,16 @@ func queued(raw []byte, sel domain.Selection) (d domain.Delivery, ok bool) {
 }
 
 // Report submits existing bytes once. On error the caller keeps its local copy.
-func (c Client) Report(ctx context.Context, run int, attempt, hash string, code []byte) (r domain.ResultReceipt, err error) {
+func (c Client) Report(ctx context.Context, run int, attempt, hash string, code []byte) (domain.ResultReceipt, error) {
+	return report(ctx, c.call, run, attempt, hash, code)
+}
+
+func report(ctx context.Context, call func(context.Context, string, string, any, int) (json.RawMessage, error), run int, attempt, hash string, code []byte) (r domain.ResultReceipt, err error) {
 	if run < 1 || !domain.ValidRequestKey(attempt) || len(code) == 0 || len(code) > domain.MaxReport || domain.Hash(code) != hash {
 		return r, domain.Invalid
 	}
 	path := fmt.Sprintf("/v1/runs/%d/attempts/%s/complete", run, attempt)
-	raw, err := c.call(ctx, "PUT", path, map[string]any{"candidate": code, "sha256": hash}, http.StatusOK)
+	raw, err := call(ctx, "PUT", path, map[string]any{"candidate": code, "sha256": hash}, http.StatusOK)
 	if err != nil {
 		return r, err
 	}
