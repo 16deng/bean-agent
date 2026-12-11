@@ -31,14 +31,21 @@ func WorktreeDiffFrom(wtPath, baseCommit string) (stat string, patch string, err
 	if ref == "" {
 		ref = "HEAD"
 	}
-	_ = exec.Command("git", "-C", wtPath, "add", "-N", ".").Run()
-	statOut, err := exec.Command("git", "-C", wtPath, "diff", "--stat", ref).Output()
-	if err != nil {
-		return "", "", fmt.Errorf("git diff --stat %s: %w", ref, err)
+	if err := exec.Command("git", "-C", wtPath, "add", "-N", ".").Run(); err != nil {
+		return "", "", fmt.Errorf("mark untracked delivery files: %w", err)
 	}
-	patchOut, err := exec.Command("git", "-C", wtPath, "diff", "--binary", ref).Output()
+	patchOut, err := exec.Command("git", "-C", wtPath, "diff", "--binary", "--no-ext-diff", "--no-textconv", ref).Output()
 	if err != nil {
 		return "", "", fmt.Errorf("git diff %s: %w", ref, err)
+	}
+	if len(patchOut) == 0 {
+		return "", "", nil
+	}
+	statCmd := exec.Command("git", "-C", wtPath, "apply", "--stat", "-")
+	statCmd.Stdin = strings.NewReader(string(patchOut))
+	statOut, err := statCmd.Output()
+	if err != nil {
+		return "", "", fmt.Errorf("read statistics from delivery patch: %w", err)
 	}
 	return strings.TrimRight(string(statOut), "\n"), string(patchOut), nil
 }

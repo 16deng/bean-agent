@@ -26,6 +26,7 @@ type Session struct {
 	Command    []string
 	Dir        string
 	Worktree   string
+	PlanID     string
 	BaseCommit string
 	VT         *VT
 

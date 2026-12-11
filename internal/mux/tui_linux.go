@@ -152,8 +152,10 @@ type muxApp struct {
 	commentTaskID   string
 	commentBuf      string
 	inspectTaskID   string
+	inspectSession  *Session
 	inspectDiffStat string
 	inspectPatch    string
+	inspectReady    bool
 	nextWorker      int
 	worktreeRoot    string
 	statusMsg       string
@@ -478,17 +480,22 @@ func (a *muxApp) handleSidebarInputLocked(data []byte) bool {
 
 func (a *muxApp) openTaskInspectLocked(sess *Session) {
 	a.inspectTaskID = sess.ID
+	a.inspectSession = sess
 	a.inspectDiffStat = ""
 	a.inspectPatch = ""
-	if sess.Worktree != "" {
+	a.inspectReady = false
+	a.focus = focusInspectTask
+	if task, ok := a.backend.TaskRecord(sess.ID); !ok || task.PlanID != sess.PlanID || sess.Worktree == "" || sess.BaseCommit == "" {
+		a.inspectDiffStat = "no patch from the current task attempt"
+	} else {
 		if stat, patch, err := WorktreeDiffFrom(sess.Worktree, sess.BaseCommit); err == nil {
 			a.inspectDiffStat = stat
 			a.inspectPatch = patch
+			a.inspectReady = true
 		} else {
 			a.inspectDiffStat = "diff error: " + err.Error()
 		}
 	}
-	a.focus = focusInspectTask
 }
 
 func (a *muxApp) handleCommentTaskInputLocked(data []byte) {
@@ -538,7 +545,8 @@ func (a *muxApp) handleCommentTaskInputLocked(data []byte) {
 
 func (a *muxApp) handleInspectTaskInputLocked(data []byte) {
 	rec, ok := a.backend.TaskRecord(a.inspectTaskID)
-	if !ok {
+	if !ok || a.inspectSession == nil || a.inspectSession.PlanID != rec.PlanID {
+		a.statusMsg = "task changed; reopen its current delivery"
 		a.focus = focusSidebar
 		return
 	}
@@ -565,19 +573,19 @@ func (a *muxApp) handleInspectTaskInputLocked(data []byte) {
 			a.statusMsg = rec.Task.ID + ": marked reviewed"
 		}
 	case "y", "a":
-		// Refresh live diff before accepting so we capture both uncommitted edits and worker commits.
-		for i := len(a.sessions) - 1; i >= 0; i-- {
-			s := a.sessions[i]
-			if s.ID == rec.Task.ID && s.Worktree != "" {
-				stat, patch, err := WorktreeDiffFrom(s.Worktree, s.BaseCommit)
-				if err != nil {
-					a.statusMsg = "diff error: " + err.Error()
-					return
-				}
-				a.inspectDiffStat = stat
-				a.inspectPatch = patch
-				break
-			}
+		if !a.inspectReady {
+			a.statusMsg = "no inspected patch; reopen the delivery"
+			return
+		}
+		sess := a.inspectSession
+		_, patch, err := WorktreeDiffFrom(sess.Worktree, sess.BaseCommit)
+		if err != nil {
+			a.statusMsg = "verify inspected patch: " + err.Error()
+			return
+		}
+		if patch != a.inspectPatch {
+			a.statusMsg = "delivery changed; reopen and inspect the new patch"
+			return
 		}
 		downstream, err := a.backend.AcceptTask(rec.Task.ID, a.inspectDiffStat, a.inspectPatch)
 		if err != nil {
@@ -703,7 +711,11 @@ func (a *muxApp) launchTasksLocked(planID string, tasks []DispatchTask) (int, er
 			RemoveTaskWorktree(a.dir, wtPath)
 			return launched, err
 		}
-		baseCommit, _ := WorktreeHead(wtPath)
+		baseCommit, err := WorktreeHead(wtPath)
+		if err != nil {
+			RemoveTaskWorktree(a.dir, wtPath)
+			return launched, err
+		}
 		argv := splitCommand(task.Worker)
 		reviewVal := "0"
 		if task.RequireReview {
@@ -723,6 +735,7 @@ func (a *muxApp) launchTasksLocked(planID string, tasks []DispatchTask) (int, er
 			return launched, err
 		}
 		sess.Worktree = wtPath
+		sess.PlanID = planID
 		sess.BaseCommit = baseCommit
 		a.sessions = append(a.sessions, sess)
 		_ = a.backend.MarkTaskRunning(task.ID)

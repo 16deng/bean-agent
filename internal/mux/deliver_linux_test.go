@@ -203,6 +203,65 @@ func TestMuxTUIDeliveryLandsCodeAndReportsSummaryToMain(t *testing.T) {
 	}
 }
 
+func TestMuxDeliveryRequiresReopeningAfterWorkerChangesPatch(t *testing.T) {
+	repo := initTestGitRepo(t)
+	workerTree, err := CreateTaskWorktree(repo, t.TempDir(), "api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { RemoveTaskWorktree(repo, workerTree) })
+	base, err := WorktreeHead(workerTree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := NewMemoryDispatchBackend()
+	plan, err := backend.SubmitPlan(DispatchPlan{
+		Goal: "Deliver file", Tasks: []DispatchTask{{ID: "api", Title: "Create file", Brief: "write file", Worker: "/bin/sh"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := backend.ApprovePlan(plan.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := backend.MarkTaskRunning("api"); err != nil {
+		t.Fatal(err)
+	}
+	worker, err := StartSession("api", "api", "worker", workerTree, []string{"/bin/sh"}, 24, 80, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(worker.Close)
+	worker.Worktree, worker.PlanID, worker.BaseCommit = workerTree, plan.ID, base
+	app := &muxApp{dir: repo, rows: 24, cols: 80, backend: backend, sessions: []*Session{worker}}
+	path := filepath.Join(workerTree, "deliver.txt")
+	if err := os.WriteFile(path, []byte("visible A\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	app.openTaskInspectLocked(worker)
+	if !strings.Contains(app.inspectPatch, "visible A") {
+		t.Fatal("expected the first patch to appear on the inspection page")
+	}
+	if err := os.WriteFile(path, []byte("unseen B\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	app.handleInspectTaskInputLocked([]byte("y"))
+	if task, _ := backend.TaskRecord("api"); task.Phase != TaskRunning || len(backend.Deliveries()) != 0 {
+		t.Fatalf("stale inspection accepted a replacement patch: phase=%s status=%q", task.Phase, app.statusMsg)
+	}
+	if _, err := os.Stat(filepath.Join(repo, "deliver.txt")); !os.IsNotExist(err) {
+		t.Fatalf("the rejected patch changed the target worktree: %v", err)
+	}
+	app.openTaskInspectLocked(worker)
+	app.handleInspectTaskInputLocked([]byte("y"))
+	if got, err := os.ReadFile(filepath.Join(repo, "deliver.txt")); err != nil || string(got) != "unseen B\n" {
+		t.Fatalf("checking the replacement did not deliver it: %q, %v", got, err)
+	}
+	if receipts := backend.Deliveries(); len(receipts) != 1 {
+		t.Fatalf("want one receipt after inspecting the replacement, got %d", len(receipts))
+	}
+}
+
 func TestDeliverPatchSafelyProtectsRenameSourceAndNonASCIIDirtyFiles(t *testing.T) {
 	repo := initTestGitRepo(t)
 	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("alpha\n"), 0600); err != nil {
@@ -277,4 +336,3 @@ func TestDeliverPatchSafelyProtectsRenameSourceAndNonASCIIDirtyFiles(t *testing.
 		t.Fatalf("dirty non-ASCII file 中文.txt was modified: %q %v", string(gotUTF8), err)
 	}
 }
-
