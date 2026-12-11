@@ -17,8 +17,8 @@ func (c Client) DelegateWorkflowReview(ctx context.Context, projectID string, r 
 	}
 	path := "/v2/projects/" + url.PathEscape(projectID) + "/plans/" + strconv.Itoa(r.Revision) +
 		"/issues/" + url.PathEscape(r.IssueKey) + "/review-requests/" + url.PathEscape(r.IdempotencyKey)
-	raw, err := c.call(ctx, http.MethodPut, path, map[string]string{
-		"digest": r.Digest, "delivery_id": r.DeliveryID, "delivery_digest": r.DeliveryDigest,
+	raw, err := c.call(ctx, http.MethodPut, path, domain.WorkflowReviewSelection{
+		PlanDigest: r.Digest, DeliveryID: r.DeliveryID, DeliveryDigest: r.DeliveryDigest,
 	}, http.StatusOK)
 	if err != nil {
 		return domain.WorkflowReviewReceipt{}, err

@@ -122,6 +122,17 @@ func TestRD02WorkflowReviewHTTP(t *testing.T) {
 	if res.StatusCode != http.StatusForbidden {
 		t.Fatalf("Device dispatch got HTTP %d", res.StatusCode)
 	}
+	for _, field := range []string{
+		`"digest":"` + request.Digest + `"`,
+		`"delivery_id":"` + request.DeliveryID + `"`,
+		`"delivery_digest":"` + request.DeliveryDigest + `"`,
+		`"Delivery_ID":"` + request.DeliveryID + `"`,
+	} {
+		ambiguous := string(body[:len(body)-1]) + "," + field + "}"
+		if _, err := owner.Call(ctx, http.MethodPut, path, json.RawMessage(ambiguous)); !errors.Is(err, domain.Invalid) {
+			t.Fatalf("review with repeated or unknown field: got %v, want %v", err, domain.Invalid)
+		}
+	}
 	invalid := request
 	invalid.DeliveryDigest = strings.Repeat("d", 64)
 	expect(invalid, domain.Stale)

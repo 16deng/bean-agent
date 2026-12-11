@@ -17,11 +17,7 @@ func (h handler) delegateWorkflowReview(w http.ResponseWriter, r *http.Request, 
 	if err != nil {
 		return nil, err
 	}
-	var body struct {
-		PlanDigest     string `json:"digest"`
-		DeliveryID     string `json:"delivery_id"`
-		DeliveryDigest string `json:"delivery_digest"`
-	}
+	var body domain.WorkflowReviewSelection
 	if err := input(w, r, &body); err != nil {
 		return nil, err
 	}

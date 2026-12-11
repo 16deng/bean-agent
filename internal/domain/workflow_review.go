@@ -2,6 +2,23 @@ package domain
 
 import "encoding/json"
 
+type WorkflowReviewSelection struct {
+	PlanDigest     string `json:"digest"`
+	DeliveryID     string `json:"delivery_id"`
+	DeliveryDigest string `json:"delivery_digest"`
+}
+
+func (s *WorkflowReviewSelection) UnmarshalJSON(raw []byte) error {
+	var selection WorkflowReviewSelection
+	if err := decodeWorkflowFields(raw, map[string]any{
+		"digest": &selection.PlanDigest, "delivery_id": &selection.DeliveryID, "delivery_digest": &selection.DeliveryDigest,
+	}); err != nil || !ValidDigest(selection.PlanDigest) || !ValidRequestKey(selection.DeliveryID) || !ValidDigest(selection.DeliveryDigest) {
+		return Invalid
+	}
+	*s = selection
+	return nil
+}
+
 type WorkflowReviewRequest struct {
 	WorkflowRunRequest
 	DeliveryID     string `json:"delivery_id"`
