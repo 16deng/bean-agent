@@ -14,6 +14,7 @@ import (
 
 	"github.com/16deng/bean-agent/internal/client"
 	"github.com/16deng/bean-agent/internal/domain"
+	"github.com/16deng/bean-agent/internal/store/postgres"
 )
 
 func TestDeliveryDecisionCheckpoints(t *testing.T) {
@@ -21,8 +22,9 @@ func TestDeliveryDecisionCheckpoints(t *testing.T) {
 	const blockedDir = "docs/aw/work/checkpoints"
 	const handNote = "owner's original note occupying the output directory\n"
 	const comment = "synthetic private discussion text"
-	const reason = "Use direct half-open bounds."
-	const evidence = "Inspect the A source.\nVerify the bounds with the same tests."
+	const evidencePrefix = "Inspect the source and verify direct bounds.\n~~~\n"
+	reason := strings.Repeat("\\", 2000)
+	evidence := evidencePrefix + strings.Repeat("\\", 2000-len(evidencePrefix))
 	put(t, f.root, blockedDir, handNote)
 	f.call(f.main, "", "comment", comment)
 	planSHA := f.call(f.main, "", "draft-code", "main", "--review-owner")["sha256"].(string)
@@ -121,10 +123,13 @@ func TestDeliveryDecisionCheckpoints(t *testing.T) {
 	}
 	read(approval)
 	_, ret := read(returned)
-	for _, want := range []string{fmt.Sprintf("Issue %d · Run 1 · Attempt %s", issue, attemptA), hashA, "bean review-status 1", strconv.Quote(reason), strconv.Quote(evidence)} {
+	for _, want := range []string{fmt.Sprintf("Issue %d · Run 1 · Attempt %s", issue, attemptA), hashA, "bean review-status 1"} {
 		if !strings.Contains(ret, want) || strings.Contains(ret, hashB) {
 			t.Fatalf("returned checkpoint must identify A and its exact review: expected %q in %q", want, ret)
 		}
+	}
+	if checkpointLiteral(t, ret, "Review reason") != reason || checkpointLiteral(t, ret, "Review evidence") != evidence {
+		t.Fatal("checkpoint changed the reviewer's literal text")
 	}
 	signPath, sign := read(signed)
 	if !strings.Contains(sign, fmt.Sprintf("Issue %d · Run 2 · Attempt %s", issue, attemptB)) || !strings.Contains(sign, hashB) || strings.Contains(sign, hashA) || !strings.Contains(sign, "bean delivery 2") {
@@ -145,4 +150,88 @@ func TestDeliveryDecisionCheckpoints(t *testing.T) {
 	if status := f.call(f.main, "", "status"); status["run_count"] != 2.0 || status["approval_count"] != 1.0 {
 		t.Fatal("checkpoint recovery altered workflow state", status)
 	}
+}
+
+func TestOriginalReportCheckpointsKeepSignedBytes(t *testing.T) {
+	f := titleProject(t)
+	const blockedDir = "docs/aw/work/checkpoints"
+	const prefix = "# Original\n\n"
+	put(t, f.root, domain.Report, prefix+strings.Repeat("~", domain.MaxReport-len(prefix)))
+	put(t, f.root, blockedDir, "keep the original note\n")
+	var signed [2][]byte
+	for i, title := range []string{"Reviewed", "Followed"} {
+		id := strconv.Itoa(i + 1)
+		plan := f.call(f.main, "", "draft", title, "main")["sha256"].(string)
+		f.call(f.owner, "", "approve", id, plan)
+		f.call(f.main, "", "delegate", id, plan)
+		f.call(f.worker, "artifact_pending", "fixture-worker", id)
+		body, err := os.ReadFile(filepath.Join(f.root, domain.CandidateFile(i+1)))
+		if err != nil || len(body) != domain.MaxReport {
+			t.Fatalf("unexpected candidate size %d: %v", len(body), err)
+		}
+		signed[i] = body
+		put(t, f.root, domain.Report, string(body))
+		f.call(f.worker, "", "publish", id)
+		accepted := f.call(f.main, "", "accept", id, domain.Hash(body))
+		if accepted["actual_path"] != domain.Report || accepted["accepted_sha256"] != domain.Hash(body) {
+			t.Fatal("unexpected original-path acceptance", accepted)
+		}
+	}
+	if bytes.Equal(signed[0], signed[1]) {
+		t.Fatal("original-path versions should differ")
+	}
+	c := client.Client{Addr: f.addr, Token: f.owner}
+	p, err := c.Events(t.Context(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var accepted []domain.DiscussionEvent
+	for _, event := range p.Events {
+		if event.Kind == "accepted" {
+			accepted = append(accepted, event)
+		}
+	}
+	if len(accepted) != 2 || accepted[0].Run != 1 || accepted[1].Run != 2 {
+		t.Fatal("missing exact acceptance events", accepted)
+	}
+	db, err := postgres.Open(t.Context(), f.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var approvals, total int
+	if err = db.Pool.QueryRow(t.Context(), `SELECT (SELECT count(*) FROM bean_approval_checkpoints),
+		(SELECT count(*) FROM bean_checkpoints)`).Scan(&approvals, &total); err != nil || approvals != 2 || total != 4 {
+		t.Fatalf("unexpected old and current writer queues: %d, %d (%v)", approvals, total, err)
+	}
+	f.stop()
+	if err := os.Rename(filepath.Join(f.root, blockedDir), filepath.Join(f.root, "preserved.md")); err != nil {
+		t.Fatal(err)
+	}
+	f.start()
+	for i, event := range accepted {
+		w := waitCheckpoint(t, f, strconv.FormatInt(event.Seq, 10), "written", "")
+		path := filepath.Join(f.root, w["path"].(string))
+		body, err := os.ReadFile(path)
+		if err != nil || len(body) <= domain.MaxReport || domain.Hash(body) != w["sha256"] {
+			t.Fatalf("incorrect large checkpoint for Run %d: %v", event.Run, err)
+		}
+		text := string(body)
+		if !strings.Contains(text, "[Signed report snapshot](#signed-report-snapshot)") || !strings.Contains(text, domain.Hash(signed[i])) || checkpointLiteral(t, text, "Signed report snapshot") != string(signed[i]) {
+			t.Fatalf("checkpoint did not retain the signed version for Run %d", event.Run)
+		}
+	}
+	fileIs(t, f.root, domain.Report, string(signed[1]))
+	fileIs(t, f.root, "preserved.md", "keep the original note\n")
+}
+
+func checkpointLiteral(t *testing.T, body, heading string) string {
+	t.Helper()
+	_, section, exists := strings.Cut(body, "\n## "+heading+"\n\n")
+	fence, contents, open := strings.Cut(section, "\n")
+	literal, _, closed := strings.Cut(contents, "\n"+fence+"\n")
+	if !exists || !open || !closed || len(fence) < 3 || strings.Trim(fence, "~") != "" {
+		t.Fatalf("missing literal Markdown block for %s", heading)
+	}
+	return literal
 }

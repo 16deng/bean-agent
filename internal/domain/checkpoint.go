@@ -1,5 +1,8 @@
 package domain
 
+// MaxCheckpoint allows room for a full report and its literal Markdown fence.
+const MaxCheckpoint = 32 * 1024
+
 // Checkpoint is the write receipt for a decision in the original discussion.
 type Checkpoint struct {
 	Seq      int64  `json:"event_seq"`
