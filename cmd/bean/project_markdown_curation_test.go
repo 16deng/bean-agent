@@ -42,17 +42,19 @@ func TestCuratedProjectMarkdownProvenance(t *testing.T) {
 	w := start(1)
 	const original = "# Observations\r\n\r\nORIGINAL_WORK_RECORD_ONLY\r\n"
 	const curated = "# 月份边界\r\n\r\n下个月第一天归入下个月。"
-	in := domain.WorkNoteInput{InputDigest: w.InputHash, Digest: domain.Hash([]byte(original)), Markdown: []byte(original)}
-	appendNote := func(key string) domain.WorkNoteRef {
+	appendNote := func(w domain.Work, key string) domain.WorkNoteRef {
 		t.Helper()
+		in := domain.WorkNoteInput{InputDigest: w.InputHash, Digest: domain.Hash([]byte(original)), Markdown: []byte(original)}
 		n, err := worker.AppendWorkNote(ctx, w.Run, w.Attempt, key, in)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return n
 	}
-	first, second := appendNote("observations"), appendNote("same-text")
-	if first.ID == second.ID || first.Digest != second.Digest || first.Attempt != w.Attempt {
+	first := appendNote(w, "observations")
+	f.call(f.main, "", "delegate", "1", scope.Digest)
+	second := appendNote(start(2), "same-text")
+	if first.ID == second.ID || first.Digest != second.Digest || first.Attempt != w.Attempt || first.Issue == second.Issue || first.Run == second.Run || first.Attempt == second.Attempt {
 		t.Fatal("invalid work record fixture", first, second)
 	}
 	makeReq := func(expected int, note domain.WorkNoteRef) domain.ProjectMarkdownCuration {
@@ -72,7 +74,7 @@ func TestCuratedProjectMarkdownProvenance(t *testing.T) {
 		}
 	}
 	otherIssue := req
-	otherIssue.Source.Issue++
+	otherIssue.Source.Issue = second.Issue
 	otherDigest := req
 	otherDigest.Source.Digest = domain.Hash([]byte("other work"))
 	for _, wrong := range []domain.ProjectMarkdownCuration{otherIssue, otherDigest} {
@@ -145,7 +147,7 @@ func TestCuratedProjectMarkdownProvenance(t *testing.T) {
 	}
 	f.call(f.owner, "", "approve", "2", draft["sha256"].(string))
 	f.call(f.main, "", "delegate", "2", draft["sha256"].(string))
-	reader := start(2)
+	reader := start(3)
 	if reader.KnowledgeSource == nil || *reader.KnowledgeSource != selected {
 		t.Fatal("claim lost the curated version receipt", reader.KnowledgeSource)
 	}
