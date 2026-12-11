@@ -40,19 +40,27 @@ func (c Client) DelegateWorkflowRun(ctx context.Context, projectID string, r dom
 		return domain.WorkflowRunReceipt{}, invalidReply
 	}
 
-	receipt.UpstreamDeliveries = make([]domain.WorkflowUpstreamDelivery, len(upstream))
+	receipt.UpstreamDeliveries, err = decodeWorkflowUpstreamDeliveries(upstream)
+	if err != nil {
+		return domain.WorkflowRunReceipt{}, err
+	}
+	return receipt, nil
+}
+
+func decodeWorkflowUpstreamDeliveries(upstream []json.RawMessage) ([]domain.WorkflowUpstreamDelivery, error) {
+	deliveries := make([]domain.WorkflowUpstreamDelivery, len(upstream))
 	seen := make(map[string]bool, len(upstream))
 	for i, rawDelivery := range upstream {
-		delivery := &receipt.UpstreamDeliveries[i]
+		delivery := &deliveries[i]
 		if !exactFields(rawDelivery, map[string]any{
 			"issue_key": &delivery.IssueKey, "delivery_id": &delivery.DeliveryID, "delivery_digest": &delivery.Digest,
 		}) || !domain.ValidRequestKey(delivery.IssueKey) || seen[delivery.IssueKey] ||
 			!domain.ValidRequestKey(delivery.DeliveryID) || !domain.ValidDigest(delivery.Digest) {
-			return domain.WorkflowRunReceipt{}, invalidReply
+			return nil, invalidReply
 		}
 		seen[delivery.IssueKey] = true
 	}
-	return receipt, nil
+	return deliveries, nil
 }
 
 func validWorkflowID(id, prefix string) bool {
