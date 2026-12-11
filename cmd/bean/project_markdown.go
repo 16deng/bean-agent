@@ -13,15 +13,43 @@ import (
 	"github.com/16deng/bean-agent/internal/store/postgres"
 )
 
-const projectMarkdownUsage = "knowledge save NAME EXPECTED_VERSION | knowledge read NAME VERSION SHA256"
+const projectMarkdownUsage = "knowledge save NAME EXPECTED_VERSION | knowledge history NAME [BEFORE_VERSION] | knowledge read NAME VERSION SHA256"
 
 func projectMarkdown(ctx context.Context, c client.Client, args []string, stdin io.Reader, stdout io.Writer) error {
-	if len(args) < 3 || !domain.ValidProjectMarkdownAlias(args[1]) {
+	if len(args) < 2 || !domain.ValidProjectMarkdownAlias(args[1]) {
 		return errors.New("usage: bean " + projectMarkdownUsage + " (NAME: lowercase ASCII letter followed by up to 63 lowercase letters, digits, underscores or hyphens)")
 	}
 	alias := args[1]
 	path := "/v1/threads/ledger/project-markdown/" + alias
 	switch {
+	case args[0] == "history" && (len(args) == 2 || len(args) == 3):
+		path += "/history"
+		var before int
+		if len(args) == 3 {
+			var err error
+			before, err = postgres.Revision(args[2])
+			if err != nil {
+				return err
+			}
+			path += "?before=" + strconv.Itoa(before)
+		}
+		var page domain.ProjectMarkdownHistory
+		if err := c.Value(ctx, "GET", path, nil, &page); err != nil {
+			return err
+		}
+		if page.Versions == nil || len(page.Versions) > domain.ProjectMarkdownPageSize {
+			return errors.New("invalid Markdown history page")
+		}
+		for _, receipt := range page.Versions {
+			if receipt.Validate() != nil || receipt.Alias != alias || (before != 0 && receipt.Version >= before) {
+				return errors.New("invalid Markdown history receipt")
+			}
+			before = receipt.Version
+		}
+		if page.NextBefore != 0 && (len(page.Versions) != domain.ProjectMarkdownPageSize || page.NextBefore != before) {
+			return errors.New("invalid Markdown history cursor")
+		}
+		return json.NewEncoder(stdout).Encode(page)
 	case args[0] == "save" && len(args) == 3:
 		expected, err := strconv.Atoi(args[2])
 		if err != nil || expected < 0 || expected >= domain.MaxProjectMarkdownVersion {

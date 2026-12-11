@@ -25,7 +25,7 @@ import (
 	"github.com/16deng/bean-agent/internal/workbench"
 )
 
-const usage = "bean shell | tui | serve | draft TITLE main|owner [version] | draft-code main|owner [--knowledge-stdin|--review-owner] | show REV | approve REV SHA256 | live-code REV SHA256 [--scripted] | main | handoff EPOCH NAME < NEW_TOKEN | comment TEXT | delegate REV SHA256 [--key KEY] | review-input RUN ATTEMPT SHA | review RUN ATTEMPT SHA VERDICT REASON EVIDENCE | review-status RUN | rework RUN ATTEMPT SHA | review-versions RUN | status | events [AFTER] | desk | comments | native-sessions [LAUNCH_ID] | native-run --cli LABEL -- /absolute/program [args...] | native-handshake | inbox | delivery RUN | conflicts RUN | conflict RUN ATTEMPT SHA256 | open RUN | diff RUN | knowledge-open REV SHA256 | export RUN ISSUE ATTEMPT REV SHA256 OUTDIR | rehearse RUN ISSUE ATTEMPT REV SHA256 REPO COMMIT PARENT | accept RUN SHA256 | publish RUN | fixture-main REV SHA256 | fixture-worker RUN"
+const usage = "bean shell | tui | serve | draft TITLE main|owner [version] | draft-code main|owner [--knowledge-stdin|--review-owner|--knowledge-version NAME VERSION SHA256 [--review-owner]] | show REV | approve REV SHA256 | live-code REV SHA256 [--scripted] | main | handoff EPOCH NAME < NEW_TOKEN | comment TEXT | delegate REV SHA256 [--key KEY] | review-input RUN ATTEMPT SHA | review RUN ATTEMPT SHA VERDICT REASON EVIDENCE | review-status RUN | rework RUN ATTEMPT SHA | review-versions RUN | status | events [AFTER] | desk | comments | native-sessions [LAUNCH_ID] | native-run --cli LABEL -- /absolute/program [args...] | native-handshake | inbox | delivery RUN | conflicts RUN | conflict RUN ATTEMPT SHA256 | open RUN | diff RUN | knowledge-open REV SHA256 | export RUN ISSUE ATTEMPT REV SHA256 OUTDIR | rehearse RUN ISSUE ATTEMPT REV SHA256 REPO COMMIT PARENT | accept RUN SHA256 | publish RUN | fixture-main REV SHA256 | fixture-worker RUN"
 
 func main() {
 	if e := run(os.Args[1:]); e != nil {
@@ -258,6 +258,22 @@ func request(args []string) (string, string, any, error) {
 			return "PUT", fmt.Sprintf("/v1/runs/%d/attempts/%s/lost", id, args[2]), nil, nil
 		}
 	case "draft-code":
+		if (len(args) == 6 || len(args) == 7) && args[2] == "--knowledge-version" {
+			version, err := postgres.Revision(args[4])
+			source := domain.ProjectMarkdownReceipt{Alias: args[3], Version: version, Digest: args[5]}
+			spec := domain.CodingSpec(args[1])
+			if len(args) == 7 {
+				if args[6] != "--review-owner" {
+					return "", "", nil, domain.Invalid
+				}
+				spec.Reviewer = "owner"
+			}
+			if err != nil || source.Validate() != nil || spec.Validate() != nil {
+				return "", "", nil, domain.Invalid
+			}
+			path := fmt.Sprintf("/v1/threads/ledger/project-markdown/%s/%d/%s/draft", source.Alias, source.Version, source.Digest)
+			return "POST", path, map[string]string{"acceptor": spec.Acceptor, "reviewer": spec.Reviewer}, nil
+		}
 		if len(args) == 3 && args[2] == "--review-owner" {
 			spec := domain.CodingSpec(args[1])
 			spec.Reviewer = "owner"
