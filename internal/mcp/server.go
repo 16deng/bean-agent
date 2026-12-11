@@ -153,6 +153,11 @@ var tools = []tool{
 			"run_id": {"integer", "The run ID returned by delegation or the inbox."},
 		},
 	}},
+	{"bean_events", "Read one page of event identifiers from the original discussion.", objectSchema{
+		Type: "object", Required: []string{"after"}, Properties: map[string]schema{
+			"after": {"string", "Decimal cursor as an exact string. Use 0 initially or the previous page's next_after."},
+		},
+	}},
 }
 
 func callTool(ctx context.Context, c client.Client, name string, raw json.RawMessage) (any, *rpcError) {
@@ -183,6 +188,18 @@ func callTool(ctx context.Context, c client.Client, name string, raw json.RawMes
 			return toolError(domain.Invalid), nil
 		}
 		value, err = c.Call(ctx, http.MethodGet, fmt.Sprintf("%s/%d", inbox, a.Run), nil)
+	case "bean_events":
+		var a struct {
+			After string `json:"after"`
+		}
+		if !decodeArguments(raw, &a) {
+			return toolError(domain.Invalid), nil
+		}
+		after, cursorErr := domain.ParseEventCursor(a.After)
+		if cursorErr != nil {
+			return toolError(cursorErr), nil
+		}
+		value, err = c.Events(ctx, after)
 	default:
 		return nil, &rpcError{-32602, "unknown tool"}
 	}

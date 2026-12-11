@@ -18,6 +18,7 @@
 - `bean_delegate` 用获批计划的 `revision`、`sha256` 及本次调用的 `key` 创建 Run。丢失回复时，用相同的键和参数重试。返回的 `run_id` 可用于读取交付。
 - `bean_inbox` 列出当前身份可见的原讨论 Run。
 - `bean_get_run` 按 `run_id` 读取当前状态及可用交付。结果与 `bean delivery RUN` 使用同一个控制端入口。
+- `bean_events` 分页读取原讨论的事件标识。首次传入字符串 `"0"` 作为 `after`，之后保存并原样使用上一页 `next_after` 的十进制字符串。收到 `more_events` 时继续翻页。交付事件中的 `run_id` 可以传给 `bean_get_run`。事件页只含标识和类型。
 
 先从 BeanAgent 审批确切的计划版本，再让已接入的 CLI 派工。派工是异步的，结果由工作机会话完成后在原讨论读取。工作机执行和签收仍使用已有入口。
 

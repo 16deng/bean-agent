@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -38,8 +39,9 @@ func TestMCPStdioHandshake(t *testing.T) {
 		}
 	}
 	if err := json.Unmarshal(replies[3].Result, &list); err != nil ||
-		string(replies[3].ID) != `"list"` || len(list.Tools) != 3 ||
-		list.Tools[0].Name != "bean_delegate" || list.Tools[1].Name != "bean_inbox" || list.Tools[2].Name != "bean_get_run" {
+		string(replies[3].ID) != `"list"` || len(list.Tools) != 4 ||
+		list.Tools[0].Name != "bean_delegate" || list.Tools[1].Name != "bean_inbox" ||
+		list.Tools[2].Name != "bean_get_run" || list.Tools[3].Name != "bean_events" {
 		t.Fatalf("unexpected tool list: %s", replies[3].Result)
 	}
 	if replies[4].Error.Code != -32602 {
@@ -92,6 +94,63 @@ func TestMCPDispatchesOnlyApprovedPlan(t *testing.T) {
 		delivered["actual_file"] != base64.StdEncoding.EncodeToString(fix) {
 		t.Fatalf("unexpected delivery: %+v", delivered)
 	}
+}
+
+func TestMCPEventsResumeAfterRestart(t *testing.T) {
+	f := titleProject(t)
+	const privateComment = "synthetic comment text excluded from the event feed"
+	eventFrame := func(cursor string) string {
+		return `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"bean_events","arguments":{"after":` + strconv.Quote(cursor) + `}}}`
+	}
+	pageAfter := func(cursor string) domain.EventPage {
+		t.Helper()
+		reply := runMCP(t, f.addr, f.main, mcpInitialize, eventFrame(cursor))[1]
+		if bytes.Contains(reply.Result, []byte(privateComment)) {
+			t.Fatal("event read disclosed comment text")
+		}
+		raw, err := json.Marshal(reply.check(t, ""))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var page domain.EventPage
+		if err := json.Unmarshal(raw, &page); err != nil {
+			t.Fatal(err)
+		}
+		return page
+	}
+	f.call(f.owner, "", "comment", privateComment)
+	first := pageAfter("0")
+	if first.Thread != domain.Thread || len(first.Events) != 1 || first.Events[0].Kind != "comment" ||
+		first.Events[0].Seq != first.NextAfter || first.More {
+		t.Fatalf("unexpected first page: %+v", first)
+	}
+	f.stop()
+	f.start()
+	f.call(f.owner, "", "comment", privateComment)
+	second := pageAfter(strconv.FormatInt(first.NextAfter, 10))
+	if len(second.Events) != 1 || second.Events[0].Kind != "comment" || second.Events[0].Seq != first.NextAfter+1 ||
+		second.NextAfter != second.Events[0].Seq || second.More {
+		t.Fatalf("unexpected resumed page: %+v", second)
+	}
+	cursor := strconv.FormatInt(second.NextAfter, 10)
+	end := pageAfter(cursor)
+	if end.Events == nil || len(end.Events) != 0 || end.NextAfter != second.NextAfter || end.More {
+		t.Fatalf("unexpected final page: %+v", end)
+	}
+	runMCP(t, f.addr, f.worker, mcpInitialize, eventFrame(cursor))[1].check(t, string(domain.Denied))
+	for _, bad := range []string{"", "-1", "9223372036854775808"} {
+		runMCP(t, f.addr, f.main, mcpInitialize, eventFrame(bad))[1].check(t, string(domain.Invalid))
+	}
+	hash := plan(t, f, true)
+	f.call(f.main, "", "delegate", "1", hash)
+	f.call(f.worker, "", "fixture-worker", "1")
+	page := pageAfter(cursor)
+	for _, event := range page.Events {
+		if event.Kind == "delivered" && event.Run == 1 {
+			return
+		}
+	}
+	t.Fatalf("missing delivered event for Run 1: %+v", page)
 }
 
 const mcpInitialize = `{"jsonrpc":"2.0","id":"init","method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}`
