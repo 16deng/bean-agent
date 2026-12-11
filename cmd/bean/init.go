@@ -52,16 +52,17 @@ func initProject(ctx context.Context, c client.Client, args []string, out io.Wri
 	if err != nil {
 		return err
 	}
+	worktree, err := os.Stat(absDir)
+	if err != nil {
+		return err
+	}
 	toplevel, err := gitOutput(ctx, absDir, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return fmt.Errorf("not a git repository: %s", absDir)
 	}
-	commonDir, err := gitOutput(ctx, absDir, "rev-parse", "--git-common-dir")
+	commonDir, err := gitCommonDir(ctx, absDir)
 	if err != nil {
 		return fmt.Errorf("could not locate git common directory: %w", err)
-	}
-	if !filepath.IsAbs(commonDir) {
-		commonDir = filepath.Clean(filepath.Join(absDir, commonDir))
 	}
 	root, err := os.OpenRoot(commonDir)
 	if err != nil {
@@ -79,6 +80,10 @@ func initProject(ctx context.Context, c client.Client, args []string, out io.Wri
 	}
 	defer unlock()
 
+	verifyRepository := func() error { return verifyProjectRepository(ctx, absDir, worktree, gitDir) }
+	if err := verifyRepository(); err != nil {
+		return err
+	}
 	commit, err := gitOutput(ctx, absDir, "rev-parse", "--verify", "HEAD")
 	if err != nil || !domain.ValidGitCommit(commit) {
 		return fmt.Errorf("git repository has no commits yet: %s", toplevel)
@@ -96,7 +101,7 @@ func initProject(ctx context.Context, c client.Client, args []string, out io.Wri
 	if err != nil {
 		return err
 	}
-	if err := verifyProjectDirectory(gitDir, commonDir); err != nil {
+	if err := verifyRepository(); err != nil {
 		return err
 	}
 	name := strings.TrimSpace(nameOverride)
@@ -142,7 +147,10 @@ func initProject(ctx context.Context, c client.Client, args []string, out io.Wri
 		switch {
 		case errors.Is(err, domain.Denied), errors.Is(err, domain.Invalid), errors.Is(err, domain.Fault("unauthenticated")):
 			if fresh {
-				if verifyErr := verifyProjectInit(root, gitDir, pending); verifyErr != nil {
+				if verifyErr := verifyRepository(); verifyErr != nil {
+					return errors.Join(err, verifyErr)
+				}
+				if verifyErr := verifyPendingProjectInit(root, pending); verifyErr != nil {
 					return errors.Join(err, verifyErr)
 				}
 				if cleanupErr := root.Remove(projectBindingFile); cleanupErr != nil {
@@ -159,7 +167,10 @@ func initProject(ctx context.Context, c client.Client, args []string, out io.Wri
 			return fmt.Errorf("project registration pending, rerun bean init to recover it: %w", err)
 		}
 	}
-	if err := verifyProjectInit(root, gitDir, pending); err != nil {
+	if err := verifyRepository(); err != nil {
+		return err
+	}
+	if err := verifyPendingProjectInit(root, pending); err != nil {
 		return err
 	}
 	if err := writeProjectMarker(root, gitDir, pending.Binding, false); err != nil {
@@ -168,22 +179,28 @@ func initProject(ctx context.Context, c client.Client, args []string, out io.Wri
 	return json.NewEncoder(out).Encode(proj)
 }
 
-func verifyProjectDirectory(held *os.File, path string) error {
+func verifyProjectRepository(ctx context.Context, path string, worktree os.FileInfo, held *os.File) error {
+	changed := errors.New("Git repository changed during initialization; rerun bean init from the original repository")
+	currentWorktree, err := os.Stat(path)
+	if err != nil || !os.SameFile(worktree, currentWorktree) {
+		return changed
+	}
+	gitDir, err := gitCommonDir(ctx, path)
+	if err != nil {
+		return changed
+	}
 	original, err := held.Stat()
 	if err != nil {
 		return err
 	}
-	current, err := os.Stat(path)
+	current, err := os.Stat(gitDir)
 	if err != nil || !os.SameFile(original, current) {
-		return errors.New("Git common directory changed during initialization; rerun bean init from the original repository")
+		return changed
 	}
 	return nil
 }
 
-func verifyProjectInit(root *os.Root, dir *os.File, expected *pendingProjectInit) error {
-	if err := verifyProjectDirectory(dir, root.Name()); err != nil {
-		return err
-	}
+func verifyPendingProjectInit(root *os.Root, expected *pendingProjectInit) error {
 	current, err := readProjectInit(root)
 	if err != nil {
 		return err
@@ -271,4 +288,8 @@ func gitOutput(ctx context.Context, dir string, args ...string) (string, error) 
 	cmd.Env = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_NO_LAZY_FETCH=1", "GIT_NO_REPLACE_OBJECTS=1", "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0"}
 	data, err := cmd.Output()
 	return strings.TrimSuffix(strings.TrimSuffix(string(data), "\n"), "\r"), err
+}
+
+func gitCommonDir(ctx context.Context, dir string) (string, error) {
+	return gitOutput(ctx, dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
 }
