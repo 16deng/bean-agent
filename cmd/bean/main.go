@@ -18,11 +18,13 @@ import (
 	"github.com/16deng/bean-agent/internal/control"
 	"github.com/16deng/bean-agent/internal/domain"
 	fixed "github.com/16deng/bean-agent/internal/fixture"
+	"github.com/16deng/bean-agent/internal/outbox"
 	"github.com/16deng/bean-agent/internal/project"
 	"github.com/16deng/bean-agent/internal/store/postgres"
+	"github.com/16deng/bean-agent/internal/terminal"
 )
 
-const usage = "bean serve | draft TITLE main|owner [version] | draft-code main|owner [--knowledge-stdin] | show REV | approve REV SHA256 | live-code REV SHA256 [--scripted] | comment TEXT | delegate REV SHA256 [--key KEY] | status | inbox | delivery RUN | open RUN | accept RUN SHA256 | publish RUN | send-inputs RUN ATTEMPT | receive-inputs RUN ATTEMPT | fixture-main REV SHA256 | fixture-worker RUN"
+const usage = "bean shell | serve | draft TITLE main|owner [version] | draft-code main|owner [--knowledge-stdin] | show REV | approve REV SHA256 | live-code REV SHA256 [--scripted] | comment TEXT | delegate REV SHA256 [--key KEY] | status | comments | native-sessions [LAUNCH_ID] | inbox | delivery RUN | open RUN | knowledge-open REV SHA256 | accept RUN SHA256 | publish RUN | fixture-main REV SHA256 | fixture-worker RUN"
 
 func main() {
 	if e := run(os.Args[1:]); e != nil {
@@ -43,7 +45,13 @@ func address() (string, error) {
 }
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New(usage)
+		return errors.New(clientUsage)
+	}
+	if args[0] == "shell" {
+		if len(args) != 1 {
+			return errors.New(usage)
+		}
+		return terminal.Shell()
 	}
 	a, e := address()
 	if e != nil {
@@ -57,6 +65,24 @@ func run(args []string) error {
 		return errors.New("set BEAN_TOKEN for this client")
 	}
 	c := client.Client{Addr: a, Token: token}
+	if args[0] == "retry-result" && len(args) == 3 {
+		id, err := postgres.Revision(args[1])
+		if err != nil {
+			return err
+		}
+		b, err := outbox.OpenWorker()
+		if err != nil {
+			return err
+		}
+		defer b.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer cancel()
+		v, err := b.Resend(ctx, c, outbox.Key{Run: id, Attempt: args[2]})
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(v)
+	}
 	if args[0] == "live-code" {
 		return liveCode(args, c)
 	}
@@ -80,6 +106,9 @@ func run(args []string) error {
 		}
 		return json.NewEncoder(os.Stdout).Encode(d)
 	}
+	if args[0] == "knowledge-open" {
+		return openPinnedNote(ctx, c, args[1:], os.Stdout)
+	}
 	if args[0] == "open" && len(args) == 2 {
 		id, e := postgres.Revision(args[1])
 		if e != nil {
@@ -97,7 +126,7 @@ func run(args []string) error {
 	}
 	if args[0] == "fixture-main" || args[0] == "fixture-worker" {
 		if len(args) < 2 {
-			return errors.New(usage)
+			return errors.New(clientUsage)
 		}
 		id, e := postgres.Revision(args[1])
 		if e != nil {
@@ -110,7 +139,7 @@ func run(args []string) error {
 		case args[0] == "fixture-worker" && len(args) == 2:
 			d, e = fixed.Worker(ctx, c, id)
 		default:
-			return errors.New(usage)
+			return errors.New(clientUsage)
 		}
 		if e != nil {
 			var fault domain.Fault
@@ -203,12 +232,25 @@ func request(args []string) (string, string, any, error) {
 		if len(args) == 2 {
 			return "POST", "/v1/threads/ledger/comments", map[string]string{"body": args[1]}, nil
 		}
+	case "comments":
+		if len(args) == 1 {
+			return "GET", "/v1/threads/ledger/comments", nil, nil
+		}
+	case "native-sessions":
+		switch {
+		case len(args) == 1:
+			return "GET", "/v1/threads/ledger/native-sessions", nil, nil
+		case len(args) == 2 && domain.ValidNativeLaunchID(args[1]):
+			return "GET", "/v1/threads/ledger/native-sessions/" + args[1], nil, nil
+		default:
+			return "", "", nil, domain.Invalid
+		}
 	case "status":
 		if len(args) == 1 {
 			return "GET", "/v1/threads/ledger", nil, nil
 		}
 	}
-	return "", "", nil, errors.New(usage)
+	return "", "", nil, errors.New(clientUsage)
 }
 func serve(a string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -258,3 +300,5 @@ func serve(a string) error {
 	}
 	return e
 }
+
+const clientUsage = usage + " | retry-result RUN ATTEMPT | send-inputs RUN ATTEMPT | receive-inputs RUN ATTEMPT"

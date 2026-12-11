@@ -14,7 +14,7 @@ import (
 
 func codingInputs(ctx context.Context, c client.Client, args []string, in io.Reader, out io.Writer) error {
 	if len(args) != 3 {
-		return errors.New(usage)
+		return errors.New(clientUsage)
 	}
 	run, err := postgres.Revision(args[1])
 	attempt := args[2]
