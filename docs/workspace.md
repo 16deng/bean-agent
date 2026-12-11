@@ -91,7 +91,7 @@ bean workspace use-model reviewer MODEL_ID
 ## 从方案到签收
 
 1. 在 Discussion 里输入需求，和主 Agent 确认范围。用 `/plan 描述` 让主 Agent 拟订任务。
-2. 在 Issues 打开方案，核对固定提交、每个任务的文件、执行角色、依赖和检查。回到 Discussion 输入 `/approve 方案SHA256`。两个无依赖且分别获准修改不同路径的任务可以并行。
+2. 在 Issues 选中工单后按 Enter，阅读这项任务原有的讨论。按 p 查看该工单的方案，核对固定提交、文件、执行角色、依赖与检查。q 返回上一层，m 回到项目主对话。回到 Discussion 输入 `/approve 方案SHA256`。两个无依赖且分别获准修改不同路径的任务可以并行。
 3. Inbox 顶部列出需要你处理的事项。选中 `Review plan` 可查看当前待批方案，`Check attempt` 可查看需要核对的尝试编号和原因，`Check integration` 可核对组合交付的问题，`Accept delivery` 可查看待签收版本的补丁和检查。按回车只打开详情。下方仍可查阅历次候选，等待上游依赖的任务可在 Issues 查看。退回理由保存在相应尝试，调度器在获准的返工次数内把原候选和核对意见送回工作角色。每个新候选都需要自己的审查。
 4. 所有任务经审查后，工作台组合候选并重跑项目检查。主 Agent 汇总结果。在 Inbox 查看组合补丁的摘要，确认后输入 `/accept 任务号 交付SHA256`。
 

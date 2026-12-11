@@ -27,13 +27,15 @@ def terminal(argv, env, columns, cwd, transcript=None):
     screen = bytearray() if transcript is None else transcript
     offset = 0
 
-    def expect(text):
+    def expect(text, *, absent=()):
         nonlocal offset
         wanted = text.encode()
         deadline = time.monotonic() + 8
         while True:
             found = screen.find(wanted, offset)
             if found >= 0:
+                section = screen[offset:found + len(wanted)]
+                assert all(value.encode() not in section for value in absent), section
                 offset = found + len(wanted)
                 return
             left = deadline - time.monotonic()
