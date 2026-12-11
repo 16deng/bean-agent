@@ -167,6 +167,9 @@ func TestWorkflowClaimPreservesPinsAndExcludesReview(t *testing.T) {
 		t.Fatal("invalid claim inputs left a partial assignment")
 	}
 	workflowRunExec(t, s, `UPDATE bean_v2_runs SET upstream_deliveries_json=$2 WHERE run_id=$1`, request.RunID, queued.UpstreamDeliveries)
+	workflowRunExec(t, s, `UPDATE bean_v2_deliveries SET accepted_by=NULL,accepted_at=NULL WHERE delivery_id=$1`, pin.DeliveryID)
+	requireWorkflowClaimFault(t, s, device.Ticket, workflowProject, request, admit, domain.WrongState)
+	workflowRunExec(t, s, `UPDATE bean_v2_deliveries SET accepted_by='owner',accepted_at=now() WHERE delivery_id=$1`, pin.DeliveryID)
 	claimed, err := s.ClaimWorkflowRun(t.Context(), device.Ticket, workflowProject, request, admit)
 	if err != nil || !reflect.DeepEqual(claimed.UpstreamDeliveries, []domain.WorkflowUpstreamDelivery{pin}) ||
 		!reflect.DeepEqual(claimed.WritePaths, spec.Issues[2].WritePaths) {

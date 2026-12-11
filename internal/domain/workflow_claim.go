@@ -12,6 +12,17 @@ type WorkflowClaimRequest struct {
 	Harness  string `json:"harness"`
 }
 
+func (r *WorkflowClaimRequest) UnmarshalJSON(raw []byte) error {
+	var request WorkflowClaimRequest
+	if err := decodeWorkflowFields(raw, map[string]any{
+		"revision": &request.Revision, "digest": &request.Digest, "harness": &request.Harness,
+	}); err != nil {
+		return err
+	}
+	*r = request
+	return nil
+}
+
 func (r WorkflowClaimRequest) Validate() error {
 	if !validWorkflowClaimID(r.RunID, "run_") || r.Revision < 1 || r.Revision > math.MaxInt32 ||
 		!ValidDigest(r.Digest) || !ValidRequestKey(r.Harness) {

@@ -17,10 +17,14 @@ func (d DeviceClient) ClaimWorkflowRun(ctx context.Context, projectID string, re
 	if err := request.Validate(); err != nil {
 		return domain.WorkflowClaimReceipt{}, err
 	}
+	if d.addr == "" || !domain.ValidDigest(d.ticket) {
+		return domain.WorkflowClaimReceipt{}, domain.InvalidDeviceTicket
+	}
 	path := "/v2/projects/" + url.PathEscape(projectID) + "/runs/" + url.PathEscape(request.RunID) + "/claim"
-	raw, err := d.call(ctx, http.MethodPut, path, request, http.StatusOK)
+	var status int
+	raw, err := (Client{Addr: d.addr}).request(ctx, http.MethodPut, path, request, http.StatusOK, "Device "+d.ticket, true, &status)
 	if err != nil {
-		return domain.WorkflowClaimReceipt{}, err
+		return domain.WorkflowClaimReceipt{}, workflowClaimError(status, err)
 	}
 
 	var receipt domain.WorkflowClaimReceipt
@@ -34,17 +38,33 @@ func (d DeviceClient) ClaimWorkflowRun(ctx context.Context, projectID string, re
 	}) || upstream == nil || receipt.Device == d.ticket || receipt.Generation == d.ticket {
 		return domain.WorkflowClaimReceipt{}, invalidReply
 	}
-	receipt.UpstreamDeliveries = make([]domain.WorkflowUpstreamDelivery, len(upstream))
-	for i, rawDelivery := range upstream {
-		delivery := &receipt.UpstreamDeliveries[i]
-		if !exactFields(rawDelivery, map[string]any{
-			"issue_key": &delivery.IssueKey, "delivery_id": &delivery.DeliveryID, "delivery_digest": &delivery.Digest,
-		}) {
-			return domain.WorkflowClaimReceipt{}, invalidReply
-		}
-	}
-	if receipt.Validate(projectID, request) != nil {
+	receipt.UpstreamDeliveries, err = decodeWorkflowUpstreamDeliveries(upstream)
+	if err != nil || receipt.Validate(projectID, request) != nil {
 		return domain.WorkflowClaimReceipt{}, invalidReply
 	}
 	return receipt, nil
+}
+
+func workflowClaimError(status int, err error) error {
+	if err == ErrNoReply {
+		return err
+	}
+	switch status {
+	case http.StatusBadRequest:
+		return domain.Invalid
+	case http.StatusUnauthorized:
+		return domain.InvalidDeviceTicket
+	case http.StatusForbidden:
+		return domain.Denied
+	case http.StatusNotFound:
+		return domain.Missing
+	case http.StatusConflict:
+		switch err {
+		case domain.Stale, domain.WrongState, domain.BadArtifact:
+			return err
+		}
+	case http.StatusNotImplemented:
+		return domain.Unavailable
+	}
+	return invalidReply
 }
