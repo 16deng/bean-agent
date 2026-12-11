@@ -172,9 +172,18 @@ def run(binary, root):
     bean("comment", "2", "fixture", "Second discussion only")
     state_bytes = (home / "workspace.json").read_bytes()
 
-    for columns in (40, 80):
-        with terminal([*argv, "desk"], env, columns, repo) as (_, expect, send, leave):
+    sizes = ((40, 20), (80, 24))
+    for columns, height in sizes:
+        controls = {}
+        main_cursor = f"\x1b[{height - 2};3H"
+        main_input = ("Talk to lead", "\n> \n", "Ctrl+J Newline")
+        # The SHA256 header occupies an extra row at 40 columns.
+        plan_number_row = 8 if columns == 40 else 7
+        with terminal([*argv, "desk"], env, columns, repo, controls=controls) as (_, expect, send, leave):
             expect("Talk to lead")
+            if height != 20:
+                controls["resize"](columns, height)
+            expect(main_cursor, visible=main_input)
             send(b"\t")
             expect("#2  draft")
             send(b"\r")
@@ -200,19 +209,50 @@ def run(binary, root):
             expect("#2  draft")
             send(b"\x1b[B\x1b[B\r")
             expect("#1 Issue discussion")
+            expect("\x1b[4;1HFirst issue")
             expect("First discussion only", absent=("Second discussion only",))
             expect("p Plan", absent=("Second discussion only",))
+            send(b"\x1b[B" * 2)
+            expect("\x1b[4;1HFirst discussion only")
             send("p")
             expect("#1 Plan")
             expect("SHA256 " + first["digest"][:16], absent=(second["digest"][:16],))
-            send("q")
-            expect("First discussion only")
+            send(b"\x1b[B" * 2)
+            expect(f'\x1b[{plan_number_row - 2};1H  "number": 1', hidden=("SHA256 ",))
+
+            send(b"\t\t")
+            expect("\x1b[3;1HInbox")
+            send(b"\t" * 3)
+            expect(main_cursor, visible=main_input)
+            send(b"\t")
+            expect("#2  draft")
+            send(b"\r")
+            expect("#2 Issue discussion")
+            reopened = expect("Second discussion only", hidden=("Second issue", "First discussion only"))
+            assert reopened.endswith(b"\x1b[6;1HSecond discussion only"), reopened
+            send("p")
+            expect("#2 Plan")
+            expect(f'\x1b[{plan_number_row - 1};1H  "number": 2', hidden=("SHA256 ",))
             send("m")
-            expect("Talk to lead")
+            expect(main_cursor, visible=main_input)
+
+            send(b"\t")
+            expect("#2  draft")
+            send(b"\x1b[B\x1b[B\r")
+            expect("#1 Issue discussion")
+            expect("\x1b[4;1HFirst discussion only")
+            send("p")
+            expect("#1 Plan")
+            expect(f'\x1b[{plan_number_row - 2};1H  "number": 1', hidden=("SHA256 ",))
+            send("q")
+            expect("#1 Issue discussion")
+            expect("\x1b[4;1HFirst discussion only")
             leave()
         assert (home / "workspace.json").read_bytes() == state_bytes
     print(json.dumps({"terminal_columns": [40, 80], "issues": [2, 1], "plan_digests_match": True,
-                      "issue_number_pinned_after_scroll": True, "read_only": True, "real_models": False}))
+                      "terminal_sizes": sizes, "issue_number_pinned_after_scroll": True,
+                      "per_issue_discussion_and_plan_offsets_restored": True, "main_input_restored": True,
+                      "read_only": True, "real_models": False}))
     check_messages([*argv, "desk"], env, repo, home, second["digest"])
     assert agent_calls.read_text().splitlines() == ["planning", "planning"]
     assert src.read_text() == "original tracked file\n"
