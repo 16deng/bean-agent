@@ -34,6 +34,9 @@ func New(s *postgres.Store, owner, main, worker string, host *project.Host) (htt
 	}
 	mux := http.NewServeMux()
 	h.registerProjectMarkdown(mux)
+	mux.HandleFunc("POST /v1/pairings", h.auth(201, h.pairDevice))
+	mux.HandleFunc("POST /v1/pairings/redeem", h.redeemDevice)
+	mux.HandleFunc("POST /v1/devices/{id}/revoke", h.auth(200, h.revokeDevice))
 	mux.HandleFunc("POST /v1/plans/ledger/revisions", h.auth(201, h.draft))
 	mux.HandleFunc("GET /v1/plans/ledger/revisions/{rev}", h.auth(200, h.plan))
 	mux.HandleFunc("POST /v1/plans/ledger/revisions/{rev}/approve", h.auth(200, h.approve))
@@ -44,6 +47,7 @@ func New(s *postgres.Store, owner, main, worker string, host *project.Host) (htt
 	mux.HandleFunc("GET /v1/threads/ledger/events", h.auth(200, h.events))
 	mux.HandleFunc("GET /v1/threads/ledger/comments", h.auth(200, h.comments))
 	mux.HandleFunc("GET /v1/threads/ledger/native-sessions", h.auth(200, h.nativeSessions))
+	mux.HandleFunc("GET /v1/threads/ledger/native-sessions/observation-authority", h.auth(200, h.nativeObservationAuthority))
 	mux.HandleFunc("GET /v1/threads/ledger/native-sessions/{launch_id}", h.auth(200, h.nativeSession))
 	mux.HandleFunc("PUT /v1/threads/ledger/native-sessions/{launch_id}", h.auth(200, h.observeNative))
 	mux.HandleFunc("POST /v1/runs", h.auth(201, h.run))
@@ -85,12 +89,31 @@ func (h handler) auth(success int, fn action) http.HandlerFunc {
 }
 func (h handler) route(success int, worker bool, fn action) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		actor, authed, authErr := h.authenticate(r)
-		if authErr != nil {
-			jsonReply(w, 500, map[string]string{"error": "internal_error"})
+		values := r.Header.Values("Authorization")
+		if len(values) != 1 {
+			jsonReply(w, 401, map[string]string{"error": "unauthenticated"})
 			return
 		}
-		r = authed
+		actor := ""
+		if ticket, ok := strings.CutPrefix(values[0], "Device "); ok {
+			identity, err := h.store.Device(r.Context(), ticket)
+			if err == domain.InvalidDeviceTicket {
+				jsonReply(w, 401, map[string]string{"error": string(domain.InvalidDeviceTicket)})
+				return
+			}
+			if err != nil || identity.Thread != domain.Thread || identity.Role != "worker" || !domain.ValidRequestKey(identity.Device) {
+				jsonReply(w, 501, map[string]string{"error": string(domain.Unavailable)})
+				return
+			}
+			actor = "worker"
+		} else {
+			var err error
+			actor, r, err = h.authenticate(r)
+			if err != nil {
+				jsonReply(w, 500, map[string]string{"error": "internal_error"})
+				return
+			}
+		}
 		if actor == "" {
 			jsonReply(w, 401, map[string]string{"error": "unauthenticated"})
 			return
@@ -112,7 +135,7 @@ func (h handler) route(success int, worker bool, fn action) http.HandlerFunc {
 					code = 403
 				case domain.Missing:
 					code = 404
-				case domain.ReviewRequired, domain.Unapproved, domain.Stale, domain.Pending, domain.Changed, domain.WrongState, domain.BadArtifact, domain.KeyConflict, domain.WrongAttempt, domain.KnowledgeBudget:
+				case domain.AlreadyPaired, domain.ReviewRequired, domain.Unapproved, domain.Stale, domain.Pending, domain.Changed, domain.WrongState, domain.BadArtifact, domain.KeyConflict, domain.WrongAttempt, domain.KnowledgeBudget:
 					code = 409
 				case domain.Unavailable:
 					code = 501
