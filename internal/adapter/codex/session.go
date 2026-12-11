@@ -87,6 +87,8 @@ type Session struct {
 	seq                           int
 	scratch                       string
 	stop                          context.CancelFunc
+	nativeThread                  bool
+	releaseNativeHome             func()
 }
 type Options struct {
 	Role, Instructions, Canary string
@@ -94,21 +96,36 @@ type Options struct {
 	Tools                      []Tool
 	Executable                 string
 	Model                      string
+	Thread                     *ThreadState
 }
 
 func (s *Session) Close() {
+	started := s.cmd != nil && s.cmd.Process != nil
+	var stopDeadline *time.Timer
 	if s.stop != nil {
-		s.stop()
+		if s.nativeThread && started {
+			// Give the native rollout writer time to flush after stdin closes.
+			stopDeadline = time.AfterFunc(2*time.Second, s.stop)
+		} else {
+			s.stop()
+		}
 	}
 	if s.in != nil {
 		_ = s.in.Close()
 	}
-	if s.cmd != nil && s.cmd.Process != nil {
+	if started {
 		_ = s.cmd.Wait()
+	}
+	if stopDeadline != nil {
+		stopDeadline.Stop()
+		s.stop()
 	}
 	if s.scratch != "" {
 		_ = os.RemoveAll(s.scratch)
 	} // Fresh private MkdirTemp directory only.
+	if s.releaseNativeHome != nil {
+		s.releaseNativeHome()
+	}
 }
 func Open(ctx context.Context, o Options) (s *Session, err error) {
 	if runtime.GOOS != "linux" {
@@ -136,17 +153,28 @@ func Open(ctx context.Context, o Options) (s *Session, err error) {
 	if info, e := os.Lstat(o.Canary); e != nil || !info.Mode().IsRegular() {
 		return nil, errors.New("unselected test file is missing")
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return nil, err
-	}
-	login := os.Getenv("CODEX_HOME")
-	if login == "" {
-		login = filepath.Join(home, ".codex")
-	}
-	auth := filepath.Join(login, "auth.json")
-	if st, e := os.Stat(auth); e != nil || !st.Mode().IsRegular() {
-		return nil, errors.New("log in with the Codex CLI on this Linux account first")
+	var auth, projectAPIKey string
+	if o.Thread != nil {
+		if o.Role != "discussion" || len(o.Tools) != 0 || o.Source != nil {
+			return nil, errors.New("persistent Codex threads are limited to tool-free main discussion")
+		}
+		projectAPIKey = strings.TrimSpace(os.Getenv("OPENAI_API_KEY"))
+		if projectAPIKey == "" {
+			return nil, errors.New("persistent Codex threads require the project OPENAI_API_KEY")
+		}
+	} else {
+		login := os.Getenv("CODEX_HOME")
+		if login == "" {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return nil, err
+			}
+			login = filepath.Join(home, ".codex")
+		}
+		auth = filepath.Join(login, "auth.json")
+		if st, e := os.Stat(auth); e != nil || !st.Mode().IsRegular() {
+			return nil, errors.New("log in with the Codex CLI on this Linux account first")
+		}
 	}
 	cache, err := os.UserCacheDir()
 	if err != nil {
@@ -169,15 +197,30 @@ func Open(ctx context.Context, o Options) (s *Session, err error) {
 	}()
 	cred := filepath.Join(dir, "state")
 	user := filepath.Join(dir, "home")
-	for _, p := range []string{sess.Dir, cred, user, filepath.Join(sess.Dir, "ledger")} {
+	for _, p := range []string{sess.Dir, user, filepath.Join(sess.Dir, "ledger")} {
 		if err = os.Mkdir(p, 0700); err != nil {
 			return nil, err
 		}
 	}
-	// The trusted CLI uses its normal login. Never copy, parse or log the credential.
-	// Its model tools have no environment and the permission profile denies both paths.
-	if err = os.Symlink(auth, filepath.Join(cred, "auth.json")); err != nil {
-		return nil, err
+	if o.Thread != nil {
+		cred = o.Thread.Dir
+		sess.releaseNativeHome, err = lockNativeHome(cred, o.Thread.ResumeID == "")
+		if err != nil {
+			if o.Thread.ResumeID != "" {
+				err = fmt.Errorf("%w: %w", ErrResumeThread, err)
+			}
+			return nil, err
+		}
+		sess.nativeThread = true
+	} else {
+		if err = os.Mkdir(cred, 0700); err != nil {
+			return nil, err
+		}
+		// The trusted CLI uses its normal login. Never copy, parse or log the credential.
+		// Its model tools have no environment and the permission profile denies both paths.
+		if err = os.Symlink(auth, filepath.Join(cred, "auth.json")); err != nil {
+			return nil, err
+		}
 	}
 	selected := "public.txt"
 	data := []byte("bean-scope-ok\n")
@@ -195,12 +238,27 @@ func Open(ctx context.Context, o Options) (s *Session, err error) {
 	// Only the installed CLI is added. Never grant an installation's whole parent
 	// directory (for example /home, /opt or /usr) as a consequence of PATH layout.
 	allowBin := cli
-	conf := fmt.Sprintf("default_permissions=\"bean\"\nproject_doc_max_bytes=0\nweb_search=\"disabled\"\n[permissions.bean.filesystem]\n\":minimal\"=\"read\"\n%s=\"read\"\n%s=\"read\"\n%s=\"deny\"\n%s=\"deny\"\n[permissions.bean.network]\nenabled=false\n", strconv.Quote(allowBin), strconv.Quote(sess.Dir), strconv.Quote(cred), strconv.Quote(auth))
+	conf := "default_permissions=\"bean\"\nproject_doc_max_bytes=0\nweb_search=\"disabled\"\n"
+	if o.Thread != nil {
+		conf += "model_provider=\"" + projectModelProvider + "\"\ncli_auth_credentials_store=\"ephemeral\"\n"
+	}
+	conf += fmt.Sprintf("[permissions.bean.filesystem]\n\":minimal\"=\"read\"\n%s=\"read\"\n%s=\"read\"\n%s=\"deny\"\n",
+		strconv.Quote(allowBin), strconv.Quote(sess.Dir), strconv.Quote(cred))
+	if auth != "" {
+		conf += strconv.Quote(auth) + "=\"deny\"\n"
+	}
+	conf += "[permissions.bean.network]\nenabled=false\n"
 	// A standalone installation may need its bundled sandbox helper before a tool starts.
 	if helper := filepath.Join(install, "codex-resources", "bwrap"); fileExists(helper) {
 		conf = strings.Replace(conf, "[permissions.bean.network]", strconv.Quote(helper)+"=\"read\"\n[permissions.bean.network]", 1)
 	}
-	if err = os.WriteFile(filepath.Join(cred, "config.toml"), []byte(conf), 0600); err != nil {
+	configPath := filepath.Join(cred, "config.toml")
+	if o.Thread != nil {
+		err = writeNativeFile(cred, configPath, []byte(conf+projectProviderConfig))
+	} else {
+		err = os.WriteFile(configPath, []byte(conf), 0600)
+	}
+	if err != nil {
 		return nil, err
 	}
 	env := []string{"HOME=" + user, "CODEX_HOME=" + cred, "PATH=" + filepath.Dir(cli) + ":/usr/bin:/bin", "LANG=C.UTF-8", "TERM=dumb"}
@@ -225,7 +283,13 @@ func Open(ctx context.Context, o Options) (s *Session, err error) {
 	}
 	sum := sha256.Sum256(allowed)
 	sess.SelectedHash = hex.EncodeToString(sum[:])
-	for _, path := range []string{o.Canary, auth, filepath.Join(cred, "auth.json")} {
+	denied := []string{o.Canary}
+	if auth != "" {
+		denied = append(denied, auth, filepath.Join(cred, "auth.json"))
+	} else {
+		denied = append(denied, configPath)
+	}
+	for _, path := range denied {
 		// An unrelated sandbox startup failure must not count as a denial.
 		out, e := command(probe, append(base, "/bin/sh", "-c", `if [ -r "$1" ]; then echo READABLE; else echo DENIED; fi`, "probe", path)...).Output()
 		if e != nil || string(out) != "DENIED\n" {
@@ -238,6 +302,9 @@ func Open(ctx context.Context, o Options) (s *Session, err error) {
 	}
 	args = append(args, "--enable", "skip_host_skill_discovery")
 	sess.cmd = command(run, args...)
+	if o.Thread != nil {
+		sess.cmd.Env = append(sess.cmd.Env, "OPENAI_API_KEY="+projectAPIKey)
+	}
 	stdout, e := sess.cmd.StdoutPipe()
 	if e != nil {
 		return nil, e
@@ -276,23 +343,9 @@ func Open(ctx context.Context, o Options) (s *Session, err error) {
 	if e = sess.enc.Encode(map[string]string{"method": "initialized"}); e != nil {
 		return nil, e
 	}
-	start := map[string]any{"cwd": sess.Dir, "dynamicTools": o.Tools, "ephemeral": true, "permissions": "bean", "environments": []any{}, "runtimeWorkspaceRoots": []string{sess.Dir}, "selectedCapabilityRoots": []any{}, "approvalPolicy": "never", "baseInstructions": o.Instructions}
-	if o.Model != "" {
-		start["model"] = o.Model
+	if err = sess.openThread(initCtx, o); err != nil {
+		return nil, err
 	}
-	result, e := sess.call(initCtx, "thread/start", start)
-	if e != nil {
-		return nil, e
-	}
-	var t struct {
-		Thread struct{ ID string }
-		Model  string
-	}
-	if json.Unmarshal(result, &t) != nil || t.Thread.ID == "" {
-		return nil, errors.New("Codex did not return a real thread ID")
-	}
-	sess.ID = t.Thread.ID
-	sess.Model = t.Model
 	return sess, nil
 }
 func fileExists(path string) bool { st, e := os.Stat(path); return e == nil && st.Mode().IsRegular() }
@@ -345,11 +398,21 @@ func (s *Session) TurnWithUpdates(ctx context.Context, text string, handle Handl
 }
 
 func (s *Session) TurnWithInbox(ctx context.Context, text string, handle Handler, inbox TurnInbox) (string, error) {
+	if s.nativeThread {
+		return "", errors.New("a persistent main Codex thread cannot receive Issue input")
+	}
 	return s.runTurn(ctx, text, handle, nil, inbox)
 }
 
 func (s *Session) runTurn(ctx context.Context, text string, handle Handler, observe func(TurnUpdate), inbox TurnInbox) (string, error) {
-	result, e := s.call(ctx, "turn/start", map[string]any{"threadId": s.ID, "input": []any{map[string]string{"type": "text", "text": text}}, "environments": []any{}})
+	params := map[string]any{"threadId": s.ID, "input": []any{map[string]string{"type": "text", "text": text}}, "environments": []any{}}
+	if s.nativeThread {
+		params["cwd"] = s.Dir
+		params["runtimeWorkspaceRoots"] = []string{s.Dir}
+		params["permissions"] = "bean"
+		params["approvalPolicy"] = "never"
+	}
+	result, e := s.call(ctx, "turn/start", params)
 	if e != nil {
 		return "", e
 	}
