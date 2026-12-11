@@ -59,14 +59,11 @@ func TUI(c client.Client) (err error) {
 	resize := make(chan os.Signal, 1)
 	signal.Notify(resize, syscall.SIGWINCH)
 	defer signal.Stop(resize)
-	// Authorize and load the initial view before changing the terminal or drawing.
-	s, e := load(ctx, c, discussion)
-	if e != nil {
-		return errors.New("cannot open ledger discussion; check the service and use an owner or main token")
-	}
-	if ctx.Err() != nil {
-		return nil
-	}
+	// Read cancellation keys during startup, but do not draw or switch
+	// screens until both initial reads have succeeded.
+	var s screen
+	initial := true
+	alternate := false
 	fd := int(os.Stdin.Fd())
 	old, e := term.MakeRaw(fd)
 	if e != nil {
@@ -74,12 +71,11 @@ func TUI(c client.Client) (err error) {
 	}
 	defer func() {
 		err = errors.Join(err, term.Restore(fd, old))
-		_, e := io.WriteString(os.Stdout, "\x1b[?1049l")
-		err = errors.Join(err, e)
+		if alternate {
+			_, e := io.WriteString(os.Stdout, "\x1b[?1049l")
+			err = errors.Join(err, e)
+		}
 	}()
-	if _, e := io.WriteString(os.Stdout, "\x1b[?1049h"); e != nil {
-		return e
-	}
 
 	type input struct {
 		key byte
@@ -157,10 +153,13 @@ func TUI(c client.Client) (err error) {
 			return next
 		})
 	}
+	change(discussion)
 	escape := byte(0)
 	for ctx.Err() == nil {
-		if e := draw(&s); e != nil {
-			return e
+		if !initial {
+			if e := draw(&s); e != nil {
+				return e
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -169,6 +168,19 @@ func TUI(c client.Client) (err error) {
 			continue
 		case next := <-current:
 			abandon()
+			if ctx.Err() != nil {
+				return nil
+			}
+			if initial {
+				if next.problem != "" {
+					return errors.New("cannot open ledger discussion; check the service and use an owner or main token")
+				}
+				alternate = true
+				if _, e := io.WriteString(os.Stdout, "\x1b[?1049h"); e != nil {
+					return e
+				}
+				initial = false
+			}
 			s = next
 		case in := <-keys:
 			if in.err != nil {
@@ -197,9 +209,13 @@ func TUI(c client.Client) (err error) {
 				}
 				continue
 			}
-			switch key {
-			case 'q':
+			if key == 'q' {
 				return nil
+			}
+			if initial {
+				continue
+			}
+			switch key {
 			case 'b', 127, 8:
 				if len(history) != 0 {
 					abandon()

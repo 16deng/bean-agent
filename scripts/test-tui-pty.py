@@ -188,6 +188,15 @@ def contains(rows, text):
     return text in "".join(rows)
 
 
+def select_run(tty, title, body, run):
+    for key in (None, b"k", b"j"):
+        if key is not None:
+            body = tty.key(key, title)
+        if re.search(rf">[12]/2 Issue \d+ Run {run}(?!\d)", "".join(body)):
+            return body
+    raise RuntimeError(f"could not select Run {run} in {title}")
+
+
 def owner_case(binary, env, width, expected):
     project, issues, detail = "Project/Main discussion", "Issues", "Issue details"
     sessions, results, files = "Sessions/terminal", "Results inbox", "Project files"
@@ -197,7 +206,7 @@ def owner_case(binary, env, width, expected):
         body = tty.frame(project)
         check(not termios.tcgetattr(tty.fd)[3] & (termios.ICANON | termios.ECHO),
               "interactive terminal did not enter raw mode")
-        wanted = ["Thread status", '"run_count": 1', '"approval_count": 1',
+        wanted = ["Thread status", '"run_count": 2', '"approval_count": 1',
                   "Comments", expected["owner_comment"], expected["main_comment"]]
         seen = set()
         for attempt in range(201):
@@ -210,7 +219,7 @@ def owner_case(binary, env, width, expected):
             check(next_body != body, "discussion ended before expected fixture data appeared")
             body = next_body
         tty.key(b"k", project)
-        index = tty.key(b"2", issues)
+        index = select_run(tty, issues, tty.key(b"2", issues), 1)
         check(contains(index, pair) and contains(index, "accepted / succeeded"),
               "wrong issue or run in Issues")
         detail_body = tty.key(b"\r", detail)
@@ -219,44 +228,62 @@ def owner_case(binary, env, width, expected):
                      "Result SHA-256: " + digest, "Accepted SHA-256: " + digest):
             check(contains(detail_body, text), "wrong Issue details")
         check(tty.key(b"b", issues) == index, "Back did not restore the issue index")
-        check(contains(tty.key(b"3", detail), pair), "Detail key did not open its index")
+        check(contains(select_run(tty, detail, tty.key(b"3", detail), 1), pair),
+              "Detail key did not open its index")
         check(contains(tty.key(b"\r", detail), "Result SHA-256: " + digest),
               "Detail index did not open the selected delivery")
-        check(contains(tty.key(b"4", sessions), "Recorded terminal receipts only."),
-              "missing recorded-session view")
-        inbox = tty.key(b"5", results)
+        receipt_rows = tty.key(b"4", sessions)
+        for text in ("Recorded terminal receipts only.", *(expected[k] for k in
+                     ("receipt_process", "receipt_launch", "receipt_ready", "receipt_exit", "receipt_code"))):
+            check(contains(receipt_rows, "".join(wrapped(text, width))), "missing native receipt data")
+        inbox = select_run(tty, results, tty.key(b"5", results), 1)
         check(contains(inbox, pair) and contains(inbox, "SHA-256: " + digest),
               "wrong results inbox entry")
         escaped_file = "".join(wrapped(expected["file"], width))
         for title, preview in ((results, tty.key(b"\r", results)),):
-            check_preview(preview, path, digest, input_digest, escaped_file)
+            check_preview(preview, path, digest, input_digest, escaped_file,
+                          "Issue 1 · Run 1 · Revision 1", width)
             check(tty.key(b"b", title) == inbox, "Back did not restore results")
-        listing = tty.key(b"6", files)
+        listing = select_run(tty, files, tty.key(b"6", files), 1)
         check(contains(listing, pair) and contains(listing, path), "wrong project file entry")
         preview = tty.key(b"\r", files)
-        check_preview(preview, path, digest, input_digest, escaped_file)
+        check_preview(preview, path, digest, input_digest, escaped_file,
+                      "Issue 1 · Run 1 · Revision 1", width)
         check(tty.key(b"r", files) == preview, "refresh changed the verified preview")
         check(tty.key(b"b", files) == listing, "Back did not restore files")
         # Unsupported write-like keys must not open a prompt or change the frame.
         # The Go test separately compares authoritative state and file contents.
         for key in b"waipd:!":
             check(tty.key(bytes([key]), files) == listing, "unsupported key changed the view")
+        for key, title in ((b"5", results), (b"6", files)):
+            first = select_run(tty, title, tty.key(key, title), 1)
+            second = select_run(tty, title, first, 2)
+            check(second != first, "selection did not move to the other run")
+            preview = tty.key(b"\r", title)
+            check_preview(preview, expected["second_path"], expected["second_digest"],
+                          expected["second_input_digest"],
+                          "".join(wrapped(expected["second_file"], width)),
+                          "Issue 2 · Run 2 · Revision 1", width)
+            check(not contains(preview, escaped_file), "second preview showed the first run's file")
+            check(tty.key(b"b", title) == second, "Back lost the second selection")
         check(contains(tty.key(b"1", project), "Thread status"), "Project key did not return")
         os.write(tty.fd, b"q")
         check(tty.finish(0) == LEAVE_ALT, "normal quit did not leave the alternate screen cleanly")
 
 
-def check_preview(rows, path, digest, input_digest, escaped_file):
+def check_preview(rows, path, digest, input_digest, escaped_file, identity, width):
     for text in ("Verified file preview", path, "Input SHA-256: " + input_digest,
-                 "File SHA-256: " + digest, escaped_file):
-        check(contains(rows, text), "missing verified file data or digest")
+                 "File SHA-256: " + digest, "".join(wrapped(identity, width))):
+        check(contains(rows, text), "missing verified file identity, path, or digest")
+    check("".join(rows).endswith(escaped_file), "wrong verified file text")
 
 
-def blocked_request_cases(binary, env):
+def blocked_request_cases(binary, env, target):
     ledger = "/v1/threads/ledger"
-    target = ledger + "/native-sessions"
+    sessions = ledger + "/native-sessions"
+    startup = target != sessions
     host, _, port = env["BEAN_ADDR"].rpartition(":")
-    allowed = {ledger, ledger + "/comments", target}
+    allowed = {ledger, ledger + "/comments", sessions}
 
     for key in (b"q", b"\x03"):
         authorized = threading.Event()
@@ -302,17 +329,18 @@ def blocked_request_cases(binary, env):
             try:
                 proxy_env = dict(env, BEAN_ADDR=f"127.0.0.1:{proxy.server_port}")
                 with Terminal(binary, proxy_env, 40) as tty:
-                    check(contains(tty.frame("Project/Main discussion"), "Thread status"),
-                          "proxied startup did not load the discussion")
-                    os.write(tty.fd, b"4")
-                    tty.frame("Sessions/terminal", loading=True)
+                    if not startup:
+                        check(contains(tty.frame("Project/Main discussion"), "Thread status"),
+                              "proxied startup did not load the discussion")
+                        os.write(tty.fd, b"4")
+                        tty.frame("Sessions/terminal", loading=True)
                     check(authorized.wait(TIMEOUT), "proxy did not hold an authorized view response")
                     check(not termios.tcgetattr(tty.fd)[3] &
                           (termios.ICANON | termios.ECHO | termios.ISIG),
                           "blocked request was not running in raw mode")
                     os.write(tty.fd, key)
-                    check(tty.finish(0, timeout=3) == LEAVE_ALT,
-                          f"{key!r} did not cleanly leave the alternate screen while blocked")
+                    check(tty.finish(0, timeout=3) == (b"" if startup else LEAVE_ALT),
+                          f"{key!r} did not exit cleanly while waiting for headers on {target}")
             finally:
                 release.set()
                 proxy.shutdown()
@@ -341,7 +369,9 @@ def main():
                          expected["main_comment"], expected["path"], expected["digest"]):
                 check(text.encode("utf-8") not in output, "worker saw project data")
         owner_case(binary, dict(env, BEAN_TOKEN=owner), width, expected)
-    blocked_request_cases(binary, dict(env, BEAN_TOKEN=owner))
+    for target in ("/v1/threads/ledger", "/v1/threads/ledger/comments",
+                   "/v1/threads/ledger/native-sessions"):
+        blocked_request_cases(binary, dict(env, BEAN_TOKEN=owner), target)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 # Bean terminal workbench
 
-Run `bean tui` from a foreground Linux or macOS terminal. It uses the same `BEAN_ADDR` and `BEAN_TOKEN` configuration as the other Bean clients. The service must be running. Press q or Ctrl-C during a pending view request to cancel it and restore the terminal. The backend authorizes every request; owner and main tokens are supported and worker tokens are rejected.
+Run `bean tui` from a foreground Linux or macOS terminal. It uses the same `BEAN_ADDR` and `BEAN_TOKEN` configuration as the other Bean clients. The service must be running. Press q or Ctrl-C during startup or any pending view request to cancel it and restore the terminal. Startup does not draw until the initial status and comments reads both succeed. The backend authorizes every request; owner and main tokens are supported and worker tokens are rejected.
 
 | Key | View |
 | --- | --- |
