@@ -32,4 +32,7 @@ func WorkflowPatchPaths(context.Context, string) ([]string, error) {
 func CombineWorkflowPatches(context.Context, string, string, []WorkflowPatchInput) (WorkflowCombinedPatch, error) {
 	return WorkflowCombinedPatch{}, domain.Unavailable
 }
+func WithWorkflowCombinedCheckout(context.Context, string, string, []WorkflowPatchInput, func(string) error) (WorkflowCombinedPatch, error) {
+	return WorkflowCombinedPatch{}, domain.Unavailable
+}
 func (h *Host) ReadCopy(string) ([]byte, error) { return nil, domain.Unavailable }

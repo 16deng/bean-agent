@@ -3,6 +3,8 @@
 package project
 
 import (
+	"bytes"
+	"errors"
 	"io/fs"
 	"maps"
 	"os"
@@ -13,6 +15,66 @@ import (
 
 	"github.com/16deng/bean-agent/internal/domain"
 )
+
+func TestWithWorkflowCombinedCheckoutKeepsTheSourceUntouched(t *testing.T) {
+	root := t.TempDir()
+	registrationGit(t, root, "init", "--template=", "-q")
+	writeWorkflowAssemblyFile(t, root, "README.md", []byte("approved base\n"))
+	writeWorkflowAssemblyFile(t, root, "deleted.txt", []byte("delete in patch\n"))
+	registrationGit(t, root, "add", "--", ".")
+	registrationCommit(t, root)
+	base := strings.TrimSpace(registrationGit(t, root, "rev-parse", "HEAD"))
+	finalBytes := []byte{0, 216, 64, 10, 0}
+	writeWorkflowAssemblyFile(t, root, "files/composed.bin", finalBytes)
+	registrationGit(t, root, "rm", "--", "deleted.txt")
+	registrationGit(t, root, "add", "--", "files")
+	patch := workflowAssemblyPatch(t, root, base, "deleted.txt", "files")
+	writeWorkflowAssemblyFile(t, root, "README.md", []byte("uncommitted user edits\n"))
+	writeWorkflowAssemblyFile(t, root, "user.txt", []byte("unselected bytes\n"))
+	before := workflowAssemblySnapshot(t, root)
+	t.Setenv("TMPDIR", t.TempDir())
+
+	var checkout string
+	use := func(dir string) error {
+		checkout = dir
+		for name, expected := range map[string][]byte{".git": {}, "README.md": []byte("approved base\n"), "files/composed.bin": finalBytes} {
+			if got, err := os.ReadFile(filepath.Join(dir, name)); err != nil || !bytes.Equal(got, expected) {
+				t.Fatalf("materialized %s: %q (%v)", name, got, err)
+			}
+		}
+		for _, name := range []string{"deleted.txt", "user.txt"} {
+			if _, err := os.Lstat(filepath.Join(dir, name)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("unexpected checkout path %s (%v)", name, err)
+			}
+		}
+		return nil
+	}
+	combined, err := WithWorkflowCombinedCheckout(t.Context(), root, base, []WorkflowPatchInput{patch}, use)
+	if expected, plainErr := CombineWorkflowPatches(t.Context(), root, base, []WorkflowPatchInput{patch}); err != nil || plainErr != nil || combined != expected || checkout == "" {
+		t.Fatalf("checkout changed combined patch: %v (%v)", err, plainErr)
+	}
+	if _, err := os.Lstat(checkout); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("checkout persisted after success: %v", err)
+	}
+	failed := errors.New("fixture check could not run")
+	if result, err := WithWorkflowCombinedCheckout(t.Context(), root, base, []WorkflowPatchInput{patch}, func(dir string) error {
+		checkout = dir
+		return failed
+	}); err != failed || result != (WorkflowCombinedPatch{}) {
+		t.Fatalf("checkout callback error returned %+v (%v)", result, err)
+	}
+	if _, err := os.Lstat(checkout); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("checkout persisted after callback error: %v", err)
+	}
+	patch.SHA256 = strings.Repeat("f", 64)
+	if result, err := WithWorkflowCombinedCheckout(t.Context(), root, base, []WorkflowPatchInput{patch}, func(string) error {
+		t.Fatal("unverified patch reached the checkout callback")
+		return nil
+	}); err != domain.BadArtifact || result != (WorkflowCombinedPatch{}) {
+		t.Fatalf("unverified patch returned %+v (%v)", result, err)
+	}
+	requireWorkflowAssemblyUnchanged(t, root, before)
+}
 
 func writeWorkflowAssemblyFile(t *testing.T, root, name string, body []byte) {
 	t.Helper()

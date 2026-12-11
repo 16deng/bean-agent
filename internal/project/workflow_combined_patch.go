@@ -17,7 +17,21 @@ import (
 // CombineWorkflowPatches applies the supplied order to the exact source commit.
 // It copies the commit and its tree into a private temporary repository, where
 // the index and all object writes are isolated from the source.
-func CombineWorkflowPatches(ctx context.Context, root, base string, patches []WorkflowPatchInput) (result WorkflowCombinedPatch, err error) {
+func CombineWorkflowPatches(ctx context.Context, root, base string, patches []WorkflowPatchInput) (WorkflowCombinedPatch, error) {
+	return assembleWorkflowPatches(ctx, root, base, patches, nil)
+}
+
+// WithWorkflowCombinedCheckout makes the combined content available only for
+// the duration of use. It contains an empty .git file as the mount target for
+// the check sandbox. The source repository's administration stays outside it.
+func WithWorkflowCombinedCheckout(ctx context.Context, root, base string, patches []WorkflowPatchInput, use func(string) error) (WorkflowCombinedPatch, error) {
+	if use == nil {
+		return WorkflowCombinedPatch{}, domain.Invalid
+	}
+	return assembleWorkflowPatches(ctx, root, base, patches, use)
+}
+
+func assembleWorkflowPatches(ctx context.Context, root, base string, patches []WorkflowPatchInput, use func(string) error) (result WorkflowCombinedPatch, err error) {
 	if !filepath.IsAbs(root) || !domain.ValidGitCommit(base) {
 		return WorkflowCombinedPatch{}, domain.Invalid
 	}
@@ -75,7 +89,38 @@ func CombineWorkflowPatches(ctx context.Context, root, base string, patches []Wo
 	if err != nil {
 		return WorkflowCombinedPatch{}, workflowAssemblyArtifact(ctx)
 	}
+	if use != nil {
+		checkout, err := materializeWorkflowCheckout(ctx, scratch, parent)
+		if err != nil {
+			return WorkflowCombinedPatch{}, err
+		}
+		if err := use(checkout); err != nil {
+			return WorkflowCombinedPatch{}, err
+		}
+	}
 	return WorkflowCombinedPatch{Text: string(combined), SHA256: domain.Hash(combined)}, nil
+}
+
+func materializeWorkflowCheckout(ctx context.Context, scratch, parent string) (string, error) {
+	checkout := filepath.Join(scratch, "checkout")
+	if err := os.Mkdir(checkout, 0700); err != nil {
+		return "", domain.Unavailable
+	}
+	if _, err := gitWTRunContext(ctx, scratch, parent, nil, "-c", "core.protectHFS=true", "-c", "core.protectNTFS=true",
+		"--work-tree="+checkout, "checkout-index", "--all", "--prefix="+checkout+string(filepath.Separator)); err != nil {
+		return "", workflowAssemblyArtifact(ctx)
+	}
+	marker, err := os.OpenFile(filepath.Join(checkout, ".git"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return "", domain.Unavailable
+	}
+	if err := marker.Close(); err != nil {
+		return "", domain.Unavailable
+	}
+	if ctx.Err() != nil {
+		return "", domain.Unavailable
+	}
+	return checkout, nil
 }
 
 func workflowAssemblyPaths(ctx context.Context, root, format string) (source, parent string, err error) {
