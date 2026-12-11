@@ -84,7 +84,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 				selected = len(items) - 1
 			}
 			viewDetail = detail
-			viewOffset, footer := offset, "↑↓ Navigate  Enter Open  Tab Switch  q Back"
+			viewOffset, footer := offset, ""
 			if discussion != nil {
 				opened, err := state.issue(discussion.number)
 				if err != nil {
@@ -95,7 +95,11 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 					viewDetail, viewOffset, footer = discussion.show(opened)
 				}
 			}
-			screen = renderDesk(state, issue, items, columns, height, page, selected, viewOffset, viewDetail, notice, footer)
+			if footer == "" {
+				screen = renderDesk(state, issue, items, columns, height, page, selected, viewOffset, viewDetail, notice)
+			} else {
+				screen = renderDeskWithFooter(state, issue, items, columns, height, page, selected, viewOffset, viewDetail, notice, footer)
+			}
 		}
 		if screen != last {
 			fmt.Fprint(out, "\x1b[H\x1b[2J", strings.ReplaceAll(screen, "\n", "\r\n"))
@@ -454,7 +458,12 @@ func (s Store) deliveryRow(i Issue, task string, attempt int, sha string) row {
 	}}
 }
 
-func renderDesk(st State, issue *Issue, rows []row, width, height, page, selected, offset int, detail, notice, footer string) string {
+func renderDesk(st State, issue *Issue, rows []row, width, height, page, selected, offset int, detail, notice string) string {
+	return renderDeskWithFooter(st, issue, rows, width, height, page, selected, offset, detail, notice,
+		"↑↓ Navigate  Enter Open  Tab Switch  q Back")
+}
+
+func renderDeskWithFooter(st State, issue *Issue, rows []row, width, height, page, selected, offset int, detail, notice, footer string) string {
 	width, height = max(12, width), max(8, height)
 	title := "BeanAgent  ·  " + filepath.Base(st.Repository)
 	if issue != nil {
