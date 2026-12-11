@@ -120,15 +120,20 @@ func (s *Store) ClaimWorkflowRun(ctx context.Context, ticket, projectID string, 
 }
 
 func verifyFrozenWorkflowScope(plan domain.WorkflowPlan, issueKey, role string, writePaths, dependencies []string) error {
+	_, err := frozenWorkflowIssue(plan, issueKey, role, writePaths, dependencies)
+	return err
+}
+
+func frozenWorkflowIssue(plan domain.WorkflowPlan, issueKey, role string, writePaths, dependencies []string) (domain.WorkflowIssueSpec, error) {
 	index := slices.IndexFunc(plan.Spec.Issues, func(issue domain.WorkflowIssueSpec) bool { return issue.IssueKey == issueKey })
 	if index < 0 {
-		return domain.BadArtifact
+		return domain.WorkflowIssueSpec{}, domain.BadArtifact
 	}
 	frozen := plan.Spec.Issues[index]
 	if role != frozen.Role || !slices.Equal(writePaths, frozen.WritePaths) || !slices.Equal(dependencies, frozen.DependsOn) {
-		return domain.BadArtifact
+		return domain.WorkflowIssueSpec{}, domain.BadArtifact
 	}
-	return nil
+	return frozen, nil
 }
 
 func verifyLatestWorkflowAttempt(ctx context.Context, tx pgx.Tx, issueID string, attempt int) error {
