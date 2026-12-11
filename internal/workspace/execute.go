@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -213,8 +214,8 @@ If the owner sends a bean_issue_message during this turn, answer it in an additi
 	}
 	answer, err := callAgent(ctx, profile, r)
 	var result struct {
-		Changes    []Change          `json:"changes"`
-		IssueReply *issueMessageText `json:"issue_reply,omitempty"`
+		Changes    []Change         `json:"changes"`
+		IssueReply *json.RawMessage `json:"issue_reply,omitempty"`
 	}
 	if err == nil {
 		if decodeErr := structured(answer.Text, &result); decodeErr != nil {
@@ -222,12 +223,16 @@ If the owner sends a bean_issue_message during this turn, answer it in an additi
 		}
 	}
 	if r.issueInbox != nil {
-		if err != nil {
-			result.IssueReply = nil
+		var followup *issueMessageText
+		if err == nil && result.IssueReply != nil {
+			var message issueMessageText
+			if decode(*result.IssueReply, &message) == nil {
+				followup = &message
+			}
 		}
-		// A missing discussion receipt must not discard an otherwise valid
-		// task candidate. The runner will close the turn and retain its status.
-		_ = r.issueInbox.finish(result.IssueReply)
+		// Preserve the task candidate if the discussion reply is invalid or
+		// cannot be recorded. The runner closes the turn and retains its status.
+		_ = r.issueInbox.finish(followup)
 	} else if err == nil && result.IssueReply != nil {
 		err = errors.New("unexpected issue reply from this Agent runtime")
 	}

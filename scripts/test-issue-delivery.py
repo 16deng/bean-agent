@@ -110,6 +110,8 @@ for line in sys.stdin:
                       "issue_reply": {"id": msg["id"], "text": RESPONSE}}
         else:
             result = {"changes": [{"path": "README.md", "content": "valid candidate\n"}]}
+            if MODE == "malformed_reply":
+                result["issue_reply"] = {"id": msg["id"], "text": ["not a reply string"]}
         finish(json.dumps(result, ensure_ascii=False), foreign)
     else:
         assert method == "initialized", method
@@ -229,7 +231,7 @@ def run(binary, root, mode, columns, height):
             busy = await_json(ledger, lambda v: delivery(v, index=1).get("status") == "saved")
             assert delivery(busy, index=1)["reason"] == "This turn already has an issue message"
         (root / "ack").touch()
-        if mode in ("reply", "lost_reply"):
+        if mode in ("reply", "lost_reply", "malformed_reply"):
             await_json(ledger, lambda v: delivery(v).get("status") == "received")
             expect("Codex received")
             expect(caret, visible=("#2 Issue message", "Codex received", "\n> \n"))
@@ -240,11 +242,13 @@ def run(binary, root, mode, columns, height):
             await_json(ledger, lambda v: delivery(v).get("status") == "needs_check")
             expect("Delivery unconfirmed")
         (root / "finish").touch()
-        candidate_expected = mode in ("rejected", "lost_ack")
+        candidate_expected = mode in ("rejected", "lost_ack", "malformed_reply")
         run_status = "reviewing" if candidate_expected else "needs_check"
-        final = await_json(ledger, lambda v: v["issues"][1]["runs"]["a"]["status"] == run_status)
+        final = await_json(ledger, lambda v: v["issues"][1]["runs"]["a"]["status"] in (run_status, "needs_check"))
+        task_run = final["issues"][1]["runs"]["a"]
+        assert task_run["status"] == run_status, task_run.get("reason")
         expected = {"reply": "received", "lost_reply": "reply_needs_check",
-                    "lost_ack": "needs_check", "rejected": "rejected"}[mode]
+                    "lost_ack": "needs_check", "rejected": "rejected", "malformed_reply": "reply_needs_check"}[mode]
         assert delivery(final)["status"] == expected, final["issues"][1]["comments"]
         assert delivery(final).get("reply") == (response if mode == "reply" else None)
         if candidate_expected:
@@ -257,6 +261,9 @@ def run(binary, root, mode, columns, height):
             expect(response)
             expect(caret, visible=("#2 Issue message", "Codex received", "Task Agent reply", response, "\n> \n"),
                    hidden=("foreign reply", "只留在 B"))
+        if mode == "malformed_reply":
+            expect("Codex received · reply needs check")
+            expect(caret, visible=("#2 Issue message",), hidden=("Task Agent reply",))
         assert "issue_turn" not in final["issues"][1]["runs"]["a"]
         leave()
 
@@ -301,7 +308,8 @@ def run(binary, root, mode, columns, height):
 
 
 if __name__ == "__main__":
-    cases = (("reply", 40, 20), ("reply", 80, 24), ("lost_reply", 80, 24), ("lost_ack", 40, 20), ("rejected", 80, 24))
+    cases = (("reply", 40, 20), ("reply", 80, 24), ("lost_reply", 80, 24), ("lost_ack", 40, 20),
+             ("rejected", 80, 24), ("malformed_reply", 80, 24))
     for mode, columns, height in cases:
         with tempfile.TemporaryDirectory(prefix="bean-issue-live-") as temp:
             run(Path(sys.argv[1]).resolve(), Path(temp), mode, columns, height)
