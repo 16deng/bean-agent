@@ -29,4 +29,7 @@ func RegisterRepository(context.Context, string, string, string, Registry) (doma
 func WorkflowPatchPaths(context.Context, string) ([]string, error) {
 	return nil, domain.Unavailable
 }
+func CombineWorkflowPatches(context.Context, string, string, []WorkflowPatchInput) (WorkflowCombinedPatch, error) {
+	return WorkflowCombinedPatch{}, domain.Unavailable
+}
 func (h *Host) ReadCopy(string) ([]byte, error) { return nil, domain.Unavailable }
