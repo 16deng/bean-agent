@@ -3,7 +3,7 @@ package domain
 import (
 	"encoding/json"
 	"math"
-	"path"
+	"strings"
 )
 
 // The canonical request includes the trailing newline from json.Encoder.
@@ -44,22 +44,45 @@ func (c *WorkflowExecuteCompletion) UnmarshalJSON(raw []byte) error {
 // CheckWorkflowWritePaths applies the same component boundaries used for plan
 // validation. An approved directory authorizes its descendants.
 func CheckWorkflowWritePaths(scope, paths []string) error {
-	approved := make(map[string]bool, len(scope))
+	type directory struct {
+		children map[string]*directory
+		allowed  bool
+	}
+	root := &directory{}
 	for _, entry := range scope {
 		if !validWorkflowPath(entry) {
 			return BadArtifact
 		}
-		approved[entry] = true
+		node := root
+		for component := range strings.SplitSeq(entry, "/") {
+			if node.children == nil {
+				node.children = make(map[string]*directory)
+			}
+			child := node.children[component]
+			if child == nil {
+				child = &directory{}
+				node.children[component] = child
+			}
+			node = child
+		}
+		node.allowed = true
 	}
 	for _, file := range paths {
 		if !validWorkflowPath(file) {
 			return BadArtifact
 		}
-		for !approved[file] {
-			file = path.Dir(file)
-			if file == "." {
+		node := root
+		for component := range strings.SplitSeq(file, "/") {
+			node = node.children[component]
+			if node == nil {
 				return Denied
 			}
+			if node.allowed {
+				break
+			}
+		}
+		if !node.allowed {
+			return Denied
 		}
 	}
 	return nil
