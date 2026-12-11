@@ -277,6 +277,22 @@ func (w *workspaceTree) editable(file string) (fs.FileInfo, error) {
 	return nil, fs.ErrNotExist
 }
 
+func (w *workspaceTree) readText(file string) ([]byte, error) {
+	f, err := w.root.Open(file)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxFile+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxFile || !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
+		return nil, errors.New("file exceeds the text input limits")
+	}
+	return data, nil
+}
+
 func validateChanges(changes []Change, paths []string) error {
 	if len(changes) == 0 || len(changes) > len(paths) {
 		return errors.New("the candidate must change at least one approved file")
@@ -288,6 +304,16 @@ func validateChanges(changes []Change, paths []string) error {
 			return fmt.Errorf("duplicate or out-of-scope change to %q", change.Path)
 		}
 		delete(allowed, change.Path)
+		if change.RenameFrom != "" {
+			if !allowed[change.RenameFrom] {
+				return fmt.Errorf("duplicate or out-of-scope rename source %q", change.RenameFrom)
+			}
+			if change.Content != nil {
+				return errors.New("rename cannot include content")
+			}
+			delete(allowed, change.RenameFrom)
+			continue
+		}
 		if change.Content != nil {
 			total += len(*change.Content)
 			if len(*change.Content) > maxFile || strings.ContainsRune(*change.Content, 0) || total > maxMaterial {
@@ -300,6 +326,12 @@ func validateChanges(changes []Change, paths []string) error {
 
 func (w *workspaceTree) apply(ctx context.Context, changes []Change) error {
 	for _, change := range changes {
+		if change.RenameFrom != "" {
+			if err := w.rename(ctx, change.RenameFrom, change.Path); err != nil {
+				return err
+			}
+			continue
+		}
 		info, err := w.editable(change.Path)
 		missing := errors.Is(err, fs.ErrNotExist)
 		if err != nil && !missing {
@@ -312,14 +344,10 @@ func (w *workspaceTree) apply(ctx context.Context, changes []Change) error {
 			if err = w.root.Remove(change.Path); err != nil {
 				return err
 			}
-			if _, err = git(ctx, w.dir, nil, "update-index", "--force-remove", "--", change.Path); err != nil {
+			if err = w.removeFromIndex(ctx, change.Path); err != nil {
 				return err
 			}
 			continue
-		}
-		mode := "100644"
-		if info != nil && info.Mode().Perm()&0100 != 0 {
-			mode = "100755"
 		}
 		if err = w.root.MkdirAll(filepath.Dir(change.Path), 0700); err != nil {
 			return err
@@ -327,15 +355,59 @@ func (w *workspaceTree) apply(ctx context.Context, changes []Change) error {
 		if err = w.write(change.Path, strings.NewReader(*change.Content), 0600, os.O_TRUNC); err != nil {
 			return err
 		}
-		oid, err := git(ctx, w.dir, []byte(*change.Content), "hash-object", "-w", "--no-filters", "--stdin")
-		if err != nil {
-			return err
-		}
-		if _, err = git(ctx, w.dir, nil, "update-index", "--add", "--cacheinfo", mode+","+strings.TrimSpace(string(oid))+","+change.Path); err != nil {
+		if err = w.addToIndex(ctx, change.Path, []byte(*change.Content), info); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (w *workspaceTree) rename(ctx context.Context, from, to string) error {
+	info, err := w.editable(from)
+	if err != nil {
+		return fmt.Errorf("rename source %q: %w", from, err)
+	}
+	if _, err = w.editable(to); err == nil {
+		return fmt.Errorf("rename destination %q already exists", to)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("rename destination %q: %w", to, err)
+	}
+	data, err := w.readText(from)
+	if err != nil {
+		return fmt.Errorf("rename source %q: %w", from, err)
+	}
+	if err = w.root.MkdirAll(filepath.Dir(to), 0700); err != nil {
+		return err
+	}
+	// Link preserves the bytes and mode and fails if the destination exists.
+	if err = w.root.Link(from, to); err != nil {
+		return err
+	}
+	if err = w.root.Remove(from); err != nil {
+		return errors.Join(err, w.root.Remove(to))
+	}
+	if err = w.removeFromIndex(ctx, from); err != nil {
+		return err
+	}
+	return w.addToIndex(ctx, to, data, info)
+}
+
+func (w *workspaceTree) addToIndex(ctx context.Context, file string, data []byte, info fs.FileInfo) error {
+	mode := "100644"
+	if info != nil && info.Mode().Perm()&0100 != 0 {
+		mode = "100755"
+	}
+	oid, err := git(ctx, w.dir, data, "hash-object", "-w", "--no-filters", "--stdin")
+	if err != nil {
+		return err
+	}
+	_, err = git(ctx, w.dir, nil, "update-index", "--add", "--cacheinfo", mode+","+strings.TrimSpace(string(oid))+","+file)
+	return err
+}
+
+func (w *workspaceTree) removeFromIndex(ctx context.Context, file string) error {
+	_, err := git(ctx, w.dir, nil, "update-index", "--force-remove", "--", file)
+	return err
 }
 
 func (w *workspaceTree) patch(ctx context.Context, base string, files []string) ([]byte, error) {

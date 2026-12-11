@@ -92,26 +92,53 @@ type TestResult struct {
 	Output string `json:"output"`
 }
 
-// Change carries final bytes rather than an instruction for a shell.
-// A nil Content deletes the file. A pointer to "" creates or truncates it.
+// Change describes one file operation. RenameFrom moves the existing file to Path.
+// Otherwise, nil Content deletes the file and a pointer to "" writes an empty file.
 type Change struct {
-	Path    string  `json:"path"`
-	Content *string `json:"content"`
+	Path       string  `json:"path"`
+	Content    *string `json:"content"`
+	RenameFrom string  `json:"rename_from,omitempty"`
+}
+
+func (c Change) MarshalJSON() ([]byte, error) {
+	if c.RenameFrom != "" && c.Content == nil {
+		return json.Marshal(struct {
+			Path       string `json:"path"`
+			RenameFrom string `json:"rename_from"`
+		}{Path: c.Path, RenameFrom: c.RenameFrom})
+	}
+	// Keep content:null and the original field order for existing candidate digests.
+	type fields Change
+	return json.Marshal(fields(c))
 }
 
 func (c *Change) UnmarshalJSON(data []byte) error {
 	var value struct {
-		Path    string          `json:"path"`
-		Content json.RawMessage `json:"content"`
+		Path       string          `json:"path"`
+		Content    json.RawMessage `json:"content"`
+		RenameFrom json.RawMessage `json:"rename_from"`
 	}
 	if err := decode(data, &value); err != nil {
 		return err
 	}
-	if value.Content == nil {
-		return errors.New("change must explicitly supply content or null")
+	change := Change{Path: value.Path}
+	if value.RenameFrom != nil {
+		if value.Content != nil {
+			return errors.New("rename cannot include content")
+		}
+		if json.Unmarshal(value.RenameFrom, &change.RenameFrom) != nil || change.RenameFrom == "" {
+			return errors.New("rename_from must be a nonempty path")
+		}
+	} else {
+		if value.Content == nil {
+			return errors.New("change must explicitly supply content, null or rename_from")
+		}
+		if err := json.Unmarshal(value.Content, &change.Content); err != nil {
+			return err
+		}
 	}
-	c.Path = value.Path
-	return json.Unmarshal(value.Content, &c.Content)
+	*c = change
+	return nil
 }
 
 type Candidate struct {

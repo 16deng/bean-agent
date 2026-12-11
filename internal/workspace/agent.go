@@ -203,6 +203,7 @@ func (s Store) discuss(ctx context.Context, message string, plan bool) (any, err
 	if plan {
 		r.Role = "planning"
 		r.Instructions += " Return only JSON {\"goal\":\"...\",\"tickets\":[{\"id\":\"short-id\",\"title\":\"...\",\"brief\":\"standalone task without private discussion\",\"agent\":\"configured name\",\"read\":[\"existing paths\"],\"write\":[\"exact paths, including new files\"],\"knowledge\":[\"registered path\"],\"depends\":[\"task-id\"],\"checks\":[\"configured check\"]}]}. Use distinct workspace paths for parallel tasks. The owner will inspect and approve this exact plan before execution. Include only files required for each task."
+		r.Instructions += " For a rename, put both the source and destination in the same ticket's write list."
 	}
 	answer, err := callAgent(ctx, state.Config.Agents[state.Config.Main], r)
 	if err != nil {
