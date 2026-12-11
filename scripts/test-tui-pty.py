@@ -70,9 +70,13 @@ class Terminal:
         self.width = width
         self.pending = bytearray()
         self.eof = False
+        read_path, write_path = os.pipe()
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             try:
+                os.close(read_path)
+                os.write(write_path, os.fsencode(os.ttyname(0)))
+                os.close(write_path)
                 fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, width, 0, 0))
                 # Parent samples the settings before allowing exec, so it
                 # cannot accidentally snapshot the application's raw mode.
@@ -80,6 +84,11 @@ class Terminal:
                 os.execve(binary, [binary, "tui"], env)
             finally:
                 os._exit(125)
+        os.close(write_path)
+        try:
+            self.slave_path = os.fsdecode(os.read(read_path, 4096))
+        finally:
+            os.close(read_path)
 
     def __enter__(self):
         try:
@@ -347,6 +356,66 @@ def blocked_request_cases(binary, env, target):
                 server.join()
 
 
+def fill_output(tty):
+    # A separate slave description lets the test observe real backpressure
+    # without reading the master or modifying the child's inherited flags.
+    fd = os.open(tty.slave_path, os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK)
+    try:
+        total = 0
+        for size in (4096, 1):
+            block = b"~" * size
+            while total < 1024 * 1024:
+                try:
+                    total += os.write(fd, block)
+                except BlockingIOError:
+                    break
+            check(total < 1024 * 1024, "PTY output did not reach backpressure")
+    finally:
+        os.close(fd)
+
+
+def blocked_output_cases(binary, env):
+    project = "Project/Main discussion"
+    for key in (b"q", b"\x03", None):
+        with Terminal(binary, env, 96) as tty:
+            tty.frame(project)
+            fill_output(tty)
+            # No master reads from fill_output through the exit assertion
+            # (or through the navigation burst in the recovery case).
+            burst = b"j" * 1024 + b"4"
+            check(os.write(tty.fd, burst) == len(burst), "PTY did not accept the navigation burst")
+            if key is None:
+                deadline = time.monotonic() + TIMEOUT
+                header = b"\x1b[1;1HSessions/terminal | read only"
+                end = f"\x1b[{ROWS};1H{FOOTER[-1]}".encode("ascii")
+                while time.monotonic() < deadline:
+                    tty.read(deadline)
+                    start = tty.pending.rfind(CLEAR)
+                    if start >= 0 and end in tty.pending[start:]:
+                        frame = tty.pending[start:]
+                        if frame.startswith(CLEAR + header) and b"Recorded terminal receipts only." in frame:
+                            break
+                else:
+                    raise RuntimeError("latest complete view did not repaint after PTY backpressure")
+                os.write(tty.fd, b"q")
+                tty.finish(0)
+                continue
+            # Let the child reach a redraw before submitting the exit key.
+            time.sleep(0.2)
+            os.write(tty.fd, key)
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                pid, status = os.waitpid(tty.pid, os.WNOHANG)
+                if pid:
+                    tty.pid = None
+                    check(os.waitstatus_to_exitcode(status) == 0, "unexpected blocked-output exit status")
+                    break
+                time.sleep(0.01)
+            check(tty.pid is None, "bean did not exit while PTY output remained unread")
+            check(termios.tcgetattr(tty.fd) == tty.before, "blocked-output exit did not restore termios")
+            tty.finish(0)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--bean", type=Path, required=True)
@@ -369,6 +438,9 @@ def main():
                          expected["main_comment"], expected["path"], expected["digest"]):
                 check(text.encode("utf-8") not in output, "worker saw project data")
         owner_case(binary, dict(env, BEAN_TOKEN=owner), width, expected)
+    main_token = os.environ["BEAN_TUI_TEST_MAIN"]
+    owner_case(binary, dict(env, BEAN_TOKEN=main_token), 40, expected)
+    blocked_output_cases(binary, dict(env, BEAN_TOKEN=owner))
     for target in ("/v1/threads/ledger", "/v1/threads/ledger/comments",
                    "/v1/threads/ledger/native-sessions"):
         blocked_request_cases(binary, dict(env, BEAN_TOKEN=owner), target)

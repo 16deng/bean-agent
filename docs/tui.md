@@ -2,6 +2,8 @@
 
 Run `bean tui` from a foreground Linux or macOS terminal. It uses the same `BEAN_ADDR` and `BEAN_TOKEN` configuration as the other Bean clients. The service must be running. Press q or Ctrl-C during startup or any pending view request to cancel it and restore the terminal. Startup does not draw until the initial status and comments reads both succeed. The backend authorizes every request; owner and main tokens are supported and worker tokens are rejected.
 
+The workbench writes through a private nonblocking controlling-terminal descriptor, without changing the shell's stdout flags. A single writer keeps only the latest waiting repaint. A stalled output reader does not prevent quit or termios restoration. The writer checks cancellation between writes and polls in intervals of at most 20 ms. After restoring termios, shutdown makes a best-effort attempt to leave the alternate screen: the writer starts no new cleanup write after its 100 ms deadline, though a final poll can extend that attempt by up to 20 ms, excluding scheduling delays. If the terminal remains full, the escape sequence may be missing or incomplete; draining the PTY after exit cannot retry it. These limits do not guarantee that the terminal emulator has displayed any bytes.
+
 | Key | View |
 | --- | --- |
 | `1` | Project/Main discussion: the current ledger thread's status and comments |

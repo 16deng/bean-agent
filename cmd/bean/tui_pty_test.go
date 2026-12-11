@@ -145,6 +145,7 @@ func TestTUIForegroundPTY(t *testing.T) {
 		"PATH=/usr/bin:/bin", "HOME=" + f.root, "TERM=xterm", "LC_ALL=C",
 		"BEAN_ADDR=" + f.addr, "BEAN_TUI_TEST_OWNER=" + f.owner,
 		"BEAN_TUI_TEST_WORKER=" + f.worker, "BEAN_TUI_TEST_EXPECT=" + string(expect),
+		"BEAN_TUI_TEST_MAIN=" + f.main,
 	}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("foreground TUI checks: %v\n%s", err, out)

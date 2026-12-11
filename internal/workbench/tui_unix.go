@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 	"unicode"
 
 	"github.com/16deng/bean-agent/internal/client"
@@ -63,7 +64,12 @@ func TUI(c client.Client) (err error) {
 	// screens until both initial reads have succeeded.
 	var s screen
 	initial := true
-	alternate := false
+	var output *ttyOutput
+	outFD, e := unix.Open("/dev/tty", unix.O_WRONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if e != nil {
+		return errors.New("bean tui requires a writable controlling terminal")
+	}
+	defer unix.Close(outFD)
 	fd := int(os.Stdin.Fd())
 	old, e := term.MakeRaw(fd)
 	if e != nil {
@@ -71,9 +77,8 @@ func TUI(c client.Client) (err error) {
 	}
 	defer func() {
 		err = errors.Join(err, term.Restore(fd, old))
-		if alternate {
-			_, e := io.WriteString(os.Stdout, "\x1b[?1049l")
-			err = errors.Join(err, e)
+		if output != nil {
+			output.close()
 		}
 	}()
 
@@ -155,14 +160,19 @@ func TUI(c client.Client) (err error) {
 	}
 	change(discussion)
 	escape := byte(0)
+	var outputDone <-chan struct{}
 	for ctx.Err() == nil {
 		if !initial {
-			if e := draw(&s); e != nil {
+			frame, e := render(&s, outFD)
+			if e != nil {
 				return e
 			}
+			output.offer(frame)
 		}
 		select {
 		case <-ctx.Done():
+			return nil
+		case <-outputDone:
 			return nil
 		case <-resize:
 			continue
@@ -175,10 +185,8 @@ func TUI(c client.Client) (err error) {
 				if next.problem != "" {
 					return errors.New("cannot open ledger discussion; check the service and use an owner or main token")
 				}
-				alternate = true
-				if _, e := io.WriteString(os.Stdout, "\x1b[?1049h"); e != nil {
-					return e
-				}
+				output = newTTYOutput(ctx, outFD)
+				outputDone = output.done
 				initial = false
 			}
 			s = next
@@ -423,14 +431,13 @@ func wrap(s string, columns int) []string {
 	return lines
 }
 
-func draw(s *screen) error {
-	w, h, e := term.GetSize(int(os.Stdout.Fd()))
+func render(s *screen, fd int) (string, error) {
+	w, h, e := term.GetSize(fd)
 	if e != nil {
-		return e
+		return "", e
 	}
 	if w < 2 || h < 2 {
-		_, e := io.WriteString(os.Stdout, "\x1b[H\x1b[2J")
-		return e
+		return "\x1b[H\x1b[2J", nil
 	}
 	w = min(w-1, 240) // Leave the last cell unused to avoid autowrap.
 	h = min(h, 200)
@@ -482,6 +489,125 @@ func draw(s *screen) error {
 	for i, line := range footer {
 		fmt.Fprintf(&frame, "\x1b[%d;1H%s", h-len(footer)+i+1, line)
 	}
-	_, e = io.WriteString(os.Stdout, frame.String())
-	return e
+	return frame.String(), nil
+}
+
+const ttyPollMS = 20
+
+type ttyOutput struct {
+	cancel context.CancelFunc
+	frames chan string
+	done   chan struct{}
+}
+
+func newTTYOutput(parent context.Context, fd int) *ttyOutput {
+	ctx, cancel := context.WithCancel(parent)
+	o := &ttyOutput{cancel: cancel, frames: make(chan string, 1), done: make(chan struct{})}
+	go o.run(ctx, fd)
+	return o
+}
+
+// Only the event loop publishes; the writer can only remove frames.
+func (o *ttyOutput) offer(frame string) {
+	select {
+	case <-o.frames:
+	default:
+	}
+	o.frames <- frame
+}
+
+func (o *ttyOutput) close() {
+	o.cancel()
+	<-o.done
+}
+
+func (o *ttyOutput) run(ctx context.Context, fd int) {
+	defer close(o.done)
+	var cleanup, interrupted bool
+	defer func() {
+		if cleanup {
+			leave := "\x1b[?1049l"
+			if interrupted {
+				// CAN cancels an unfinished control sequence before leaving.
+				leave = "\x18" + leave
+			}
+			deadline := time.Now().Add(100 * time.Millisecond)
+			ttyWrite(fd, []byte(leave), func() bool {
+				return time.Now().Before(deadline)
+			}, nil)
+		}
+	}()
+	active := func() bool { return ctx.Err() == nil }
+	enter := []byte("\x1b[?1049h")
+	n, ok := ttyWrite(fd, enter, active, nil)
+	cleanup = n != 0
+	interrupted = cleanup && !ok
+	if !ok {
+		return
+	}
+	partial := false
+	for active() {
+		var frame string
+		select {
+		case <-ctx.Done():
+			return
+		case frame = <-o.frames:
+		}
+		for active() {
+			if partial {
+				frame = "\x18" + frame
+			}
+			var replacement string
+			n, ok := ttyWrite(fd, []byte(frame), active, func() bool {
+				select {
+				case replacement = <-o.frames:
+					return true
+				default:
+					return false
+				}
+			})
+			interrupted = !ok && (partial || n != 0)
+			if ok {
+				break
+			}
+			if replacement == "" {
+				return
+			}
+			partial = interrupted
+			frame = replacement
+		}
+		partial = false
+	}
+}
+
+// fd is a private nonblocking description. Do not use os.File.Write here:
+// its runtime poller can hide EAGAIN and wait for the terminal indefinitely.
+func ttyWrite(fd int, data []byte, active func() bool, replace func() bool) (int, bool) {
+	written := 0
+	poll := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLOUT}}
+	for written < len(data) && active() {
+		n, err := unix.Write(fd, data[written:])
+		if n > 0 {
+			written += n
+		}
+		switch err {
+		case unix.EINTR:
+			continue
+		case nil:
+			if n > 0 {
+				continue
+			}
+		case unix.EAGAIN:
+		default:
+			return written, false
+		}
+		if replace != nil && replace() {
+			return written, false
+		}
+		_, err = unix.Poll(poll, ttyPollMS)
+		if err != nil && err != unix.EINTR || poll[0].Revents&(unix.POLLERR|unix.POLLHUP|unix.POLLNVAL) != 0 {
+			return written, false
+		}
+	}
+	return written, written == len(data)
 }
