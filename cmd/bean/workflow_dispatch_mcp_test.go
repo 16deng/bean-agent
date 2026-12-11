@@ -21,7 +21,7 @@ const workflowDispatchToolName = "bean_dispatch_issue"
 
 func workflowDispatchFrame(id, arguments string) string {
 	return `{"jsonrpc":"2.0","id":` + strconv.Quote(id) + `,"method":"tools/call","params":{"name":"` +
-		workflowDispatchToolName + `","arguments":` + arguments + `}}`
+		workflowDispatchToolName + `","arguments":` + arguments + `,"_meta":{"progressToken":"fixture"}}}`
 }
 
 // This V2 tool has its own discovery test; preserve the original assertion
@@ -75,6 +75,17 @@ func TestMCPWorkflowDispatchRejectsInvalidSelectorsLocally(t *testing.T) {
 		strings.TrimSuffix(valid, "}") + `,"approve":true}`,
 	} {
 		frames = append(frames, workflowDispatchFrame(strconv.Itoa(i), args))
+	}
+	other := strings.Replace(valid, "proj_mcp_dispatch", "proj_other", 1)
+	for _, pair := range [][2]string{
+		{`"arguments":`, `"arguments":` + other + `,"arguments":`},
+		{`"params":`, `"params":{"name":"bean_dispatch_issue","arguments":` + other + `},"params":`},
+		{`"name":`, `"name":"bean_delegate","name":`},
+		{`"params":`, `"PARAMS":`},
+		{`"arguments":`, `"Arguments":`},
+	} {
+		frame := workflowDispatchFrame(strconv.Itoa(len(frames)-1), valid)
+		frames = append(frames, strings.Replace(frame, pair[0], pair[1], 1))
 	}
 	replies := runMCP(t, server.Listener.Addr().String(), "synthetic", frames...)
 	if len(replies) != len(frames) {
