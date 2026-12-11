@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"strconv"
 
 	"github.com/16deng/bean-agent/internal/domain"
 	"github.com/16deng/bean-agent/internal/project"
@@ -74,7 +75,9 @@ func (s *Store) AppendWorkNote(ctx context.Context, actor string, host *project.
 			VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`, note.Issue, run, attempt, key, note.Digest, in.Markdown).Scan(&note.ID); err != nil {
 			return err
 		}
-		return event(ctx, tx, v.Revision, run, "work.note_added", actor)
+		_, err = tx.Exec(ctx, `INSERT INTO bean_events(revision,run_id,kind,actor,detail)
+			VALUES ($1,$2,'work.note_added',$3,$4)`, v.Revision, run, actor, strconv.FormatInt(note.ID, 10))
+		return err
 	})
 	if err != nil {
 		return domain.WorkNoteRef{}, err

@@ -6,7 +6,7 @@ After starting a task, its local worker can append the observations worth handin
 bean work-note append RUN ATTEMPT INPUT_SHA256 trial-findings < findings.md
 ```
 
-The receipt carries the Issue, Run, Attempt, note ID and Markdown SHA-256. A repeat with the same key and exact Markdown on the still-running attempt returns the original receipt. The service records a single `work.note_added` event with the Run ID. A different note for an existing key is rejected. To add another observation, use a fresh key. The worker needs its Bearer credential and an active, started attempt. Device tickets have their own scope and cannot append through this command.
+The receipt carries the Issue, Run, Attempt, note ID and Markdown SHA-256. A repeat with the same key and exact Markdown on the still-running attempt returns the original receipt. The service records a single `work.note_added` event. Its stored record links to the note ID, and the discussion feed exposes the Run ID. A different note for an existing key is rejected. To add another observation, use a fresh key. The worker needs its Bearer credential and an active, started attempt. Device tickets have their own scope and cannot append through this command.
 
 The current main session or owner can list notes on that Issue, then open one receipt by ID and digest. The listing carries metadata and a `next_after` cursor. When `more_notes` is true, pass the cursor to continue. The open command writes the exact Markdown to stdout.
 

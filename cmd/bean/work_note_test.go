@@ -161,6 +161,10 @@ func TestWorkNotesFromCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
+	var subject string
+	if err := store.Pool.QueryRow(ctx, `SELECT detail FROM bean_events WHERE kind='work.note_added' AND run_id=$1`, receipt.Run).Scan(&subject); err != nil || subject != strconv.FormatInt(receipt.ID, 10) {
+		t.Fatalf("work-note event did not reference its receipt: %v", err)
+	}
 	foreign, err := project.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
