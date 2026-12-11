@@ -2,31 +2,59 @@ package live
 
 import "context"
 
-// A fast worker can finish before the first foreground reply. Preserve its
-// result for inspection and signing, even when both signals are already ready.
-func awaitStart(ctx context.Context, started <-chan struct{}, done <-chan workerResult) (*workerResult, error) {
+type workerProgress struct {
+	started, done  chan struct{}
+	followupCtx    context.Context
+	cancelFollowup context.CancelCauseFunc
+	// The worker writes these once, before closing done.
+	native Native
+	err    error
+}
+
+func newWorkerProgress(ctx context.Context) *workerProgress {
+	fg, cancel := context.WithCancelCause(ctx)
+	return &workerProgress{started: make(chan struct{}), done: make(chan struct{}), followupCtx: fg, cancelFollowup: cancel}
+}
+
+func (w *workerProgress) finish(id Native, err error) {
+	w.native, w.err = id, err
+	if err != nil {
+		// A terminal may already be waiting for the user's next line.
+		w.cancelFollowup(err)
+	}
+	close(w.done)
+}
+
+func (w *workerProgress) followup(waitForStart bool, ask func(context.Context, bool) (string, error)) (string, error) {
+	if waitForStart {
+		select {
+		case <-w.started:
+		case <-w.done:
+		case <-w.followupCtx.Done():
+			return "", context.Cause(w.followupCtx)
+		}
+	}
+	finished := false
 	select {
-	case r := <-done:
-		return &r, r.err
+	case <-w.done:
+		finished = true
 	default:
 	}
-	select {
-	case r := <-done:
-		return &r, r.err
-	case <-started:
-		return nil, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	if err := context.Cause(w.followupCtx); err != nil {
+		return "", err
 	}
+	reply, err := ask(w.followupCtx, finished)
+	if cause := context.Cause(w.followupCtx); cause != nil {
+		return "", cause
+	}
+	return reply, err
 }
-func awaitResult(ctx context.Context, early *workerResult, done <-chan workerResult) (workerResult, error) {
-	if early != nil {
-		return *early, early.err
-	}
+
+func (w *workerProgress) wait(ctx context.Context) (Native, error) {
 	select {
-	case r := <-done:
-		return r, r.err
+	case <-w.done:
+		return w.native, w.err
 	case <-ctx.Done():
-		return workerResult{}, ctx.Err()
+		return Native{}, ctx.Err()
 	}
 }

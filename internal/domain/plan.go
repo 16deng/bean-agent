@@ -30,23 +30,26 @@ const (
 )
 
 type Spec struct {
-	Path      string `json:"path"`
-	Operation string `json:"operation"`
-	Title     string `json:"title"`
-	Acceptor  string `json:"acceptor"`
-	Output    string `json:"output_path,omitempty"`
-	Goal      string `json:"goal,omitempty"`
-	Suite     string `json:"test_suite_sha256,omitempty"`
+	Path          string `json:"path"`
+	Operation     string `json:"operation"`
+	Title         string `json:"title"`
+	Acceptor      string `json:"acceptor"`
+	Output        string `json:"output_path,omitempty"`
+	Goal          string `json:"goal,omitempty"`
+	Suite         string `json:"test_suite_sha256,omitempty"`
+	KnowledgeHash string `json:"knowledge_sha256,omitempty"`
 }
 
 func (s Spec) Validate() error {
 	if s.Operation == coding.Operation {
-		if s == CodingSpec(s.Acceptor) && (s.Acceptor == "main" || s.Acceptor == "owner") {
+		base := CodingSpec(s.Acceptor)
+		base.KnowledgeHash = s.KnowledgeHash
+		if s == base && (s.Acceptor == "main" || s.Acceptor == "owner") && (s.KnowledgeHash == "" || ValidDigest(s.KnowledgeHash)) {
 			return nil
 		}
 		return Invalid
 	}
-	if s.Goal != "" || s.Suite != "" {
+	if s.Goal != "" || s.Suite != "" || s.KnowledgeHash != "" {
 		return Invalid
 	}
 	if s.Output != "" && s.Output != VersionPath {
@@ -72,12 +75,13 @@ func ValidDigest(s string) bool {
 }
 
 type Plan struct {
-	Revision   int        `json:"revision"`
-	Digest     string     `json:"sha256"`
-	Spec       Spec       `json:"spec"`
-	ApprovedBy *string    `json:"approved_by"`
-	ApprovedAt *time.Time `json:"approved_at"`
-	Active     bool       `json:"active"`
+	Revision      int        `json:"revision"`
+	Digest        string     `json:"sha256"`
+	Spec          Spec       `json:"spec"`
+	ApprovedBy    *string    `json:"approved_by"`
+	ApprovedAt    *time.Time `json:"approved_at"`
+	Active        bool       `json:"active"`
+	KnowledgeText string     `json:"knowledge_text,omitempty"`
 }
 type Selection struct {
 	Revision int    `json:"revision"`
