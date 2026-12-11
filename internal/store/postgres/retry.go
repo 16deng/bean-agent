@@ -19,8 +19,12 @@ import (
 const checkColumns = "run_id,previous_attempt,next_attempt,input_digest,evidence,checked_by,checked_at"
 
 func readCheck(row pgx.Row) (c domain.RetryCheck, err error) {
-	err = row.Scan(&c.Run, &c.Previous, &c.Next, &c.Hash, &c.Evidence, &c.By, &c.At)
+	err = row.Scan(checkFields(&c)...)
 	return
+}
+
+func checkFields(c *domain.RetryCheck) []any {
+	return []any{&c.Run, &c.Previous, &c.Next, &c.Hash, &c.Evidence, &c.By, &c.At}
 }
 
 func retryFiles(host *project.Host, v record) error {

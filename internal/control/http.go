@@ -70,6 +70,8 @@ func NewWithFollowObserver(s *postgres.Store, owner, main, worker string, host *
 	mux.HandleFunc("GET /v1/threads/ledger/pending-deliveries", h.auth(200, h.pendingDesk))
 	mux.HandleFunc("GET /v1/threads/ledger/deliveries", h.auth(200, h.inbox))
 	mux.HandleFunc("GET /v1/threads/ledger/deliveries/{run}", h.auth(200, h.inspect))
+	mux.HandleFunc("GET /v1/threads/ledger/deliveries/{run}/attempts/{attempt}/late", h.auth(200, h.archiveVersions))
+	mux.HandleFunc("GET /v1/threads/ledger/deliveries/{run}/attempts/{attempt}/late/{hash}", h.auth(200, h.archivedCode))
 	mux.HandleFunc("GET /v1/threads/ledger/deliveries/{run}/review-input/{attempt}/{sha}", h.auth(200, h.reviewInput))
 	mux.HandleFunc("POST /v1/threads/ledger/deliveries/{run}/review", h.auth(200, h.review))
 	mux.HandleFunc("GET /v1/threads/ledger/deliveries/{run}/review", h.auth(200, h.reviewStatus))
@@ -151,7 +153,7 @@ func (h handler) route(success int, worker bool, fn action) http.HandlerFunc {
 					code = 403
 				case domain.Missing:
 					code = 404
-				case domain.AlreadyPaired, domain.ReviewRequired, domain.Unapproved, domain.Stale, domain.Pending, domain.Changed, domain.WrongState, domain.BadArtifact, domain.KeyConflict, domain.WrongAttempt, domain.KnowledgeBudget:
+				case domain.AlreadyPaired, domain.ReviewRequired, domain.Unapproved, domain.Stale, domain.Pending, domain.Changed, domain.WrongState, domain.BadArtifact, domain.KeyConflict, domain.WrongAttempt, domain.KnowledgeBudget, domain.LateArchived:
 					code = 409
 				case domain.FollowBlocked, domain.FollowObservationBlocked:
 					code = 409
