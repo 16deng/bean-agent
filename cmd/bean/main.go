@@ -22,7 +22,7 @@ import (
 	"github.com/16deng/bean-agent/internal/store/postgres"
 )
 
-const usage = "bean serve | draft TITLE main|owner [version] | draft-code main|owner [--knowledge-stdin] | show REV | approve REV SHA256 | live-code REV SHA256 [--scripted] | comment TEXT | delegate REV SHA256 [--key KEY] | status | inbox | delivery RUN | open RUN | accept RUN SHA256 | publish RUN | fixture-main REV SHA256 | fixture-worker RUN"
+const usage = "bean serve | draft TITLE main|owner [version] | draft-code main|owner [--knowledge-stdin] | show REV | approve REV SHA256 | live-code REV SHA256 [--scripted] | comment TEXT | delegate REV SHA256 [--key KEY] | status | inbox | delivery RUN | open RUN | export RUN ISSUE ATTEMPT REV SHA256 OUTDIR | accept RUN SHA256 | publish RUN | fixture-main REV SHA256 | fixture-worker RUN"
 
 func main() {
 	if e := run(os.Args[1:]); e != nil {
@@ -77,17 +77,17 @@ func run(args []string) error {
 		}
 		return json.NewEncoder(os.Stdout).Encode(d)
 	}
+	if args[0] == "export" {
+		return exportIssue(ctx, c, args[1:], os.Stdout)
+	}
 	if args[0] == "open" && len(args) == 2 {
 		id, e := postgres.Revision(args[1])
 		if e != nil {
 			return e
 		}
-		var v domain.Inspection
-		if e = c.Value(ctx, "GET", fmt.Sprintf("/v1/threads/ledger/deliveries/%d", id), nil, &v); e != nil {
+		v, e := openDelivery(ctx, c, id)
+		if e != nil {
 			return e
-		}
-		if len(v.File) == 0 || domain.Hash(v.File) != v.OutputHash {
-			return domain.Pending
 		}
 		_, e = os.Stdout.Write(v.File)
 		return e

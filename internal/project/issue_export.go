@@ -1,0 +1,170 @@
+//go:build linux || darwin
+
+package project
+
+import (
+	"archive/zip"
+	"bytes"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+
+	"github.com/16deng/bean-agent/internal/domain"
+	"golang.org/x/sys/unix"
+)
+
+type IssueExportSelection struct {
+	Run, Issue, Revision int
+	Attempt, SHA256      string
+}
+
+func (s IssueExportSelection) Validate() error {
+	if s.Run <= 0 || s.Issue <= 0 || s.Revision <= 0 || !domain.ValidRequestKey(s.Attempt) || !domain.ValidDigest(s.SHA256) {
+		return domain.Invalid
+	}
+	return nil
+}
+
+type IssueExport struct {
+	File   string `json:"file"`
+	Digest string `json:"zip_sha256"`
+}
+
+type issueExportManifest struct {
+	Thread     string `json:"thread_id"`
+	Run        int    `json:"run_id"`
+	Issue      int    `json:"issue_id"`
+	Attempt    string `json:"attempt_id"`
+	Revision   int    `json:"revision"`
+	AcceptedBy string `json:"accepted_by"`
+	InputHash  string `json:"input_sha256"`
+	OutputHash string `json:"output_sha256"`
+	Bytes      int    `json:"bytes"`
+}
+
+// ExportIssueFiles publishes only the verified actual file from an authorized inspection.
+func ExportIssueFiles(parent string, s IssueExportSelection, v domain.Inspection) (IssueExport, error) {
+	var result IssueExport
+	if err := s.Validate(); err != nil {
+		return result, err
+	}
+	if v.Thread != domain.Thread || v.Run != s.Run || v.Issue != s.Issue || v.Revision != s.Revision {
+		return result, domain.BadArtifact
+	}
+	if v.Attempt != s.Attempt {
+		return result, domain.WrongAttempt
+	}
+	if v.WriteState != "written" || len(v.File) == 0 || domain.Hash(v.File) != v.OutputHash {
+		return result, domain.Pending
+	}
+	switch v.ActualPath {
+	case domain.Report, domain.VersionFile(s.Run), domain.CodingFile(s.Run):
+	default:
+		return result, domain.BadArtifact
+	}
+	if v.RunState != "succeeded" || v.IssueState != "accepted" || v.AcceptedBy == "" || v.AcceptedBy != v.Spec.Acceptor {
+		return result, domain.WrongState
+	}
+	if v.AcceptedHash != s.SHA256 || v.OutputHash != s.SHA256 || !domain.ValidDigest(v.InputHash) {
+		return result, domain.BadArtifact
+	}
+	manifest, err := json.Marshal(issueExportManifest{domain.Thread, s.Run, s.Issue, s.Attempt, s.Revision, v.AcceptedBy, v.InputHash, v.OutputHash, len(v.File)})
+	if err != nil {
+		return result, err
+	}
+	var buf bytes.Buffer
+	z := zip.NewWriter(&buf)
+	for _, member := range []struct {
+		name string
+		data []byte
+	}{{"delivery.bin", v.File}, {"manifest.json", manifest}} {
+		h := &zip.FileHeader{Name: member.name, Method: zip.Store}
+		h.SetMode(0600)
+		w, err := z.CreateHeader(h)
+		if err != nil {
+			return result, err
+		}
+		if _, err = w.Write(member.data); err != nil {
+			return result, err
+		}
+	}
+	if err = z.Close(); err != nil {
+		return result, err
+	}
+	if parent == "" {
+		return result, domain.Invalid
+	}
+	parent, err = filepath.Abs(parent)
+	if err != nil {
+		return result, err
+	}
+	dir, err := Open(parent)
+	if err != nil {
+		return result, err
+	}
+	defer dir.Close()
+	name := fmt.Sprintf("bean-run-%d-%s.zip", s.Run, s.SHA256)
+	if err = publishIssueExport(dir, name, buf.Bytes()); err != nil {
+		return result, err
+	}
+	return IssueExport{File: filepath.Join(parent, name), Digest: domain.Hash(buf.Bytes())}, nil
+}
+
+func publishIssueExport(h *Host, name string, data []byte) error {
+	fd := int(h.root.Fd())
+	tmp := ".bean-export-" + rand.Text()
+	n, err := unix.Openat(fd, tmp, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if tmp != "" {
+			_ = unix.Unlinkat(fd, tmp, 0)
+		}
+	}()
+	f := os.NewFile(uintptr(n), "issue export stage")
+	if _, err = f.Write(data); err == nil {
+		err = f.Sync()
+	}
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if err = renameExclusive(fd, tmp, name); errors.Is(err, unix.EEXIST) {
+		if err = compareIssueExport(fd, name, data); err != nil {
+			return err
+		}
+		if err = unix.Unlinkat(fd, tmp, 0); err != nil {
+			return err
+		}
+	} else if err != nil {
+		return err
+	}
+	tmp = ""
+	return h.root.Sync()
+}
+
+func compareIssueExport(dir int, name string, expected []byte) error {
+	fd, err := unix.Openat(dir, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return domain.Changed
+	}
+	f := os.NewFile(uintptr(fd), "existing issue export")
+	defer f.Close()
+	var st unix.Stat_t
+	if unix.Fstat(fd, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Nlink != 1 || st.Size != int64(len(expected)) {
+		return domain.Changed
+	}
+	got, err := io.ReadAll(io.LimitReader(f, int64(len(expected))+1))
+	if err != nil || !bytes.Equal(got, expected) {
+		return domain.Changed
+	}
+	return f.Sync()
+}
