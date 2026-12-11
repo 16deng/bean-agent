@@ -18,14 +18,20 @@ func (c Client) WorkflowDelivery(ctx context.Context, projectID, deliveryID stri
 		return domain.WorkflowDelivery{}, err
 	}
 	var d domain.WorkflowDelivery
+	var patch *string
+	var current *bool
 	if !exactFields(raw, map[string]any{
 		"project_id": &d.ProjectID, "plan_revision": &d.PlanRevision, "plan_digest": &d.PlanDigest,
 		"base_commit": &d.BaseCommit, "issue_id": &d.IssueID, "issue_key": &d.IssueKey,
 		"run_id": &d.RunID, "attempt": &d.Attempt, "delivery_id": &d.DeliveryID,
-		"patch_text": &d.PatchText, "patch_sha256": &d.PatchSHA, "delivery_digest": &d.DeliveryDigest,
-		"checks": &d.Checks, "summary": &d.Summary, "current": &d.Current, "issue_status": &d.IssueStatus,
+		"patch_text": &patch, "patch_sha256": &d.PatchSHA, "delivery_digest": &d.DeliveryDigest,
+		"checks": &d.Checks, "summary": &d.Summary, "current": &current, "issue_status": &d.IssueStatus,
 		"review_verdict": &d.ReviewVerdict, "accepted_at": &d.AcceptedAt,
-	}) || d.Validate(projectID, deliveryID) != nil {
+	}) || patch == nil || current == nil {
+		return domain.WorkflowDelivery{}, invalidReply
+	}
+	d.PatchText, d.Current = *patch, *current
+	if d.Validate(projectID, deliveryID) != nil {
 		return domain.WorkflowDelivery{}, invalidReply
 	}
 	return d, nil

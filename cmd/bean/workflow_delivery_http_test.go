@@ -57,8 +57,11 @@ func TestRD02WorkflowDeliveryHTTP(t *testing.T) {
 	}
 	oldEvidence := domain.WorkflowDeliveryEvidence{
 		PatchText: "diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-before\n+原版\n",
-		Checks:    []domain.WorkflowCheckResult{{Argv: []string{"go", "test", "./..."}, Exit: 0, Output: "go test: PASS\r\n"}},
-		Summary:   "Update fixture docs",
+		Checks: []domain.WorkflowCheckResult{
+			{Argv: []string{"go", "test", "./..."}, Exit: 0, Output: "go test: PASS\r\n"},
+			{Argv: []string{"printf", "%s", ""}, Exit: 0, Output: ""},
+		},
+		Summary: "Update fixture docs",
 	}
 	seedDelivery := func(deliveryID, runID string, attempt int, evidence domain.WorkflowDeliveryEvidence) string {
 		t.Helper()
@@ -169,6 +172,20 @@ func TestRD02WorkflowDeliveryHTTP(t *testing.T) {
 		WHERE delivery_id=$1`, originalID, "tampered check output")
 	if _, err := owner.WorkflowDelivery(ctx, projectID, originalID); !errors.Is(err, domain.BadArtifact) {
 		t.Fatalf("modified checks were readable: %v", err)
+	}
+	for _, malformed := range []string{
+		`{"argv":["printf","%s",""],"output":""}`,
+		`{"argv":["printf","%s",""],"exit":null,"output":""}`,
+		`{"argv":["printf","%s",""],"exit":0}`,
+		`{"argv":["printf","%s",""],"exit":0,"output":null}`,
+		`{"argv":["printf","%s",null],"exit":0,"output":""}`,
+		`{"argv":["printf","%s",""],"exit":0,"output":"","unrecognized":true}`,
+	} {
+		exec(`UPDATE bean_v2_deliveries SET checks_json=jsonb_set($2::jsonb,'{1}',$3::jsonb)
+			WHERE delivery_id=$1`, originalID, oldEvidence.Checks, malformed)
+		if _, err := owner.WorkflowDelivery(ctx, projectID, originalID); !errors.Is(err, domain.BadArtifact) {
+			t.Fatalf("corrupted check was readable: %s (%v)", malformed, err)
+		}
 	}
 	exec(`UPDATE bean_v2_deliveries SET checks_json=$2 WHERE delivery_id=$1`, originalID, oldEvidence.Checks)
 	exec(`UPDATE bean_v2_deliveries SET summary='changed without a new digest' WHERE delivery_id=$1`, originalID)
