@@ -58,6 +58,7 @@ func NewWithFollowObserver(s *postgres.Store, owner, main, worker string, host *
 	mux.HandleFunc("POST /v1/threads/ledger/main", h.auth(200, h.handoff))
 	mux.HandleFunc("PUT /v1/threads/ledger/follow-selections/{rev}", h.auth(200, h.selectFollow))
 	mux.HandleFunc("POST /v1/threads/ledger/follow-claim", h.auth(200, h.claimFollow))
+	mux.HandleFunc("GET /v1/threads/ledger/follow-presence", h.auth(200, h.followPresence))
 	mux.HandleFunc("POST /v1/threads/ledger/comments", h.auth(201, h.comment))
 	mux.HandleFunc("GET /v1/threads/ledger", h.auth(200, h.status))
 	mux.HandleFunc("GET /v1/threads/ledger/events", h.auth(200, h.events))
