@@ -136,7 +136,11 @@ func ReadRepositoryBinding(ctx context.Context, dir string) (domain.ProjectBindi
 		return zero, errors.New("git project registration is pending; retry bean init")
 	}
 	b := doc.ProjectBinding
-	if b == nil || b.ControlAddr == "" || !domain.ValidProjectID(b.ProjectID) || !domain.ValidGitCommit(b.InitialCommit) {
+	if b == nil || b.ControlAddr == "" || !domain.ValidProjectID(b.ProjectID) {
+		return zero, errors.New("invalid Git project binding")
+	}
+	registration := domain.ProjectRegistration{ProjectID: b.ProjectID, Name: b.Name, InitialCommit: b.InitialCommit}
+	if registration.Validate() != nil {
 		return zero, errors.New("invalid Git project binding")
 	}
 	return *b, nil
