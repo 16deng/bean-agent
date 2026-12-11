@@ -24,7 +24,7 @@ func (d DeviceClient) ClaimWorkflowRun(ctx context.Context, projectID string, re
 	var status int
 	raw, err := (Client{Addr: d.addr}).request(ctx, http.MethodPut, path, request, http.StatusOK, "Device "+d.ticket, true, &status)
 	if err != nil {
-		return domain.WorkflowClaimReceipt{}, workflowClaimError(status, err)
+		return domain.WorkflowClaimReceipt{}, workflowDeviceTransitionError(status, err)
 	}
 
 	var receipt domain.WorkflowClaimReceipt
@@ -45,7 +45,7 @@ func (d DeviceClient) ClaimWorkflowRun(ctx context.Context, projectID string, re
 	return receipt, nil
 }
 
-func workflowClaimError(status int, err error) error {
+func workflowDeviceTransitionError(status int, err error) error {
 	if err == ErrNoReply {
 		return err
 	}
