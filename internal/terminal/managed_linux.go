@@ -221,10 +221,11 @@ func validManagedID(id string) bool {
 }
 
 type managedSession struct {
-	id     string
-	master *os.File
-	child  *exec.Cmd
-	done   chan struct{}
+	id      string
+	master  *os.File
+	child   *exec.Cmd
+	exiting chan struct{}
+	done    chan struct{}
 
 	mu       sync.Mutex
 	user     *managedAttachment
@@ -257,7 +258,7 @@ func startManaged(program, directory string, req managedRequest, attachment *man
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0, Pdeathsig: syscall.SIGKILL}
 	session := &managedSession{
 		id: hex.EncodeToString(id[:]), master: master, child: cmd,
-		done: make(chan struct{}), user: attachment,
+		exiting: make(chan struct{}), done: make(chan struct{}), user: attachment,
 	}
 	started := make(chan error, 1)
 	go func() {
@@ -387,6 +388,7 @@ func (p *managedSession) wait() {
 		}
 	}()
 	waitErr := p.child.Wait()
+	close(p.exiting)
 	// A descendant may still hold the slave. Preserve the direct child's last
 	// output without waiting indefinitely for inherited descriptors.
 	timer := time.NewTimer(250 * time.Millisecond)
@@ -415,14 +417,22 @@ func (p *managedSession) bridge(reader io.Reader, a *managedAttachment) {
 	go func() {
 		defer close(peerDone)
 		var buf [4096]byte
+		writeOpen := true
 		for {
 			n, err := reader.Read(buf[:])
-			if n > 0 {
-				if p.master.SetWriteDeadline(time.Now().Add(time.Second)) != nil {
-					return
-				}
-				if _, writeErr := p.master.Write(buf[:n]); writeErr != nil {
-					return
+			if n > 0 && writeOpen {
+				if writeErr := p.writeInput(buf[:n]); writeErr != nil {
+					// Closing the PTY input as the child exits does not mean
+					// that the frontend left. Keep the output and its final
+					// exit frame available to the same connection.
+					writeOpen = false
+					if !errors.Is(writeErr, os.ErrClosed) && !errors.Is(writeErr, unix.EIO) {
+						select {
+						case <-p.exiting:
+						default:
+							return
+						}
+					}
 				}
 			}
 			if err != nil {
@@ -464,4 +474,17 @@ func (p *managedSession) bridge(reader io.Reader, a *managedAttachment) {
 			return
 		}
 	}
+}
+
+func (p *managedSession) writeInput(data []byte) error {
+	select {
+	case <-p.exiting:
+		return os.ErrClosed
+	default:
+	}
+	if err := p.master.SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
+		return err
+	}
+	_, err := p.master.Write(data)
+	return err
 }

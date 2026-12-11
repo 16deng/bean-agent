@@ -21,6 +21,7 @@ import (
 )
 
 const managedUsage = "usage: bean terminal start | attach SESSION_ID | status [SESSION_ID]"
+const managedExitReadTimeout = 3 * time.Second
 
 func ManagedTerminal(args []string) (int, error) {
 	if len(args) == 0 || len(args) > 2 {
@@ -123,6 +124,12 @@ func callManaged(addr *net.UnixAddr, key managedKey, req managedRequest) (*net.U
 }
 
 var errDetachTerminal = errors.New("detach managed terminal")
+var errTerminalSocketWrite = errors.New("write managed terminal input")
+
+type managedOutputResult struct {
+	code int
+	err  error
+}
 
 func managedFrontend(conn *net.UnixConn, reader *bufio.Reader) (*int, error) {
 	// Open a separate file description so cancellation never changes the
@@ -141,26 +148,35 @@ func managedFrontend(conn *net.UnixConn, reader *bufio.Reader) (*int, error) {
 	}
 	defer term.Restore(fd, original)
 
-	type outputResult struct {
-		code int
-		err  error
-	}
-	toTerminal, fromTerminal := make(chan outputResult, 1), make(chan error, 1)
+	toTerminal, fromTerminal := make(chan managedOutputResult, 1), make(chan error, 1)
 	go func() {
 		code, err := copyManagedOutput(os.Stdout, reader)
-		toTerminal <- outputResult{code, err}
+		toTerminal <- managedOutputResult{code, err}
 	}()
 	go func() { fromTerminal <- forwardTerminalInput(conn, input) }()
-	select {
-	case got := <-toTerminal:
-		return &got.code, got.err
-	case err := <-fromTerminal:
-		if errors.Is(err, errDetachTerminal) || errors.Is(err, io.EOF) || errors.Is(err, syscall.EIO) {
+	return waitManagedFrontend(ctx, conn, toTerminal, fromTerminal)
+}
+
+func waitManagedFrontend(ctx context.Context, conn *net.UnixConn, output <-chan managedOutputResult, input <-chan error) (*int, error) {
+	for {
+		select {
+		case got := <-output:
+			return &got.code, got.err
+		case err := <-input:
+			if errors.Is(err, errTerminalSocketWrite) {
+				// A failed input send can race with an already buffered
+				// exit frame. The output reader supplies the final result.
+				input = nil
+				_ = conn.SetReadDeadline(time.Now().Add(managedExitReadTimeout))
+				continue
+			}
+			if errors.Is(err, errDetachTerminal) || errors.Is(err, io.EOF) || errors.Is(err, syscall.EIO) {
+				return nil, nil
+			}
+			return nil, err
+		case <-ctx.Done():
 			return nil, nil
 		}
-		return nil, err
-	case <-ctx.Done():
-		return nil, nil
 	}
 }
 
@@ -196,7 +212,7 @@ func forwardTerminalInput(conn io.Writer, input io.Reader) error {
 			}
 			if len(data) != 0 {
 				if _, writeErr := conn.Write(data); writeErr != nil {
-					return writeErr
+					return fmt.Errorf("%w: %v", errTerminalSocketWrite, writeErr)
 				}
 			}
 			if detach >= 0 {

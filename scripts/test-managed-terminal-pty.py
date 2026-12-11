@@ -173,7 +173,7 @@ def exercise(bean, project):
         finishing = front(owner, "attach", session)
         assert finishing.expect(ATTACHED).groups() == (handle, process)
         finishing.wait_raw()
-        finishing.send(b"finish\n")
+        finishing.send(b"finish\nreport\n")
         finishing.expect(rb"GOODBYE " + child_line + rb" hot")
         finishing.expect(rb"pid " + child_line + rb" exited 23")
         assert finishing.wait() == 23 and finishing.original == termios.tcgetattr(finishing.fd)
