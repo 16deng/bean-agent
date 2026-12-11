@@ -30,9 +30,16 @@ func (s IssueExportSelection) Validate() error {
 }
 
 type IssueExport struct {
-	File                string `json:"file"`
-	Digest              string `json:"zip_sha256"`
-	DurabilityConfirmed bool   `json:"durability_confirmed"`
+	File   string `json:"file"`
+	Digest string `json:"zip_sha256"`
+	// DurabilityConfirmed reports successful fsync of the checked archive and
+	// its immediate output directory. Crash persistence of the full receipt path
+	// assumes that the output directory's entry in its parent and all ancestor
+	// directory entries were already durable. This field does not guarantee
+	// persistence of newly created or renamed directories along that path.
+	// Path binding revalidation observes what the path resolves to at the time
+	// of the check; it does not establish persistence.
+	DurabilityConfirmed bool `json:"durability_confirmed"`
 }
 
 type issueExportManifest struct {
