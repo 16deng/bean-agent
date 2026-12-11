@@ -32,7 +32,7 @@ func (r deskTerminalReader) Read(p []byte) (int, error) {
 	return r.Reader.Read(p[:min(1, len(p))])
 }
 
-func readDeskKey(in *bufio.Reader) (deskKey, error) {
+func readDeskKey(in *bufio.Reader, fd int) (deskKey, error) {
 	r, n, err := in.ReadRune()
 	if err != nil {
 		return deskKey{}, err
@@ -43,20 +43,31 @@ func readDeskKey(in *bufio.Reader) (deskKey, error) {
 	if r != '\x1b' {
 		return deskKey{value: r}, nil
 	}
-	prefix, err := in.ReadByte()
+	prefix, ready, err := readDeskEscapeByte(in, fd)
 	if err != nil {
 		return deskKey{}, err
 	}
+	if !ready || prefix == '\r' || prefix == '\n' {
+		// Some terminals encode a modified Enter with an Escape prefix.
+		return deskKey{value: r}, nil
+	}
 	if prefix != '[' && prefix != 'O' {
-		return deskKey{}, in.UnreadByte()
+		return deskKey{value: r}, in.UnreadByte()
 	}
 	// Consume a complete control sequence; keep only the prefixes used here.
 	var seq [4]byte
 	size := 0
 	for {
-		b, err := in.ReadByte()
+		b, ready, err := readDeskEscapeByte(in, fd)
 		if err != nil {
 			return deskKey{}, err
+		}
+		if !ready {
+			return deskKey{}, nil
+		}
+		if b == '\x1b' {
+			// A new key may follow an unfinished terminal sequence.
+			return deskKey{}, in.UnreadByte()
 		}
 		if size < len(seq) {
 			seq[size] = b
@@ -89,6 +100,17 @@ func readDeskKey(in *bufio.Reader) (deskKey, error) {
 		return readDeskPaste(in)
 	}
 	return deskKey{value: key}, nil
+}
+
+func readDeskEscapeByte(in *bufio.Reader, fd int) (byte, bool, error) {
+	if in.Buffered() == 0 {
+		ready, err := waitForDeskEscapeByte(fd)
+		if err != nil || !ready {
+			return 0, false, err
+		}
+	}
+	b, err := in.ReadByte()
+	return b, err == nil, err
 }
 
 func readDeskPaste(in *bufio.Reader) (deskKey, error) {
