@@ -1,0 +1,367 @@
+package workspace
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+func gitCommand(ctx context.Context, dir string, args ...string) *exec.Cmd {
+	args = append([]string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+		"-c", "maintenance.auto=false", "-c", "gc.auto=0", "-c", "submodule.recurse=false",
+		"-c", "core.quotePath=true", "-C", dir}, args...)
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Env = append(cleanEnvironment("GIT_"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_NO_REPLACE_OBJECTS=1", "GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1", "GIT_TERMINAL_PROMPT=0")
+	return cmd
+}
+
+func git(ctx context.Context, dir string, data []byte, args ...string) ([]byte, error) {
+	cmd := gitCommand(ctx, dir, args...)
+	if data != nil {
+		cmd.Stdin = bytes.NewReader(data)
+	}
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("git %s: %w", args[0], err)
+	}
+	return out, nil
+}
+
+func cleanEnvironment(prefix string) []string {
+	var result []string
+	for _, variable := range os.Environ() {
+		if !strings.HasPrefix(variable, prefix) {
+			result = append(result, variable)
+		}
+	}
+	return result
+}
+
+func repository(ctx context.Context, dir string) (string, error) {
+	out, err := git(ctx, dir, nil, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(strings.TrimSuffix(string(out), "\n"))
+}
+
+func head(ctx context.Context, dir string) (string, error) {
+	out, err := git(ctx, dir, nil, "rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSuffix(string(out), "\n"), nil
+}
+
+func committed(ctx context.Context, dir, base, file string) (string, error) {
+	out, err := git(ctx, dir, nil, "ls-tree", "-z", base, "--", ":(literal)"+file)
+	if err != nil {
+		return "", err
+	}
+	mode, oid, err := treeRecord(out, file)
+	if err != nil || (mode != "100644" && mode != "100755") {
+		return "", fmt.Errorf("%s is not a regular file at %s", file, base)
+	}
+	cmd := gitCommand(ctx, dir, "cat-file", "blob", oid)
+	limited := &limitedBuffer{Limit: maxFile}
+	cmd.Stdout = limited
+	if err = cmd.Run(); err != nil || limited.Truncated ||
+		!utf8.Valid(limited.Bytes()) || bytes.IndexByte(limited.Bytes(), 0) >= 0 {
+		return "", fmt.Errorf("%s exceeds the text input limits", file)
+	}
+	return limited.String(), nil
+}
+
+func treeRecord(data []byte, file string) (mode, oid string, err error) {
+	if len(data) == 0 {
+		return "", "", fs.ErrNotExist
+	}
+	left, name, ok := bytes.Cut(bytes.TrimSuffix(data, []byte{0}), []byte{'\t'})
+	fields := bytes.Fields(left)
+	if !ok || string(name) != file || len(fields) != 3 {
+		return "", "", errors.New("invalid Git tree entry")
+	}
+	return string(fields[0]), string(fields[2]), nil
+}
+
+func catalogue(ctx context.Context, dir, base string) ([]string, error) {
+	out, err := git(ctx, dir, nil, "ls-tree", "-r", "-z", "--name-only", base)
+	if err != nil {
+		return nil, err
+	}
+	files := make([]string, 0)
+	for _, name := range bytes.Split(out, []byte{0}) {
+		if validPath(string(name)) {
+			files = append(files, string(name))
+			if len(files) == 1000 {
+				break
+			}
+		}
+	}
+	return files, nil
+}
+
+// workspaceTree follows the AW detached-worktree flow. Git administration stays
+// with the trusted launcher. The adapter receives selected bytes through stdin.
+type workspaceTree struct {
+	repo string
+	dir  string
+	root *os.Root
+}
+
+func makeTree(ctx context.Context, repo, parent, base string) (*workspaceTree, error) {
+	scratch, err := os.MkdirTemp(parent, "attempt-")
+	if err != nil {
+		return nil, err
+	}
+	w := &workspaceTree{repo: repo, dir: filepath.Join(scratch, "checkout")}
+	if _, err = git(ctx, repo, nil, "worktree", "add", "--detach", "--no-checkout", "--", w.dir, base); err != nil {
+		_ = os.Remove(scratch)
+		return nil, err
+	}
+	w.root, err = os.OpenRoot(w.dir)
+	if err == nil {
+		_, err = git(ctx, w.dir, nil, "read-tree", base)
+	}
+	if err == nil {
+		err = w.materialize(ctx, base)
+	}
+	if err != nil {
+		w.close()
+		return nil, err
+	}
+	return w, nil
+}
+
+func (w *workspaceTree) close() {
+	if w.root != nil {
+		_ = w.root.Close()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := git(ctx, w.repo, nil, "worktree", "remove", "--force", "--", w.dir); err == nil {
+		_ = os.Remove(filepath.Dir(w.dir))
+	}
+}
+
+func (w *workspaceTree) materialize(ctx context.Context, base string) error {
+	// Materialize exact objects without running checkout hooks or smudge filters.
+	tree, err := git(ctx, w.repo, nil, "ls-tree", "-r", "-z", base)
+	if err != nil {
+		return err
+	}
+	cmd := gitCommand(ctx, w.repo, "cat-file", "--batch")
+	input, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	stream, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err = cmd.Start(); err != nil {
+		return err
+	}
+	err = w.unpack(bytes.Split(bytes.TrimSuffix(tree, []byte{0}), []byte{0}), input, bufio.NewReader(stream))
+	_ = input.Close()
+	if err != nil {
+		_ = cmd.Process.Kill()
+	}
+	wait := cmd.Wait()
+	if err != nil {
+		return err
+	}
+	if wait != nil {
+		return fmt.Errorf("read approved Git base: %w", wait)
+	}
+	return nil
+}
+
+func (w *workspaceTree) unpack(entries [][]byte, input io.Writer, output *bufio.Reader) error {
+	var total int64
+	for _, entry := range entries {
+		if len(entry) == 0 {
+			continue
+		}
+		_, filename, ok := bytes.Cut(entry, []byte{'\t'})
+		name := string(filename)
+		mode, oid, err := treeRecord(entry, name)
+		if !ok || err != nil || !validPath(name) || (mode != "100644" && mode != "100755" && mode != "120000") {
+			return fmt.Errorf("unsupported Git entry %q", name)
+		}
+		if _, err = fmt.Fprintln(input, oid); err != nil {
+			return err
+		}
+		header, err := output.ReadString('\n')
+		fields := strings.Fields(header)
+		if err != nil || len(fields) != 3 || fields[0] != oid || fields[1] != "blob" {
+			return errors.New("Git did not return the selected blob")
+		}
+		size, err := strconv.ParseInt(fields[2], 10, 64)
+		if err != nil || size < 0 || size > 256<<20-total {
+			return errors.New("committed project snapshot exceeds 256 MiB")
+		}
+		total += size
+		if err = w.root.MkdirAll(filepath.Dir(name), 0700); err != nil {
+			return err
+		}
+		data := &io.LimitedReader{R: output, N: size}
+		if mode == "120000" {
+			if size > 4096 {
+				return errors.New("Git symlink target exceeds 4096 bytes")
+			}
+			target, readErr := io.ReadAll(data)
+			if readErr != nil {
+				return readErr
+			}
+			err = w.root.Symlink(string(target), name)
+		} else {
+			perm := fs.FileMode(0600)
+			if mode == "100755" {
+				perm = 0700
+			}
+			err = w.write(name, data, perm, os.O_EXCL)
+		}
+		if err != nil {
+			return err
+		}
+		if delimiter, err := output.ReadByte(); data.N != 0 || err != nil || delimiter != '\n' {
+			return errors.New("truncated Git blob")
+		}
+	}
+	return nil
+}
+
+func (w *workspaceTree) write(name string, data io.Reader, mode fs.FileMode, flags int) error {
+	file, err := w.root.OpenFile(name, os.O_WRONLY|os.O_CREATE|flags, mode)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(file, data)
+	return errors.Join(err, file.Close())
+}
+
+// editable checks every component because a Git symlink whose destination
+// happens to be inside the worktree is still outside a literal write grant.
+func (w *workspaceTree) editable(file string) (fs.FileInfo, error) {
+	if !validPath(file) {
+		return nil, errors.New("invalid edit path")
+	}
+	var name string
+	parts := strings.Split(file, "/")
+	for i, part := range parts {
+		name = filepath.Join(name, part)
+		info, err := w.root.Lstat(name)
+		if err != nil {
+			return nil, err
+		}
+		if i == len(parts)-1 && info.Mode().IsRegular() {
+			return info, nil
+		}
+		if !info.IsDir() || i == len(parts)-1 {
+			return nil, fmt.Errorf("%s is not a regular file path", file)
+		}
+	}
+	return nil, fs.ErrNotExist
+}
+
+func validateChanges(changes []Change, paths []string) error {
+	if len(changes) == 0 || len(changes) > len(paths) {
+		return errors.New("the candidate must change at least one approved file")
+	}
+	allowed := stringsSet(paths)
+	total := 0
+	for _, change := range changes {
+		if !allowed[change.Path] {
+			return fmt.Errorf("duplicate or out-of-scope change to %q", change.Path)
+		}
+		delete(allowed, change.Path)
+		if change.Content != nil {
+			total += len(*change.Content)
+			if len(*change.Content) > maxFile || strings.ContainsRune(*change.Content, 0) || total > maxMaterial {
+				return errors.New("the candidate exceeds the text delivery limit")
+			}
+		}
+	}
+	return nil
+}
+
+func (w *workspaceTree) apply(ctx context.Context, changes []Change) error {
+	for _, change := range changes {
+		info, err := w.editable(change.Path)
+		missing := errors.Is(err, fs.ErrNotExist)
+		if err != nil && !missing {
+			return err
+		}
+		if change.Content == nil {
+			if missing {
+				return fmt.Errorf("cannot delete missing file %s", change.Path)
+			}
+			if err = w.root.Remove(change.Path); err != nil {
+				return err
+			}
+			if _, err = git(ctx, w.dir, nil, "update-index", "--force-remove", "--", change.Path); err != nil {
+				return err
+			}
+			continue
+		}
+		mode := "100644"
+		if info != nil && info.Mode().Perm()&0100 != 0 {
+			mode = "100755"
+		}
+		if err = w.root.MkdirAll(filepath.Dir(change.Path), 0700); err != nil {
+			return err
+		}
+		if err = w.write(change.Path, strings.NewReader(*change.Content), 0600, os.O_TRUNC); err != nil {
+			return err
+		}
+		oid, err := git(ctx, w.dir, []byte(*change.Content), "hash-object", "-w", "--no-filters", "--stdin")
+		if err != nil {
+			return err
+		}
+		if _, err = git(ctx, w.dir, nil, "update-index", "--add", "--cacheinfo", mode+","+strings.TrimSpace(string(oid))+","+change.Path); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (w *workspaceTree) patch(ctx context.Context, base string, files []string) ([]byte, error) {
+	args := []string{"diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv", "--no-renames", base, "--"}
+	for _, file := range files {
+		args = append(args, ":(literal)"+file)
+	}
+	patch, err := git(ctx, w.dir, nil, args...)
+	if err == nil && len(patch) == 0 {
+		err = errors.New("candidate is identical to its Git base")
+	}
+	return patch, err
+}
+
+type limitedBuffer struct {
+	bytes.Buffer
+	Limit     int
+	Truncated bool
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	size := len(p)
+	if remaining := b.Limit - b.Len(); size > remaining {
+		p = p[:remaining]
+		b.Truncated = true
+	}
+	_, _ = b.Buffer.Write(p)
+	return size, nil
+}

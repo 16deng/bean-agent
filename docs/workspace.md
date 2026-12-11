@@ -1,0 +1,87 @@
+# Git 项目工作台
+
+`bean workspace` 接入一个已有提交的 Git 仓库。主 Agent 在工作台内讨论需求并拟定子任务。项目所有者批准方案摘要后，调度器按依赖执行获批任务。每次执行在独立的 Git 工作树运行，审查者收到候选的补丁和测试。最终补丁可以在原工作台打开，由项目所有者签收确切版本。
+
+## 安装和项目配置
+
+工作机需要 Linux 或 WSL2、Go 1.25 或更新版本、Git、允许用户命名空间的 Bubblewrap。使用 SSH 重连时，主机还需装好 tmux，并已有可登录的 SSH 服务。Codex 使用 Linux 原生 CLI 的既有登录。Claude Code 需配置其脚本模式支持的认证。配置文件里保存 CLI 名称和模型选项，凭据由各 CLI 的认证环境提供。[Claude Code CLI 参考](https://code.claude.com/docs/en/cli-reference)
+
+从 BeanAgent 源码目录安装。
+
+```sh
+mkdir -p "$HOME/.local/bin"
+go build -o "$HOME/.local/bin/bean" ./cmd/bean
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+在项目仓库之外准备一份配置。例如，这个 Go 项目准备让 Codex 担任主 Agent、Claude Code 担任一个工作角色，另开独立审查会话。`context` 是主 Agent 在讨论中能看见的文件。`knowledge` 登记可以按任务选入的 Markdown 文件。选择仓库中已提交的实际路径。
+
+```json
+{
+  "main": "lead",
+  "reviewer": "reviewer",
+  "parallelism": 2,
+  "revisions": 2,
+  "agents": {
+    "lead": {"kind": "codex"},
+    "backend": {"kind": "codex"},
+    "frontend": {"kind": "claude"},
+    "reviewer": {"kind": "claude"}
+  },
+  "checks": {
+    "unit": {"argv": ["go", "test", "./..."]}
+  },
+  "context": ["README.md"],
+  "knowledge": []
+}
+```
+
+`model` 可按 Agent 设置。用 `command` 指定 CLI 路径时仅接受操作者的配置。已有适配器也可以登记为 `"kind": "command"`，接收标准输入的一份 JSON 请求，从标准输出返回 `{"session":"原生会话编号","text":"响应正文"}`。这类适配器由工作台所有者自行安装并信任。项目内容和模型响应都不会被拼接为 shell 命令。
+
+项目检查在无网络的 Bubblewrap 内读取工作树。`/tmp` 可写。通过 `read_only_toolchain` 列出系统目录以外必须挂载的工具目录，例如 `/usr/local/go` 或项目依赖缓存，并在相应的检查参数中指定缓存环境变量。检查所需依赖须提前准备。每项检查最长三分钟，记录真实退出码和最多 16 KiB 输出。
+
+初始化时使用尚不存在的私有状态目录。
+
+```sh
+export BEAN_WORKSPACE="$HOME/.bean/my-project"
+mkdir -p "$(dirname "$BEAN_WORKSPACE")"
+bean workspace init /absolute/path/to/project /absolute/path/to/config.json
+bean workspace attach
+```
+
+`attach` 从电脑终端或 SSH 进入工作台，自带调度器。SSH 断开后，在同一账号下再次执行该命令可接回已有 tmux 会话。使用 `bean workspace desk` 可以直接打开前台工作台。`Tab` 切换讨论、任务、Agent、收件箱、知识和终端，方向键选择，`Enter` 打开，`q` 返回。由操作者在 Terminal 中打开的 shell 进入项目原目录。
+
+## 从方案到签收
+
+1. 在 Discussion 里输入需求，和主 Agent 确认范围。用 `/plan 描述` 让主 Agent 拟订任务。
+2. 在 Issues 打开方案，核对固定提交、每个任务的文件、执行角色、依赖和检查。回到 Discussion 输入 `/approve 方案SHA256`。两个无依赖且分别获准修改不同路径的任务可以并行。
+3. 在 Inbox 打开某个候选，查看补丁和实际检查。退回理由保存在相应尝试；在方案授权的返工次数内，调度器自动把原候选和核对意见送回工作角色。每个新候选都需要自己的审查。
+4. 所有任务经审查后，工作台组合候选并重跑项目检查。主 Agent 汇总结果。在 Inbox 查看组合补丁的摘要，确认后输入 `/accept 任务号 交付SHA256`。
+
+也可以通过命令行操作同一工作区。
+
+```sh
+bean workspace discuss "讨论项目需求"
+bean workspace plan "将已讨论的改动分成可核对的任务"
+bean workspace approve PLAN_SHA256
+bean workspace run
+bean workspace status
+bean workspace comment 1 api "@backend 请保留现有客户端的返回格式"
+bean workspace patch 1 > /tmp/bean-change.patch
+bean workspace receipt 1
+bean workspace accept 1 DELIVERY_SHA256
+```
+
+其中 `run` 适合没有打开工作台的终端。`run --watch` 会持续等待获批任务，`attach` 开启的工作台已有调度器。`patch ISSUE TASK ATTEMPT` 和 `receipt ISSUE TASK ATTEMPT` 可打开较早的候选。用 `git apply --check /tmp/bean-change.patch` 在准备接收补丁的工作树检查适用性。签收记录对应测试过的补丁、检查输出与摘要，实际应用由操作者决定。
+
+状态显示 `needs_check` 时，先核对上次执行现场，再用 `bean workspace retry TASK "核对记录"` 预约。若结果已完整写入、只有登记中断，重开调度器会从原尝试的收据继续。`bean workspace use-main AGENT` 可为后续前台讨论选择已配置的主 Agent，已批准的任务沿用其批准时的配置。
+
+当前的文件交付支持 UTF-8 文本文件的修改、新增和删除。任务按明确路径授权，模型拿到所选内容，该次 Markdown 规则固定在方案提交。工作树包含获批提交的项目文件，供隔离检查使用。源工作树的未提交编辑保留原样。
+
+## 工程复验
+
+从 BeanAgent 源码目录运行以下工作台测试。使用真实 Git 和 Bubblewrap、固定响应的 Agent 测试进程。
+
+```sh
+BEAN_TEST_WORKSPACE_BWRAP="$(command -v bwrap)" go test -count=1 -v ./internal/workspace
+```

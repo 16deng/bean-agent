@@ -53,6 +53,7 @@ type Options struct {
 	Source                     []byte
 	Tools                      []Tool
 	Executable                 string
+	Model                      string
 }
 
 func (s *Session) Close() {
@@ -235,7 +236,11 @@ func Open(ctx context.Context, o Options) (s *Session, err error) {
 	if e = sess.enc.Encode(map[string]string{"method": "initialized"}); e != nil {
 		return nil, e
 	}
-	result, e := sess.call(initCtx, "thread/start", map[string]any{"cwd": sess.Dir, "dynamicTools": o.Tools, "ephemeral": true, "permissions": "bean", "environments": []any{}, "runtimeWorkspaceRoots": []string{sess.Dir}, "selectedCapabilityRoots": []any{}, "approvalPolicy": "never", "baseInstructions": o.Instructions})
+	start := map[string]any{"cwd": sess.Dir, "dynamicTools": o.Tools, "ephemeral": true, "permissions": "bean", "environments": []any{}, "runtimeWorkspaceRoots": []string{sess.Dir}, "selectedCapabilityRoots": []any{}, "approvalPolicy": "never", "baseInstructions": o.Instructions}
+	if o.Model != "" {
+		start["model"] = o.Model
+	}
+	result, e := sess.call(initCtx, "thread/start", start)
 	if e != nil {
 		return nil, e
 	}
