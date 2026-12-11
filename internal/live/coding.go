@@ -53,10 +53,11 @@ type Report struct {
 	Events          []Event           `json:"events"`
 }
 type Options struct {
-	knowledge    *knowledgeContext
-	Main, Worker client.Client
-	Selection    domain.Selection
-	Canary       string
+	knowledge       *knowledgeContext
+	knowledgeSource *domain.ProjectMarkdownReceipt
+	Main, Worker    client.Client
+	Selection       domain.Selection
+	Canary          string
 	// In the scripted trial, wait for the worker to start before the second
 	// main turn, then hold submission until that turn returns to measure overlap.
 	Hold bool
@@ -149,6 +150,7 @@ func Run(parent context.Context, o Options) (report Report, err error) {
 	if ref := plan.KnowledgeSource; ref != nil && (ref.Validate() != nil || ref.Digest != plan.Spec.KnowledgeHash) {
 		return report, domain.BadArtifact
 	}
+	o.knowledgeSource = plan.KnowledgeSource
 	var e error
 	o.knowledge, e = prepareKnowledge(plan.KnowledgeText, plan.Spec.KnowledgeHash, os.Getenv("BEAN_KNOWLEDGE_BUDGET_BYTES"))
 	if e != nil {
@@ -190,7 +192,7 @@ func Run(parent context.Context, o Options) (report Report, err error) {
 			wg.Add(1)
 			go func(id int) {
 				defer wg.Done()
-				worker.finish(execute(ctx, o, id, plan.KnowledgeSource, j, worker.started, release))
+				worker.finish(execute(ctx, o, id, nil, j, worker.started, release))
 			}(run)
 			return q, nil
 		case "bean_open_delivery":
@@ -276,6 +278,7 @@ func Run(parent context.Context, o Options) (report Report, err error) {
 		if v.RunState != "running" {
 			return report, errors.New("background was not running at the second reply")
 		}
+		j.add("main", "observed_running_worker_after_answer")
 		close(release)
 	}
 	report.Worker, e = worker.wait(ctx)
@@ -291,23 +294,35 @@ func Run(parent context.Context, o Options) (report Report, err error) {
 	err = o.Main.Value(ctx, "GET", fmt.Sprintf("/v1/threads/ledger/deliveries/%d", run), nil, &report.Delivery)
 	return report, err
 }
-func execute(ctx context.Context, o Options, id int, source *domain.ProjectMarkdownReceipt, j *journal, started chan<- struct{}, release <-chan struct{}) (_ Native, runErr error) {
-	base := fmt.Sprintf("/v1/runs/%d/", id)
-	var work domain.Work
-	if e := o.Worker.Value(ctx, "POST", base+"claim", nil, &work); e != nil {
-		return Native{}, e
-	}
-	if work.Run != id || !domain.ValidRequestKey(work.Attempt) || work.Spec.Digest() != o.Selection.Digest || !bytes.Equal(work.Input, coding.Baseline) || domain.Hash(work.Input) != work.InputHash {
-		return Native{}, domain.BadArtifact
-	}
-	if (source == nil) != (work.KnowledgeSource == nil) || (source != nil && *source != *work.KnowledgeSource) {
-		return Native{}, domain.BadArtifact
-	}
+func execute(ctx context.Context, o Options, id int, checked *reservation, j *journal, started chan<- struct{}, release <-chan struct{}) (_ Native, runErr error) {
 	box, e := outbox.OpenWorker()
 	if e != nil {
 		return Native{}, e
 	}
 	defer box.Close()
+	base := fmt.Sprintf("/v1/runs/%d/", id)
+	var work domain.Work
+	wantSpecDigest := o.Selection.Digest
+	if checked != nil {
+		wantSpecDigest = checked.spec.Digest()
+		var e error
+		work, e = o.Worker.ClaimReserved(ctx, id, checked.attempt)
+		if e != nil {
+			return Native{}, e
+		}
+		if work.InputHash != checked.inputHash {
+			return Native{}, domain.BadArtifact
+		}
+	} else if e := o.Worker.Value(ctx, "POST", base+"claim", nil, &work); e != nil {
+		return Native{}, e
+	}
+	if work.Run != id || !domain.ValidRequestKey(work.Attempt) || work.Spec.Digest() != wantSpecDigest || !bytes.Equal(work.Input, coding.Baseline) || domain.Hash(work.Input) != work.InputHash {
+		return Native{}, domain.BadArtifact
+	}
+	source := o.knowledgeSource
+	if (source == nil) != (work.KnowledgeSource == nil) || (source != nil && *source != *work.KnowledgeSource) {
+		return Native{}, domain.BadArtifact
+	}
 	key := outbox.Key{Run: id, Attempt: work.Attempt}
 	saved := false
 	refused, e := o.Worker.StartWork(ctx, id, work.Attempt, work.InputHash)
@@ -472,6 +487,9 @@ func execute(ctx context.Context, o Options, id int, source *domain.ProjectMarkd
 				return nil, submissionErr
 			}
 			sent = result
+			if checked != nil {
+				checked.published = green
+			}
 			j.record("worker", "result_"+result.Receipt.State, coding.Path, green)
 			submitted = true
 			j.add("worker", "published_tested_file")

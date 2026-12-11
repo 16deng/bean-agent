@@ -35,7 +35,7 @@ func main() {
 			os.Exit(int(status))
 		}
 		if e.Error() == clientUsage {
-			e = errors.New(clientUsage + " | lost RUN ATTEMPT")
+			e = errors.New(clientUsage + " | lost RUN ATTEMPT | " + followUsage)
 		}
 		fmt.Fprintln(os.Stderr, e)
 		os.Exit(1)
@@ -113,11 +113,14 @@ func run(args []string) error {
 		}
 		return json.NewEncoder(os.Stdout).Encode(v)
 	}
-	if args[0] == "live-code" {
+	if args[0] == "live-code" || args[0] == "resume-code" {
 		return liveCode(args, c)
 	}
 	if args[0] == "mcp" && len(args) == 1 {
 		return mcp.Serve(context.Background(), c, os.Stdin, os.Stdout)
+	}
+	if args[0] == "follow-watch" {
+		return followWatch(c, args[1:], os.Stdout)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -519,4 +522,4 @@ func serve(a string) error {
 	return e
 }
 
-const clientUsage = usage + " | mcp | open-late RUN OLD_ATTEMPT SHA256 | list-late RUN OLD_ATTEMPT [AFTER_SHA256] | retry-result RUN ATTEMPT | retry-checked RUN ATTEMPT INPUT_SHA --stopped EVIDENCE | send-inputs RUN ATTEMPT | receive-inputs RUN ATTEMPT | " + projectMarkdownUsage + " | " + deviceUsage
+const clientUsage = usage + " | mcp | resume-code RUN NEXT_ATTEMPT | open-late RUN OLD_ATTEMPT SHA256 | list-late RUN OLD_ATTEMPT [AFTER_SHA256] | retry-result RUN ATTEMPT | retry-checked RUN ATTEMPT INPUT_SHA --stopped EVIDENCE | send-inputs RUN ATTEMPT | receive-inputs RUN ATTEMPT | " + projectMarkdownUsage + " | " + deviceUsage

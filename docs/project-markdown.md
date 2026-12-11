@@ -33,6 +33,8 @@ Use the note digest from the history entry as `NOTE_SHA`. The draft returns the 
 
 The owner can select any exact version saved in this bound project. The main coordinator can explicitly reuse an exact source already shared through an owner-approved plan. Another alias or version requires its own selection, even if it contains the same bytes. The knowledge library and its history are available only to the owner.
 
+After restarting the service, an existing authorized running attempt can read its original note. The separate `resume-code` launcher for a checked replacement attempt currently accepts plain coding plans only.
+
 | HTTP request | Result |
 |---|---|
 | `GET /v1/threads/ledger/project-markdown/notes/history` | Owner receives `versions` containing up to 32 receipts, newest first. An empty history returns an empty array. If `next_before` is present, pass it as `?before=N` or run `bean knowledge history notes N`. |

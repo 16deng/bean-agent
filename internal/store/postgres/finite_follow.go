@@ -125,7 +125,8 @@ func (s *Store) SelectFollow(ctx context.Context, actor string, revision int, in
 // WithMainCredential. observer is service configuration, not client input.
 func (s *Store) ClaimFollow(ctx context.Context, actor string, in domain.FollowClaimInput, observer *FollowObserver) (domain.FollowReceipt, bool, error) {
 	var out domain.FollowReceipt
-	if in.Revision < 1 || in.Revision > math.MaxInt32 || in.ExpectedEpoch < 1 || in.ExpectedEpoch > math.MaxInt32 {
+	if in.Revision < 1 || in.Revision > math.MaxInt32 || in.ExpectedEpoch < 1 || in.ExpectedEpoch > math.MaxInt32 ||
+		in.ExpectedRun < 0 {
 		return out, false, domain.Invalid
 	}
 	// Keep the local sample guard through commit (or rollback), not just
@@ -164,6 +165,9 @@ func (s *Store) ClaimFollow(ctx context.Context, actor string, in domain.FollowC
 			Scan(&out.Revision, &out.PlanDigest, &out.Run, &out.Attempt, &out.CandidateDigest,
 				&out.MainName, &out.MainEpoch, &out.ObservationSource, &out.CheckedAt)
 		if err == nil {
+			if in.ExpectedRun != 0 && out.Run != in.ExpectedRun {
+				return domain.Stale
+			}
 			replay = true
 			return nil
 		}
@@ -177,6 +181,9 @@ func (s *Store) ClaimFollow(ctx context.Context, actor string, in domain.FollowC
 		}
 		if err != nil {
 			return err
+		}
+		if in.ExpectedRun != 0 && sel.Run != in.ExpectedRun {
+			return domain.Stale
 		}
 		p, err := readPlan(ctx, tx, in.Revision)
 		if err != nil {
