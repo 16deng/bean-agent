@@ -77,14 +77,15 @@ func TestWorkflowClaimScopeAndLifecycleReplay(t *testing.T) {
 	if policyCalls != 0 {
 		t.Fatalf("policy called %d times without valid identity and matching project, revision, and run", policyCalls)
 	}
-	for _, expected := range []domain.WorkflowClaimScope{
-		{otherWorkflowProject, scope.Device, scope.Generation, scope.Harness, scope.Role, scope.Kind},
-		{scope.ProjectID, "worker-b", scope.Generation, scope.Harness, scope.Role, scope.Kind},
-		{scope.ProjectID, scope.Device, strings.Repeat("e", 64), scope.Harness, scope.Role, scope.Kind},
-		{scope.ProjectID, scope.Device, scope.Generation, "alternate", scope.Role, scope.Kind},
-		{scope.ProjectID, scope.Device, scope.Generation, scope.Harness, "writer", scope.Kind},
-		{scope.ProjectID, scope.Device, scope.Generation, scope.Harness, scope.Role, "review"},
-	} {
+	wrongProject, wrongDevice, wrongGeneration := scope, scope, scope
+	wrongHarness, wrongRole, wrongKind := scope, scope, scope
+	wrongProject.ProjectID = otherWorkflowProject
+	wrongDevice.Device = "worker-b"
+	wrongGeneration.Generation = strings.Repeat("e", 64)
+	wrongHarness.Harness = "alternate"
+	wrongRole.Role = "writer"
+	wrongKind.Kind = "review"
+	for _, expected := range []domain.WorkflowClaimScope{wrongProject, wrongDevice, wrongGeneration, wrongHarness, wrongRole, wrongKind} {
 		requireWorkflowClaimFault(t, s, device.Ticket, workflowProject, request,
 			func(actual domain.WorkflowClaimScope) bool { return actual == expected }, domain.Denied)
 	}
