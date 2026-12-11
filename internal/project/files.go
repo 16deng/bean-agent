@@ -105,12 +105,16 @@ func readReport(f *os.File, limit int) ([]byte, error) {
 }
 
 func read(dir *os.File, name string) ([]byte, error) {
+	return readBounded(dir, name, domain.MaxReport)
+}
+
+func readBounded(dir *os.File, name string, limit int) ([]byte, error) {
 	f, _, err := openReport(dir, name)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	return readReport(f, domain.MaxReport)
+	return readReport(f, limit)
 }
 func (h *Host) Read(path string) ([]byte, error) {
 	dir, name, e := h.parent(path, false)
@@ -123,13 +127,13 @@ func (h *Host) Read(path string) ([]byte, error) {
 
 // Lock cooperating outbox processes. A process exit releases the lock. Restore
 // an interrupted capture before any process reads or changes this entry.
-func prepareCopy(dir *os.File, name string) error {
+func prepareCopy(dir *os.File, name string, limit int) error {
 	fd := int(dir.Fd())
 	if err := unix.Flock(fd, unix.LOCK_EX); err != nil {
 		return err
 	}
 	stage := ".ack-" + name
-	if _, err := read(dir, stage); errors.Is(err, unix.ENOENT) {
+	if _, err := readBounded(dir, stage, limit); errors.Is(err, unix.ENOENT) {
 		return nil
 	} else if err != nil {
 		return err
@@ -141,31 +145,47 @@ func prepareCopy(dir *os.File, name string) error {
 }
 
 func (h *Host) ReadCopy(path string) ([]byte, error) {
+	return h.readCopy(path, domain.MaxReport)
+}
+
+func (h *Host) ReadWorkflowCopy(path string) ([]byte, error) {
+	return h.readCopy(path, domain.MaxWorkflowCompletionJSON)
+}
+
+func (h *Host) readCopy(path string, limit int) ([]byte, error) {
 	dir, name, err := h.parent(path, false)
 	if err != nil {
 		return nil, err
 	}
 	defer dir.Close()
-	if err = prepareCopy(dir, name); err != nil {
+	if err = prepareCopy(dir, name, limit); err != nil {
 		return nil, err
 	}
-	return read(dir, name)
+	return readBounded(dir, name, limit)
 }
 
 // RemoveCopy is for the worker's private outbox. Capture the directory entry
 // first, then check the captured bytes. Never replace a concurrent new entry.
 func (h *Host) RemoveCopy(path string, expected []byte) error {
+	return h.removeCopy(path, expected, domain.MaxReport)
+}
+
+func (h *Host) RemoveWorkflowCopy(path string, expected []byte) error {
+	return h.removeCopy(path, expected, domain.MaxWorkflowCompletionJSON)
+}
+
+func (h *Host) removeCopy(path string, expected []byte, limit int) error {
 	dir, name, err := h.parent(path, false)
 	if err != nil {
 		return err
 	}
 	defer dir.Close()
-	if err = prepareCopy(dir, name); err != nil {
+	if err = prepareCopy(dir, name, limit); err != nil {
 		return err
 	}
 	fd := int(dir.Fd())
 	saving := ".saving-" + name
-	stage, stageErr := read(dir, saving)
+	stage, stageErr := readBounded(dir, saving, limit)
 	hasStage := stageErr == nil
 	if hasStage && !bytes.Equal(stage, expected) {
 		return domain.Changed
@@ -173,7 +193,7 @@ func (h *Host) RemoveCopy(path string, expected []byte) error {
 	if !hasStage && !errors.Is(stageErr, unix.ENOENT) {
 		return stageErr
 	}
-	initial, err := read(dir, name)
+	initial, err := readBounded(dir, name, limit)
 	if errors.Is(err, unix.ENOENT) && hasStage {
 		if err = renameExclusive(fd, saving, name); err != nil {
 			return err
@@ -190,10 +210,10 @@ func (h *Host) RemoveCopy(path string, expected []byte) error {
 	if err = renameExclusive(fd, name, tmp); err != nil {
 		return err
 	}
-	got, err := read(dir, tmp)
+	got, err := readBounded(dir, tmp, limit)
 	matched := err == nil && bytes.Equal(got, expected)
 	if matched && hasStage {
-		stage, err = read(dir, saving)
+		stage, err = readBounded(dir, saving, limit)
 		matched = err == nil && bytes.Equal(stage, expected)
 		if matched {
 			if err = unix.Unlinkat(fd, saving, 0); err != nil {
@@ -235,6 +255,14 @@ func (h *Host) PublishCheckpoint(path string, b []byte) error {
 func (h *Host) SaveCopy(path string, b []byte) error {
 	return h.publish(path, b, domain.MaxReport, true)
 }
+
+func (h *Host) SaveWorkflowCopy(path string, b []byte) error {
+	if len(b) > domain.MaxWorkflowCompletionJSON {
+		return domain.Invalid
+	}
+	return h.publish(path, b, domain.MaxWorkflowCompletionJSON, true)
+}
+
 func (h *Host) publish(path string, b []byte, limit int, private bool) error {
 	dir, name, e := h.parent(path, true)
 	if e != nil {
@@ -244,11 +272,11 @@ func (h *Host) publish(path string, b []byte, limit int, private bool) error {
 	fd := int(dir.Fd())
 	tmp := ".bean-" + rand.Text()
 	if private {
-		if e = prepareCopy(dir, name); e != nil {
+		if e = prepareCopy(dir, name, limit); e != nil {
 			return e
 		}
 		tmp = ".saving-" + name
-		current, err := read(dir, name)
+		current, err := readBounded(dir, name, limit)
 		exists := err == nil
 		if exists && !bytes.Equal(current, b) {
 			return domain.Changed
@@ -257,7 +285,7 @@ func (h *Host) publish(path string, b []byte, limit int, private bool) error {
 			return err
 		}
 		// A failed save has not been sent. Resume only the original bytes.
-		stage, err := read(dir, tmp)
+		stage, err := readBounded(dir, tmp, limit)
 		if err == nil {
 			if !bytes.HasPrefix(b, stage) {
 				return domain.Changed
@@ -317,7 +345,7 @@ func (h *Host) publish(path string, b []byte, limit int, private bool) error {
 	if e == nil {
 		cleanup = false
 	} else if private && errors.Is(e, unix.EEXIST) {
-		got, err := read(dir, name)
+		got, err := readBounded(dir, name, limit)
 		if err != nil || !bytes.Equal(got, b) {
 			// A new external entry won the name. Preserve both versions.
 			cleanup = false
