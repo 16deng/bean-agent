@@ -1,0 +1,8 @@
+source_object=75eb365648e4500e378ac3c116d902e0c53e5adb
+object_type=commit
+2026-12-11T09:17:04+08:00
+"Ubuntu 24.04.5 LTS"
+Linux 6.18.33.2-microsoft-standard-WSL2
+go version go1.27.5 linux/amd64
+codex-cli 0.174.0
+postgres (PostgreSQL) 16.16 (Ubuntu 16.16-0ubuntu0.24.04.1)

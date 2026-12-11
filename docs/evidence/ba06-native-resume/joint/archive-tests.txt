@@ -1,0 +1,8 @@
+--- PASS: TestArchivedVersionsHTTP (0.21s)
+--- PASS: TestListLateCLIWalksArchive (0.30s)
+--- PASS: TestRetiredCodingResultIsOnlyArchived (0.31s)
+--- PASS: TestDiscussionOpensExactArchivedCode (0.22s)
+ok  	github.com/16deng/bean-agent/cmd/bean	1.046s
+--- PASS: TestArchivedVersions (0.01s)
+--- PASS: TestArchiveRequiresBoundBytes (0.00s)
+ok  	github.com/16deng/bean-agent/internal/client	0.016s

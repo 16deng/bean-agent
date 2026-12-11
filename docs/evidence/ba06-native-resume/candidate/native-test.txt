@@ -1,0 +1,5 @@
+=== RUN   TestRealCheckedRetryCoding
+    ba06_native_resume_probe_test.go:123: native gpt-6.2-sol with codex-cli 0.174.0; one Run after restart; zero acceptances; old=000fede116344c92b497589930ea895a69c7ca1d1d7bcd0ba22d4035be2703f2 current=bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c
+--- PASS: TestRealCheckedRetryCoding (17.69s)
+PASS
+ok  	github.com/16deng/bean-agent/cmd/bean	17.696s
