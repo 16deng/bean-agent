@@ -17,6 +17,7 @@ import (
 
 	"github.com/16deng/bean-agent/internal/client"
 	"github.com/16deng/bean-agent/internal/domain"
+	"github.com/jackc/pgx/v5"
 )
 
 func TestRD01DuplicateProjectID(t *testing.T) {
@@ -54,6 +55,50 @@ func TestRD01DuplicateProjectID(t *testing.T) {
 	projects, err := owner.ListProjects(t.Context())
 	if err != nil || created != 1 || duplicate != 1 || len(projects) != 1 || projects[0].ID != reg.ProjectID || projects[0].Name != reg.Name {
 		t.Fatalf("expected one project and one conflict, got %d/%d, %+v, %v", created, duplicate, projects, err)
+	}
+}
+
+func TestRD01LegacyProjectReadsRedactOrigin(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	conn, err := pgx.Connect(ctx, f.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	legacy := []struct{ id, remote, public string }{
+		{"proj_legacy_https", "https://fixture-user:fixture-secret@example.invalid/repo.git?token=fixture", "https://example.invalid/repo.git"},
+		{"proj_legacy_invalid", "ext::fixture-helper", ""},
+	}
+	for _, row := range legacy {
+		_, err := conn.Exec(ctx, `INSERT INTO bean_projects (project_id, name, git_remote, initial_commit, created_by)
+			VALUES ($1, 'legacy', $2, $3, 'owner')`, row.id, row.remote, strings.Repeat("a", 40))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, token := range []string{f.owner, f.main} {
+		c := client.Client{Addr: f.addr, Token: token}
+		projects, err := c.ListProjects(ctx)
+		if err != nil || len(projects) != len(legacy) {
+			t.Fatalf("project list: %d rows (%v)", len(projects), err)
+		}
+		byID := make(map[string]string, len(projects))
+		for _, project := range projects {
+			byID[project.ID] = project.GitRemote
+		}
+		for _, row := range legacy {
+			project, err := c.Project(ctx, row.id)
+			if listed, ok := byID[row.id]; err != nil || !ok || listed != row.public || project.GitRemote != row.public {
+				t.Fatalf("project %s is missing a public origin projection (%v)", row.id, err)
+			}
+		}
+	}
+	for _, row := range legacy {
+		var stored string
+		if err := conn.QueryRow(ctx, `SELECT git_remote FROM bean_projects WHERE project_id=$1`, row.id).Scan(&stored); err != nil || stored != row.remote {
+			t.Fatalf("read changed the stored origin for %s (%v)", row.id, err)
+		}
 	}
 }
 
