@@ -160,6 +160,10 @@ func (s *Store) SearchProjectMarkdown(ctx context.Context, actor string, host *p
 		return page, err
 	}
 	err = pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
+		// Authorize the main credential against the same snapshot as the index.
+		if err := checkMainFence(ctx, tx); err != nil {
+			return err
+		}
 		if err := checkProjectMarkdownBinding(ctx, tx, root); err != nil {
 			return err
 		}

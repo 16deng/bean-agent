@@ -109,6 +109,18 @@ func TestProjectMarkdownSearchVisibility(t *testing.T) {
 	if _, err := oldMain.SearchProjectMarkdown(ctx, oldQuery); !errors.Is(err, domain.Fault("unauthenticated")) {
 		t.Fatal("replaced main could still search", err)
 	}
+	currentRoot, err := project.Open(f.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer currentRoot.Close()
+	// Reproduce a request that authenticated before the handoff but starts
+	// its search transaction after the handoff has committed.
+	oldDigest := domain.Hash([]byte(f.main))
+	staleRequest := postgres.WithMainCredential(ctx, oldDigest, oldDigest)
+	if _, err := db.SearchProjectMarkdown(staleRequest, "main", currentRoot, oldQuery); !errors.Is(err, domain.Denied) {
+		t.Fatal("search did not recheck the already authenticated main", err)
+	}
 	search(f, newMain, oldQuery, one)
 }
 
