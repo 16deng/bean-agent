@@ -24,10 +24,13 @@ import (
 	"github.com/16deng/bean-agent/internal/terminal"
 )
 
-const usage = "bean shell | serve | draft TITLE main|owner [version] | draft-code main|owner [--knowledge-stdin] | show REV | approve REV SHA256 | live-code REV SHA256 [--scripted] | comment TEXT | delegate REV SHA256 [--key KEY] | status | desk | comments | native-sessions [LAUNCH_ID] | inbox | delivery RUN | conflicts RUN | conflict RUN ATTEMPT SHA256 | open RUN | knowledge-open REV SHA256 | accept RUN SHA256 | publish RUN | fixture-main REV SHA256 | fixture-worker RUN"
+const usage = "bean shell | serve | draft TITLE main|owner [version] | draft-code main|owner [--knowledge-stdin] | show REV | approve REV SHA256 | live-code REV SHA256 [--scripted] | comment TEXT | delegate REV SHA256 [--key KEY] | status | desk | comments | native-sessions [LAUNCH_ID] | inbox | delivery RUN | conflicts RUN | conflict RUN ATTEMPT SHA256 | open RUN | knowledge-open REV SHA256 | export RUN ISSUE ATTEMPT REV SHA256 OUTDIR | accept RUN SHA256 | publish RUN | fixture-main REV SHA256 | fixture-worker RUN"
 
 func main() {
 	if e := run(os.Args[1:]); e != nil {
+		if e.Error() == clientUsage {
+			e = errors.New(clientUsage + " | lost RUN ATTEMPT")
+		}
 		fmt.Fprintln(os.Stderr, e)
 		os.Exit(1)
 	}
@@ -112,6 +115,9 @@ func run(args []string) error {
 		}
 		return json.NewEncoder(os.Stdout).Encode(d)
 	}
+	if args[0] == "export" {
+		return exportIssue(ctx, c, args[1:], os.Stdout)
+	}
 	if args[0] == "knowledge-open" {
 		return openPinnedNote(ctx, c, args[1:], os.Stdout)
 	}
@@ -120,12 +126,9 @@ func run(args []string) error {
 		if e != nil {
 			return e
 		}
-		var v domain.Inspection
-		if e = c.Value(ctx, "GET", fmt.Sprintf("/v1/threads/ledger/deliveries/%d", id), nil, &v); e != nil {
+		v, e := openDelivery(ctx, c, id)
+		if e != nil {
 			return e
-		}
-		if len(v.File) == 0 || domain.Hash(v.File) != v.OutputHash {
-			return domain.Pending
 		}
 		_, e = os.Stdout.Write(v.File)
 		return e
@@ -171,6 +174,14 @@ func run(args []string) error {
 func request(args []string) (string, string, any, error) {
 	base := "/v1/plans/ledger/revisions"
 	switch args[0] {
+	case "lost":
+		if len(args) == 3 && domain.ValidRequestKey(args[2]) {
+			id, err := postgres.Revision(args[1])
+			if err != nil {
+				return "", "", nil, err
+			}
+			return "PUT", fmt.Sprintf("/v1/runs/%d/attempts/%s/lost", id, args[2]), nil, nil
+		}
 	case "draft-code":
 		if len(args) == 3 && args[2] == "--knowledge-stdin" {
 			b, err := io.ReadAll(io.LimitReader(os.Stdin, domain.MaxKnowledgeBytes+1))
