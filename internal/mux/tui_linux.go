@@ -25,6 +25,8 @@ const (
 	focusSidebar
 	focusNewSession
 	focusConfirmPlan
+	focusCommentTask
+	focusInspectTask
 )
 
 type workerSpec struct {
@@ -33,7 +35,7 @@ type workerSpec struct {
 }
 
 // Command runs `bean mux [--dir PATH] [--main CMD] [--worker NAME:CMD]...`
-// or the bridge subcommands `bean mux skill` and `bean mux dispatch`.
+// or the bridge subcommands `bean mux skill`, `bean mux dispatch`, and `bean mux comment`.
 func Command(args []string, input *os.File, output, diagnostics io.Writer) error {
 	if len(args) > 0 {
 		switch args[0] {
@@ -42,6 +44,8 @@ func Command(args []string, input *os.File, output, diagnostics io.Writer) error
 			return err
 		case "dispatch":
 			return dispatchCommand(args[1:], input, output)
+		case "comment":
+			return commentCommand(args[1:], output)
 		}
 	}
 	var mainCmd, dirOverride string
@@ -49,7 +53,7 @@ func Command(args []string, input *os.File, output, diagnostics io.Writer) error
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "-h", "--help":
-			fmt.Fprintln(output, "usage: bean mux [--dir PATH] [--main COMMAND] [--worker NAME:COMMAND]... | skill | dispatch")
+			fmt.Fprintln(output, "usage: bean mux [--dir PATH] [--main COMMAND] [--worker NAME:COMMAND]... | skill | dispatch | comment")
 			return nil
 		case "--dir":
 			if i+1 >= len(args) {
@@ -133,20 +137,26 @@ type muxApp struct {
 	projectID  string
 	branch     string
 	discovered []DiscoveredCLI
-	backend    DispatchBackend
+	backend    CollabBackend
 	bridge     *BridgeServer
+	closeWG    sync.WaitGroup
 
-	mu           sync.Mutex
-	rows         int
-	cols         int
-	sessions     []*Session
-	selected     int
-	focus        focusMode
-	pickerIdx    int
-	confirmIdx   int
-	nextWorker   int
-	worktreeRoot string
-	statusMsg    string
+	mu              sync.Mutex
+	rows            int
+	cols            int
+	sessions        []*Session
+	selected        int
+	focus           focusMode
+	pickerIdx       int
+	confirmIdx      int
+	commentTaskID   string
+	commentBuf      string
+	inspectTaskID   string
+	inspectDiffStat string
+	inspectPatch    string
+	nextWorker      int
+	worktreeRoot    string
+	statusMsg       string
 
 	redrawCh chan struct{}
 }
@@ -200,7 +210,7 @@ func (a *muxApp) run(mainLabel string, mainArgv []string, workers []workerSpec) 
 	}
 	a.rows, a.cols = rows, cols
 
-	bridge, err := StartBridgeServer(a.backend, a.triggerRedraw)
+	bridge, err := StartBridgeServerWithCallbacks(a.backend, a.triggerRedraw, a.deliverCommentToSession)
 	if err != nil {
 		return fmt.Errorf("start dispatch bridge: %w", err)
 	}
@@ -302,7 +312,25 @@ func (a *muxApp) run(mainLabel string, mainArgv []string, workers []workerSpec) 
 	}
 }
 
+func (a *muxApp) deliverCommentToSession(taskID, text string) bool {
+	a.mu.Lock()
+	var target *Session
+	for _, s := range a.sessions {
+		if s.ID == taskID {
+			target = s
+			break
+		}
+	}
+	a.mu.Unlock()
+	if target == nil {
+		return false
+	}
+	line := "# [Comment] " + sanitizeOneLine(text) + "\n"
+	return target.WriteInput([]byte(line)) == nil
+}
+
 func (a *muxApp) closeAll() {
+	a.closeWG.Wait()
 	a.mu.Lock()
 	sessions := append([]*Session(nil), a.sessions...)
 	a.sessions = nil
@@ -359,6 +387,14 @@ func (a *muxApp) handleInput(data []byte) bool {
 	case focusConfirmPlan:
 		a.handleConfirmPlanInputLocked(data)
 		return false
+
+	case focusCommentTask:
+		a.handleCommentTaskInputLocked(data)
+		return false
+
+	case focusInspectTask:
+		a.handleInspectTaskInputLocked(data)
+		return false
 	}
 	return false
 }
@@ -390,6 +426,30 @@ func (a *muxApp) handleSidebarInputLocked(data []byte) bool {
 		} else {
 			a.statusMsg = "no pending dispatch plan"
 		}
+	case "i":
+		if a.selected > 0 && a.selected < len(a.sessions) {
+			sess := a.sessions[a.selected]
+			if _, ok := a.backend.TaskRecord(sess.ID); ok {
+				a.commentTaskID = sess.ID
+				a.commentBuf = ""
+				a.focus = focusCommentTask
+			} else {
+				a.statusMsg = "select a dispatched task to comment"
+			}
+		} else {
+			a.statusMsg = "select a worker task to comment"
+		}
+	case "d":
+		if a.selected > 0 && a.selected < len(a.sessions) {
+			sess := a.sessions[a.selected]
+			if _, ok := a.backend.TaskRecord(sess.ID); ok {
+				a.openTaskInspectLocked(sess)
+			} else {
+				a.statusMsg = "select a dispatched task to inspect/accept"
+			}
+		} else {
+			a.statusMsg = "select a worker task to inspect/accept"
+		}
 	case "n":
 		a.pickerIdx = 0
 		a.focus = focusNewSession
@@ -400,7 +460,9 @@ func (a *muxApp) handleSidebarInputLocked(data []byte) bool {
 			if a.selected >= len(a.sessions) {
 				a.selected = len(a.sessions) - 1
 			}
+			a.closeWG.Add(1)
 			go func(sess *Session, repoDir string) {
+				defer a.closeWG.Done()
 				sess.Close()
 				if sess.Worktree != "" {
 					RemoveTaskWorktree(repoDir, sess.Worktree)
@@ -412,6 +474,133 @@ func (a *muxApp) handleSidebarInputLocked(data []byte) bool {
 		}
 	}
 	return false
+}
+
+func (a *muxApp) openTaskInspectLocked(sess *Session) {
+	a.inspectTaskID = sess.ID
+	a.inspectDiffStat = ""
+	a.inspectPatch = ""
+	if sess.Worktree != "" {
+		if stat, patch, err := WorktreeDiff(sess.Worktree); err == nil {
+			a.inspectDiffStat = stat
+			a.inspectPatch = patch
+		} else {
+			a.inspectDiffStat = "diff error: " + err.Error()
+		}
+	}
+	a.focus = focusInspectTask
+}
+
+func (a *muxApp) handleCommentTaskInputLocked(data []byte) {
+	for _, b := range data {
+		switch b {
+		case 0x1b: // Esc
+			a.focus = focusSidebar
+			return
+		case '\r', '\n':
+			text := strings.TrimSpace(a.commentBuf)
+			if text == "" {
+				a.statusMsg = "comment cannot be empty"
+				a.focus = focusSidebar
+				return
+			}
+			delivered := false
+			for _, s := range a.sessions {
+				if s.ID == a.commentTaskID {
+					line := "# [Comment] " + sanitizeOneLine(text) + "\n"
+					delivered = s.WriteInput([]byte(line)) == nil
+					break
+				}
+			}
+			if _, err := a.backend.AddComment(a.commentTaskID, "user", text, delivered); err != nil {
+				a.statusMsg = err.Error()
+			} else if delivered {
+				a.statusMsg = "comment delivered to " + a.commentTaskID
+			} else {
+				a.statusMsg = "comment saved for " + a.commentTaskID
+			}
+			a.commentBuf = ""
+			a.focus = focusTerminal
+			a.resizeAllLocked()
+			return
+		case 0x7f, 0x08: // Backspace
+			if len(a.commentBuf) > 0 {
+				runes := []rune(a.commentBuf)
+				a.commentBuf = string(runes[:len(runes)-1])
+			}
+		default:
+			if b >= 0x20 {
+				a.commentBuf += string(b)
+			}
+		}
+	}
+}
+
+func (a *muxApp) handleInspectTaskInputLocked(data []byte) {
+	rec, ok := a.backend.TaskRecord(a.inspectTaskID)
+	if !ok {
+		a.focus = focusSidebar
+		return
+	}
+	switch string(data) {
+	case "\x1b", "q":
+		a.focus = focusSidebar
+	case "i":
+		a.commentTaskID = rec.Task.ID
+		a.commentBuf = ""
+		a.focus = focusCommentTask
+	case "r":
+		req, err := a.backend.ToggleActiveTaskReview(rec.Task.ID)
+		if err != nil {
+			a.statusMsg = err.Error()
+		} else if req {
+			a.statusMsg = rec.Task.ID + ": review enabled"
+		} else {
+			a.statusMsg = rec.Task.ID + ": review-free"
+		}
+	case "v":
+		if err := a.backend.MarkReviewed(rec.Task.ID, "operator reviewed"); err != nil {
+			a.statusMsg = err.Error()
+		} else {
+			a.statusMsg = rec.Task.ID + ": marked reviewed"
+		}
+	case "y", "a":
+		// Refresh live diff before accepting so we capture the latest worktree changes.
+		for _, s := range a.sessions {
+			if s.ID == rec.Task.ID && s.Worktree != "" {
+				if stat, patch, err := WorktreeDiff(s.Worktree); err == nil {
+					a.inspectDiffStat = stat
+					a.inspectPatch = patch
+				}
+				break
+			}
+		}
+		downstream, err := a.backend.AcceptTask(rec.Task.ID, a.inspectDiffStat, a.inspectPatch)
+		if err != nil {
+			a.statusMsg = err.Error()
+			return
+		}
+		if len(downstream) > 0 {
+			// Gather accepted upstream patches in plan order so downstream tasks
+			// start from the accepted upstream state.
+			var upstreamPatches []string
+			for _, tr := range a.backend.ListTasks() {
+				if tr.Phase == TaskAccepted && strings.TrimSpace(tr.Patch) != "" {
+					upstreamPatches = append(upstreamPatches, tr.Patch)
+				}
+			}
+			launched, launchErr := a.launchTasksLocked(rec.PlanID, downstream, upstreamPatches)
+			if launchErr != nil {
+				a.statusMsg = fmt.Sprintf("accepted %s; downstream error: %v", rec.Task.ID, launchErr)
+			} else {
+				a.statusMsg = fmt.Sprintf("accepted %s; started %d next task(s)", rec.Task.ID, launched)
+			}
+		} else {
+			a.statusMsg = "accepted " + rec.Task.ID
+		}
+		a.focus = focusTerminal
+		a.resizeAllLocked()
+	}
 }
 
 func (a *muxApp) handleConfirmPlanInputLocked(data []byte) {
@@ -452,7 +641,7 @@ func (a *muxApp) handleConfirmPlanInputLocked(data []byte) {
 			a.focus = focusSidebar
 			return
 		}
-		launched, launchErr := a.launchReadyTasksLocked(approved)
+		launched, launchErr := a.launchTasksLocked(approved.ID, approved.ReadyTasks(nil), nil)
 		if launchErr != nil {
 			a.statusMsg = "dispatch error: " + launchErr.Error()
 		} else {
@@ -463,9 +652,8 @@ func (a *muxApp) handleConfirmPlanInputLocked(data []byte) {
 	}
 }
 
-func (a *muxApp) launchReadyTasksLocked(plan DispatchPlan) (int, error) {
-	ready := plan.ReadyTasks(nil)
-	if len(ready) == 0 {
+func (a *muxApp) launchTasksLocked(planID string, tasks []DispatchTask, upstreamPatches []string) (int, error) {
+	if len(tasks) == 0 {
 		return 0, nil
 	}
 	if a.worktreeRoot == "" {
@@ -476,13 +664,23 @@ func (a *muxApp) launchReadyTasksLocked(plan DispatchPlan) (int, error) {
 		_ = os.Chmod(root, 0700)
 		a.worktreeRoot = root
 	}
+	planDir := filepath.Join(a.worktreeRoot, planID)
+	if err := os.MkdirAll(planDir, 0700); err != nil {
+		return 0, err
+	}
 	_, _, _, pr, pc := a.paneGeometry()
 	baseEnv := a.baseSessionEnv()
 	launched := 0
-	for _, task := range ready {
-		wtPath, err := CreateTaskWorktree(a.dir, a.worktreeRoot, task.ID)
+	for _, task := range tasks {
+		wtPath, err := CreateTaskWorktree(a.dir, planDir, task.ID)
 		if err != nil {
 			return launched, err
+		}
+		for _, patch := range upstreamPatches {
+			if err := ApplyPatchToWorktree(wtPath, patch); err != nil {
+				RemoveTaskWorktree(a.dir, wtPath)
+				return launched, err
+			}
 		}
 		argv := splitCommand(task.Worker)
 		reviewVal := "0"
@@ -504,6 +702,7 @@ func (a *muxApp) launchReadyTasksLocked(plan DispatchPlan) (int, error) {
 		}
 		sess.Worktree = wtPath
 		a.sessions = append(a.sessions, sess)
+		_ = a.backend.MarkTaskRunning(task.ID)
 		if launched == 0 {
 			a.selected = len(a.sessions) - 1
 		}
@@ -561,12 +760,18 @@ func (a *muxApp) render() {
 	selected := a.selected
 	pickerIdx := a.pickerIdx
 	confirmIdx := a.confirmIdx
+	commentTaskID := a.commentTaskID
+	commentBuf := a.commentBuf
+	inspectTaskID := a.inspectTaskID
+	inspectDiffStat := a.inspectDiffStat
+	inspectPatch := a.inspectPatch
 	statusMsg := a.statusMsg
 	sessions := append([]*Session(nil), a.sessions...)
 	discovered := append([]DiscoveredCLI(nil), a.discovered...)
 	a.mu.Unlock()
 
 	pendingPlan, hasPending := a.backend.PendingPlan()
+	allTasks := a.backend.ListTasks()
 
 	var active *Session
 	if selected >= 0 && selected < len(sessions) {
@@ -594,6 +799,10 @@ func (a *muxApp) render() {
 		focusTag = "SIDEBAR"
 	case focusConfirmPlan:
 		focusTag = "CONFIRM"
+	case focusCommentTask:
+		focusTag = "COMMENT"
+	case focusInspectTask:
+		focusTag = "INSPECT"
 	}
 	header := fmt.Sprintf(" bean · %s  │  %s  │  [%s]  ^G sidebar · ^Q quit", a.project, activeLabel, focusTag)
 	if hasPending && focus != focusConfirmPlan {
@@ -608,17 +817,28 @@ func (a *muxApp) render() {
 	// Prepare sidebar lines
 	var sidebarLines []string
 	if sidebarW > 0 {
-		sidebarLines = buildSidebar(sidebarW, paneRows, sessions, selected, focus, pickerIdx, discovered, a.branch, hasPending)
+		sidebarLines = buildSidebar(sidebarW, paneRows, sessions, allTasks, selected, focus, pickerIdx, discovered, a.branch, hasPending)
 	}
 
-	// Render right pane: confirmation card or active terminal snapshot
+	// Render right pane: modal card or active terminal snapshot
 	var rightLines []string
 	var snap VTSnapshot
-	if focus == focusConfirmPlan && hasPending {
-		rightLines = renderConfirmPlanLines(pendingPlan, confirmIdx, paneRows, paneCols)
-	} else if active != nil {
-		snap = active.VT.Snapshot()
-		rightLines = snap.Lines
+	switch focus {
+	case focusConfirmPlan:
+		if hasPending {
+			rightLines = renderConfirmPlanLines(pendingPlan, confirmIdx, paneRows, paneCols)
+		}
+	case focusCommentTask:
+		rec, _ := a.backend.TaskRecord(commentTaskID)
+		rightLines = renderCommentTaskLines(rec, commentBuf, paneRows, paneCols)
+	case focusInspectTask:
+		rec, _ := a.backend.TaskRecord(inspectTaskID)
+		rightLines = renderInspectTaskLines(rec, inspectDiffStat, inspectPatch, paneRows, paneCols)
+	default:
+		if active != nil {
+			snap = active.VT.Snapshot()
+			rightLines = snap.Lines
+		}
 	}
 
 	for r := 0; r < paneRows; r++ {
@@ -693,7 +913,82 @@ func renderConfirmPlanLines(plan DispatchPlan, selected, rows, cols int) []strin
 	return lines
 }
 
-func buildSidebar(width, height int, sessions []*Session, selected int, focus focusMode, pickerIdx int, discovered []DiscoveredCLI, branch string, hasPending bool) []string {
+func renderCommentTaskLines(rec TaskRuntime, buf string, rows, cols int) []string {
+	lines := make([]string, 0, rows)
+	add := func(styled string) {
+		if len(lines) < rows {
+			lines = append(lines, styled)
+		}
+	}
+	add("\x1b[1;36m" + padClipASCII(" COMMENT ON TASK · "+rec.Task.ID, cols) + "\x1b[0m")
+	add(padClipASCII(" Title: "+sanitizeOneLine(rec.Task.Title), cols))
+	add("\x1b[90m" + strings.Repeat("─", cols) + "\x1b[0m")
+	if len(rec.Comments) == 0 {
+		add("\x1b[90m" + padClipASCII(" (no comments yet)", cols) + "\x1b[0m")
+	} else {
+		for _, c := range rec.Comments {
+			add(padClipASCII(fmt.Sprintf(" [%s] %s", c.Author, sanitizeOneLine(c.Text)), cols))
+		}
+	}
+	for len(lines) < rows-3 {
+		add(strings.Repeat(" ", cols))
+	}
+	add("\x1b[90m" + strings.Repeat("─", cols) + "\x1b[0m")
+	add("\x1b[7m" + padClipASCII(" > "+sanitizeOneLine(buf)+"_", cols) + "\x1b[0m")
+	add("\x1b[90m" + padClipASCII(" [Enter] Send Comment to Worker   [Esc] Cancel", cols) + "\x1b[0m")
+	return lines
+}
+
+func renderInspectTaskLines(rec TaskRuntime, diffStat, patch string, rows, cols int) []string {
+	lines := make([]string, 0, rows)
+	add := func(styled string) {
+		if len(lines) < rows {
+			lines = append(lines, styled)
+		}
+	}
+	reviewLabel := "review:off"
+	if rec.Task.RequireReview {
+		if rec.Reviewed {
+			reviewLabel = "review:done"
+		} else {
+			reviewLabel = "review:required"
+		}
+	}
+	add("\x1b[1;32m" + padClipASCII(fmt.Sprintf(" INSPECT & ACCEPT · %s [%s · %s]", rec.Task.ID, rec.Phase, reviewLabel), cols) + "\x1b[0m")
+	add(padClipASCII(" Title: "+sanitizeOneLine(rec.Task.Title), cols))
+	if len(rec.Comments) > 0 {
+		last := rec.Comments[len(rec.Comments)-1]
+		add("\x1b[36m" + padClipASCII(" Last comment: "+sanitizeOneLine(last.Text), cols) + "\x1b[0m")
+	}
+	add("\x1b[90m" + strings.Repeat("─", cols) + "\x1b[0m")
+	if strings.TrimSpace(diffStat) == "" {
+		add("\x1b[90m" + padClipASCII(" (no file changes in worktree yet)", cols) + "\x1b[0m")
+	} else {
+		for _, dl := range strings.Split(diffStat, "\n") {
+			if len(lines) >= rows-2 {
+				break
+			}
+			add(padClipASCII(" "+sanitizeOneLine(dl), cols))
+		}
+	}
+	if strings.TrimSpace(patch) != "" && len(lines) < rows-3 {
+		add("\x1b[90m" + padClipASCII(" --- diff preview ---", cols) + "\x1b[0m")
+		for _, pl := range strings.Split(patch, "\n") {
+			if len(lines) >= rows-2 {
+				break
+			}
+			add(padClipASCII(" "+sanitizeOneLine(pl), cols))
+		}
+	}
+	for len(lines) < rows-2 {
+		add(strings.Repeat(" ", cols))
+	}
+	add("\x1b[90m" + strings.Repeat("─", cols) + "\x1b[0m")
+	add("\x1b[1;36m" + padClipASCII(" [y] Accept & Advance  [i] Comment  [r] Toggle Review  [v] Reviewed  [Esc] Back", cols) + "\x1b[0m")
+	return lines
+}
+
+func buildSidebar(width, height int, sessions []*Session, allTasks []TaskRuntime, selected int, focus focusMode, pickerIdx int, discovered []DiscoveredCLI, branch string, hasPending bool) []string {
 	lines := make([]string, 0, height)
 	add := func(styled string) {
 		if len(lines) < height {
@@ -724,8 +1019,15 @@ func buildSidebar(width, height int, sessions []*Session, selected int, focus fo
 		add("\x1b[1;33m" + padClipASCII(" ! PLAN PENDING (c)", width) + "\x1b[0m")
 	}
 	add("\x1b[90m" + padClipASCII(" SESSIONS", width) + "\x1b[0m")
+	taskState := make(map[string]TaskPhase, len(allTasks))
+	for _, tr := range allTasks {
+		taskState[tr.Task.ID] = tr.Phase
+	}
 	for i, s := range sessions {
 		st, _ := s.Status()
+		if taskState[s.ID] == TaskAccepted {
+			st = "done"
+		}
 		glyph, color := statusGlyph(st)
 		tree := " "
 		if i > 0 {
@@ -749,6 +1051,11 @@ func buildSidebar(width, height int, sessions []*Session, selected int, focus fo
 			add(color + clipped + "\x1b[0m")
 		}
 	}
+	for _, tr := range allTasks {
+		if tr.Phase == TaskWaitingDeps {
+			add("\x1b[90m" + padClipASCII("   ◌ [wait] "+tr.Task.ID, width) + "\x1b[0m")
+		}
+	}
 
 	footerRows := 4
 	for len(lines) < height-footerRows {
@@ -766,14 +1073,14 @@ func buildSidebar(width, height int, sessions []*Session, selected int, focus fo
 	}
 	if len(lines) < height {
 		if focus == focusSidebar {
-			add("\x1b[36m" + padClipASCII(" j/k · n new · x close", width) + "\x1b[0m")
+			add("\x1b[36m" + padClipASCII(" i comment · d accept", width) + "\x1b[0m")
 		} else {
 			add("\x1b[90m" + padClipASCII(" ^G sidebar · ^Q quit", width) + "\x1b[0m")
 		}
 	}
 	if len(lines) < height {
 		if focus == focusSidebar {
-			add("\x1b[36m" + padClipASCII(" Enter term · q quit", width) + "\x1b[0m")
+			add("\x1b[36m" + padClipASCII(" n new · x close · q", width) + "\x1b[0m")
 		} else {
 			add(strings.Repeat(" ", width))
 		}

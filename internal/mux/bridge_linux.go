@@ -24,26 +24,35 @@ const muxSocketEnv = "BEAN_MUX_SOCKET"
 type bridgeRequest struct {
 	Action string        `json:"action"`
 	Plan   *DispatchPlan `json:"plan,omitempty"`
+	TaskID string        `json:"task_id,omitempty"`
+	Author string        `json:"author,omitempty"`
+	Text   string        `json:"text,omitempty"`
 }
 
 type bridgeResponse struct {
-	OK    bool          `json:"ok"`
-	Plan  *DispatchPlan `json:"plan,omitempty"`
-	Error string        `json:"error,omitempty"`
+	OK      bool          `json:"ok"`
+	Plan    *DispatchPlan `json:"plan,omitempty"`
+	Comment *TaskComment  `json:"comment,omitempty"`
+	Error   string        `json:"error,omitempty"`
 }
 
 // BridgeServer exposes the unified local Unix-socket control bridge so any main
-// conversation CLI can submit dispatch plans to the active bean mux TUI.
+// conversation CLI can submit dispatch plans or task comments to the active bean mux TUI.
 type BridgeServer struct {
-	dir      string
-	socket   string
-	listener *net.UnixListener
-	backend  DispatchBackend
-	onUpdate func()
-	done     chan struct{}
+	dir       string
+	socket    string
+	listener  *net.UnixListener
+	backend   CollabBackend
+	onUpdate  func()
+	onComment func(taskID, text string) bool
+	done      chan struct{}
 }
 
-func StartBridgeServer(backend DispatchBackend, onUpdate func()) (*BridgeServer, error) {
+func StartBridgeServer(backend CollabBackend, onUpdate func()) (*BridgeServer, error) {
+	return StartBridgeServerWithCallbacks(backend, onUpdate, nil)
+}
+
+func StartBridgeServerWithCallbacks(backend CollabBackend, onUpdate func(), onComment func(taskID, text string) bool) (*BridgeServer, error) {
 	dir, err := os.MkdirTemp("", "bean-mux-ctl-")
 	if err != nil {
 		return nil, err
@@ -64,12 +73,13 @@ func StartBridgeServer(backend DispatchBackend, onUpdate func()) (*BridgeServer,
 		return nil, err
 	}
 	b := &BridgeServer{
-		dir:      dir,
-		socket:   sockPath,
-		listener: listener,
-		backend:  backend,
-		onUpdate: onUpdate,
-		done:     make(chan struct{}),
+		dir:       dir,
+		socket:    sockPath,
+		listener:  listener,
+		backend:   backend,
+		onUpdate:  onUpdate,
+		onComment: onComment,
+		done:      make(chan struct{}),
 	}
 	go b.acceptLoop()
 	return b, nil
@@ -121,6 +131,20 @@ func (b *BridgeServer) handleConn(conn *net.UnixConn) {
 			b.onUpdate()
 		}
 		_ = json.NewEncoder(conn).Encode(bridgeResponse{OK: true, Plan: &submitted})
+	case "add_comment":
+		delivered := false
+		if b.onComment != nil {
+			delivered = b.onComment(req.TaskID, req.Text)
+		}
+		comment, err := b.backend.AddComment(req.TaskID, req.Author, req.Text, delivered)
+		if err != nil {
+			_ = json.NewEncoder(conn).Encode(bridgeResponse{Error: err.Error()})
+			return
+		}
+		if b.onUpdate != nil {
+			b.onUpdate()
+		}
+		_ = json.NewEncoder(conn).Encode(bridgeResponse{OK: true, Comment: &comment})
 	default:
 		_ = json.NewEncoder(conn).Encode(bridgeResponse{Error: fmt.Sprintf("unknown bridge action %q", req.Action)})
 	}
@@ -259,3 +283,100 @@ func RemoveTaskWorktree(repoDir, wtPath string) {
 	_ = exec.Command("git", "-C", repoDir, "worktree", "remove", "--force", wtPath).Run()
 	_ = os.RemoveAll(wtPath)
 }
+
+// SendCommentToSocket posts a steering comment for taskID to the running bean mux bridge.
+func SendCommentToSocket(socketPath, taskID, author, text string) (TaskComment, error) {
+	if strings.TrimSpace(socketPath) == "" {
+		return TaskComment{}, errors.New("BEAN_MUX_SOCKET is not set; run inside bean mux")
+	}
+	if !taskIDPattern.MatchString(taskID) {
+		return TaskComment{}, fmt.Errorf("invalid task id %q", taskID)
+	}
+	conn, err := net.DialTimeout("unix", socketPath, 3*time.Second)
+	if err != nil {
+		return TaskComment{}, fmt.Errorf("connect bean mux bridge: %w", err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	if err := json.NewEncoder(conn).Encode(bridgeRequest{
+		Action: "add_comment",
+		TaskID: taskID,
+		Author: author,
+		Text:   text,
+	}); err != nil {
+		return TaskComment{}, err
+	}
+	var resp bridgeResponse
+	if err := json.NewDecoder(io.LimitReader(conn, 256<<10)).Decode(&resp); err != nil {
+		return TaskComment{}, fmt.Errorf("decode bridge reply: %w", err)
+	}
+	if !resp.OK || resp.Comment == nil {
+		if resp.Error == "" {
+			resp.Error = "bridge rejected comment"
+		}
+		return TaskComment{}, errors.New(resp.Error)
+	}
+	return *resp.Comment, nil
+}
+
+// commentCommand implements `bean mux comment [--socket PATH] TASK_ID TEXT...`.
+func commentCommand(args []string, output io.Writer) error {
+	socketPath := os.Getenv(muxSocketEnv)
+	var rest []string
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "-h", "--help":
+			fmt.Fprintln(output, "usage: bean mux comment [--socket PATH] TASK_ID TEXT...")
+			return nil
+		case "--socket":
+			if i+1 >= len(args) {
+				return errors.New("--socket requires a path")
+			}
+			i++
+			socketPath = args[i]
+		default:
+			rest = append(rest, args[i])
+		}
+	}
+	if len(rest) < 2 {
+		return errors.New("usage: bean mux comment [--socket PATH] TASK_ID TEXT...")
+	}
+	comment, err := SendCommentToSocket(socketPath, rest[0], "cli", strings.Join(rest[1:], " "))
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(output).Encode(comment)
+}
+
+// WorktreeDiff captures the current diff summary and unified patch (including
+// newly created untracked files) from a task's isolated Git worktree.
+func WorktreeDiff(wtPath string) (stat string, patch string, err error) {
+	if strings.TrimSpace(wtPath) == "" {
+		return "", "", errors.New("worktree path is empty")
+	}
+	// Mark untracked files with intent-to-add so git diff HEAD includes them cleanly.
+	_ = exec.Command("git", "-C", wtPath, "add", "-N", ".").Run()
+	statOut, err := exec.Command("git", "-C", wtPath, "diff", "--stat", "HEAD").Output()
+	if err != nil {
+		return "", "", fmt.Errorf("git diff --stat: %w", err)
+	}
+	patchOut, err := exec.Command("git", "-C", wtPath, "diff", "--binary", "HEAD").Output()
+	if err != nil {
+		return "", "", fmt.Errorf("git diff: %w", err)
+	}
+	return strings.TrimRight(string(statOut), "\n"), string(patchOut), nil
+}
+
+// ApplyPatchToWorktree applies a unified patch into a downstream task worktree.
+func ApplyPatchToWorktree(wtPath, patch string) error {
+	if strings.TrimSpace(patch) == "" {
+		return nil
+	}
+	cmd := exec.Command("git", "-C", wtPath, "apply", "--whitespace=nowarn", "-")
+	cmd.Stdin = strings.NewReader(patch)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("apply upstream patch: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+

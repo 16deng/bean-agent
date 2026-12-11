@@ -21,8 +21,8 @@ func TestDispatchPlanValidationAndReadyTasks(t *testing.T) {
 		t.Fatalf("ready tasks before completion = %+v, want [api]", ready)
 	}
 	ready = valid.ReadyTasks(map[string]bool{"api": true})
-	if len(ready) != 2 {
-		t.Fatalf("ready tasks after api = %+v, want 2", ready)
+	if len(ready) != 1 || ready[0].ID != "tests" {
+		t.Fatalf("ready tasks after api = %+v, want [tests]", ready)
 	}
 
 	for _, tc := range []struct {
@@ -33,6 +33,7 @@ func TestDispatchPlanValidationAndReadyTasks(t *testing.T) {
 		{"empty goal", DispatchPlan{Tasks: valid.Tasks}, "goal"},
 		{"no tasks", DispatchPlan{Goal: "g"}, "1 and 16"},
 		{"bad id", DispatchPlan{Goal: "g", Tasks: []DispatchTask{{ID: "Bad ID", Title: "t", Brief: "b", Worker: "sh"}}}, "invalid task id"},
+		{"nul brief", DispatchPlan{Goal: "g", Tasks: []DispatchTask{{ID: "a", Title: "t", Brief: "bad\x00brief", Worker: "sh"}}}, "NUL"},
 		{"duplicate id", DispatchPlan{Goal: "g", Tasks: []DispatchTask{
 			{ID: "a", Title: "t", Brief: "b", Worker: "sh"},
 			{ID: "a", Title: "t", Brief: "b", Worker: "sh"},
