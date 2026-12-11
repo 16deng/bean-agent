@@ -3,6 +3,7 @@ Description=BeanAgent saved result retry (%i)
 
 [Service]
 Type=simple
+Environment=BEAN_ADDR= BEAN_TOKEN= BEAN_OUTBOX= BEAN_RUN= BEAN_ATTEMPT=
 EnvironmentFile=%h/.config/bean-agent/results/%i.env
 ExecStart=%h/.local/bin/bean retry-result ${BEAN_RUN} ${BEAN_ATTEMPT} --wait
 Restart=on-abnormal
