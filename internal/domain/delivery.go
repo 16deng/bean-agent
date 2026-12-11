@@ -14,6 +14,7 @@ const (
 	WrongState   Fault = "invalid_state"
 	BadArtifact  Fault = "artifact_mismatch"
 	WrongAttempt Fault = "attempt_mismatch"
+	LateArchived Fault = "late_result_archived"
 	MaxReport          = 8192
 )
 

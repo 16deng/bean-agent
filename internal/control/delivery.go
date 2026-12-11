@@ -69,12 +69,19 @@ func (h handler) inspect(_ http.ResponseWriter, r *http.Request, _ string) (any,
 	}
 	return h.store.Inspect(r.Context(), id, h.host)
 }
+func (h handler) archivedCode(_ http.ResponseWriter, r *http.Request, _ string) (any, error) {
+	id, e := runNumber(r)
+	if e != nil {
+		return nil, e
+	}
+	return h.store.ArchivedCode(r.Context(), id, r.PathValue("attempt"), r.PathValue("hash"))
+}
 func (h handler) claim(_ http.ResponseWriter, r *http.Request, _ string) (any, error) {
 	id, e := runNumber(r)
 	if e != nil {
 		return nil, e
 	}
-	return h.store.Claim(r.Context(), id)
+	return h.store.Claim(r.Context(), id, r.PathValue("attempt"), h.host)
 }
 func hashBody(w http.ResponseWriter, r *http.Request) (string, error) {
 	var b struct {
@@ -94,7 +101,7 @@ func (h handler) start(w http.ResponseWriter, r *http.Request, _ string) (any, e
 	if e != nil {
 		return nil, e
 	}
-	return h.store.Start(r.Context(), id, hash, r.PathValue("attempt"))
+	return h.store.Start(r.Context(), id, hash, r.PathValue("attempt"), h.host)
 }
 func (h handler) complete(w http.ResponseWriter, r *http.Request, _ string) (any, error) {
 	id, e := runNumber(r)
