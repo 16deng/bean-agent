@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -105,8 +106,10 @@ func TestRealCodingTrial(t *testing.T) {
 	}
 	f := codingProject(t)
 	var notes [][]byte
+	const summary = "包含本月首日，排除次月首日。\n"
+	const title = "# 月界\n"
 	if os.Getenv("BEAN_TEST_KNOWLEDGE") == "1" {
-		notes = append(notes, []byte("# 月界\n\n包含本月首日，排除次月首日。\n"))
+		notes = append(notes, []byte(title+"\n"+summary+"\n附录只在获准查阅全文且预算充足时可见。\n"))
 	}
 	sel, p := codePlan(t, f, notes...)
 	c, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
@@ -124,6 +127,9 @@ func TestRealCodingTrial(t *testing.T) {
 		addr = loss.addr
 	}
 	cmd.Env = []string{"BEAN_TEST_CLI=1", "BEAN_TOKEN=" + f.main, "BEAN_EXECUTOR_TOKEN=" + f.worker, "BEAN_ADDR=" + addr, "BEAN_TEST_CANARY=" + filepath.Join(f.root, "private/unselected.md")}
+	if len(notes) != 0 {
+		cmd.Env = append(cmd.Env, "BEAN_KNOWLEDGE_BUDGET_BYTES="+strconv.Itoa(len(summary)+len(title)))
+	}
 	for _, k := range []string{"HOME", "PATH", "CODEX_HOME", "XDG_CACHE_HOME", "BEAN_GO", "BEAN_GO_CACHE"} {
 		if v, ok := os.LookupEnv(k); ok {
 			cmd.Env = append(cmd.Env, k+"="+v)
@@ -147,13 +153,19 @@ func TestRealCodingTrial(t *testing.T) {
 	r := report.Delivery
 	if len(notes) != 0 {
 		read := false
+		total := 0
 		for _, ev := range report.Events {
-			if ev.Role == "worker" && ev.Action == "read_approved_knowledge" && ev.Hash == domain.Hash(notes[0]) {
-				read = true
+			if ev.Action == "read_approved_knowledge" {
+				part := map[string]string{"summary": summary, "title": title}[ev.Level]
+				if ev.Role != "worker" || ev.Hash != domain.Hash(notes[0]) || part == "" || ev.Bytes != len(part) || ev.LayerHash != domain.Hash([]byte(part)) {
+					t.Fatal("incorrect native layer receipt", ev)
+				}
+				total += ev.Bytes
+				read = read || ev.Level == "summary"
 			}
 		}
-		if !read {
-			t.Fatal("native worker did not read the approved version")
+		if !read || total > len(summary)+len(title) {
+			t.Fatal("native worker did not read the approved summary within budget", total)
 		}
 	}
 	sourceRead, suiteRead, edited := false, false, false

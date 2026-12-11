@@ -4,6 +4,8 @@ import (
 	"github.com/16deng/bean-agent/internal/domain"
 	"github.com/16deng/bean-agent/internal/store/postgres"
 	"net/http"
+	"net/url"
+	"strconv"
 )
 
 func runNumber(r *http.Request) (int, error) { return postgres.Revision(r.PathValue("run")) }
@@ -13,6 +15,30 @@ func (h handler) knowledge(_ http.ResponseWriter, r *http.Request, _ string) (an
 		return nil, e
 	}
 	v, err := h.store.Knowledge(r.Context(), id, r.PathValue("attempt"), r.PathValue("hash"))
+	if err != nil {
+		return nil, err
+	}
+	return v.Wire(), nil
+}
+func (h handler) knowledgeLayer(_ http.ResponseWriter, r *http.Request, _ string) (any, error) {
+	id, err := runNumber(r)
+	if err != nil {
+		return nil, err
+	}
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	level := r.PathValue("level")
+	if err != nil || len(q) != 1 || len(q["max_bytes"]) != 1 || !domain.ValidKnowledgeLevel(level) {
+		return nil, domain.Invalid
+	}
+	limit, err := strconv.Atoi(q.Get("max_bytes"))
+	if err != nil || limit < 0 || limit > domain.MaxKnowledgeBytes {
+		return nil, domain.Invalid
+	}
+	n, err := h.store.Knowledge(r.Context(), id, r.PathValue("attempt"), r.PathValue("hash"))
+	if err != nil {
+		return nil, err
+	}
+	v, err := n.Layer(level, limit)
 	if err != nil {
 		return nil, err
 	}
