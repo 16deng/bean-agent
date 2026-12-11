@@ -19,12 +19,12 @@ import time
 
 
 @contextmanager
-def terminal(argv, env, columns, cwd):
+def terminal(argv, env, columns, cwd, transcript=None):
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 20, columns, 0, 0))
     original = termios.tcgetattr(slave)
     proc = subprocess.Popen(argv, cwd=cwd, stdin=slave, stdout=slave, stderr=slave, env=env)
-    screen = bytearray()
+    screen = bytearray() if transcript is None else transcript
     offset = 0
 
     def expect(text, *, absent=()):
