@@ -109,6 +109,9 @@ func run(args []string) error {
 	if args[0] == "export" {
 		return exportIssue(ctx, c, args[1:], os.Stdout)
 	}
+	if args[0] == "knowledge" {
+		return projectMarkdown(ctx, c, args[1:], os.Stdin, os.Stdout)
+	}
 	if args[0] == "knowledge-open" {
 		return openPinnedNote(ctx, c, args[1:], os.Stdout)
 	}
@@ -320,4 +323,4 @@ func serve(a string) error {
 	return e
 }
 
-const clientUsage = usage + " | retry-result RUN ATTEMPT | send-inputs RUN ATTEMPT | receive-inputs RUN ATTEMPT"
+const clientUsage = usage + " | retry-result RUN ATTEMPT | send-inputs RUN ATTEMPT | receive-inputs RUN ATTEMPT | " + projectMarkdownUsage
