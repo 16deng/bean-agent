@@ -12,6 +12,15 @@ import (
 )
 
 func TestWorkspaceDeliveryAcceptancePTY(t *testing.T) {
+	testWorkspaceDecisionPTY(t, "test-delivery-acceptance.py")
+}
+
+func TestWorkspacePlanApprovalPTY(t *testing.T) {
+	testWorkspaceDecisionPTY(t, "test-plan-approval.py")
+}
+
+func testWorkspaceDecisionPTY(t *testing.T, script string) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	bin := filepath.Join(t.TempDir(), "bean")
@@ -22,9 +31,9 @@ func TestWorkspaceDeliveryAcceptancePTY(t *testing.T) {
 	if out, err := exec.CommandContext(ctx, goExe, "build", "-o", bin, ".").CombinedOutput(); err != nil {
 		t.Fatalf("build bean: %v: %s", err, out)
 	}
-	out, err := exec.CommandContext(ctx, "python3", "../../scripts/test-delivery-acceptance.py", bin).CombinedOutput()
+	out, err := exec.CommandContext(ctx, "python3", filepath.Join("../../scripts", script), bin).CombinedOutput()
 	if err != nil {
-		t.Fatalf("delivery acceptance PTY: %v: %s", err, out)
+		t.Fatalf("%s: %v: %s", script, err, out)
 	}
 	t.Logf("%s", out)
 }
