@@ -2,7 +2,6 @@ package control
 
 import (
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"io"
@@ -34,11 +33,15 @@ func New(s *postgres.Store, owner, main, worker string, host *project.Host) (htt
 		h.keys["worker"] = sha256.Sum256([]byte(worker))
 	}
 	mux := http.NewServeMux()
+	h.registerProjectMarkdown(mux)
 	mux.HandleFunc("POST /v1/plans/ledger/revisions", h.auth(201, h.draft))
 	mux.HandleFunc("GET /v1/plans/ledger/revisions/{rev}", h.auth(200, h.plan))
 	mux.HandleFunc("POST /v1/plans/ledger/revisions/{rev}/approve", h.auth(200, h.approve))
+	mux.HandleFunc("GET /v1/threads/ledger/main", h.auth(200, h.mainStatus))
+	mux.HandleFunc("POST /v1/threads/ledger/main", h.auth(200, h.handoff))
 	mux.HandleFunc("POST /v1/threads/ledger/comments", h.auth(201, h.comment))
 	mux.HandleFunc("GET /v1/threads/ledger", h.auth(200, h.status))
+	mux.HandleFunc("GET /v1/threads/ledger/events", h.auth(200, h.events))
 	mux.HandleFunc("GET /v1/threads/ledger/comments", h.auth(200, h.comments))
 	mux.HandleFunc("GET /v1/threads/ledger/native-sessions", h.auth(200, h.nativeSessions))
 	mux.HandleFunc("GET /v1/threads/ledger/native-sessions/observation-authority", h.auth(200, h.nativeObservationAuthority))
@@ -46,17 +49,28 @@ func New(s *postgres.Store, owner, main, worker string, host *project.Host) (htt
 	mux.HandleFunc("PUT /v1/threads/ledger/native-sessions/{launch_id}", h.auth(200, h.observeNative))
 	mux.HandleFunc("POST /v1/runs", h.auth(201, h.run))
 	mux.HandleFunc("PUT /v1/threads/ledger/run-requests/{key}", h.auth(200, h.run))
+	mux.HandleFunc("GET /v1/threads/ledger/pending-deliveries", h.auth(200, h.pendingDesk))
 	mux.HandleFunc("GET /v1/threads/ledger/deliveries", h.auth(200, h.inbox))
 	mux.HandleFunc("GET /v1/threads/ledger/deliveries/{run}", h.auth(200, h.inspect))
+	mux.HandleFunc("GET /v1/threads/ledger/deliveries/{run}/review-input/{attempt}/{sha}", h.auth(200, h.reviewInput))
+	mux.HandleFunc("POST /v1/threads/ledger/deliveries/{run}/review", h.auth(200, h.review))
+	mux.HandleFunc("GET /v1/threads/ledger/deliveries/{run}/review", h.auth(200, h.reviewStatus))
+	mux.HandleFunc("POST /v1/threads/ledger/deliveries/{run}/rework", h.auth(200, h.rework))
+	mux.HandleFunc("GET /v1/threads/ledger/deliveries/{run}/versions", h.auth(200, h.reviewVersions))
+	mux.HandleFunc("GET /v1/threads/ledger/deliveries/{run}/conflicts", h.auth(200, h.conflicts))
+	mux.HandleFunc("GET /v1/threads/ledger/deliveries/{run}/conflicts/{attempt}/{sha}", h.auth(200, h.conflict))
 	mux.HandleFunc("POST /v1/runs/{run}/accept", h.auth(200, h.accept))
 	mux.HandleFunc("POST /v1/runs/{run}/claim", h.route(200, true, h.claim))
 	mux.HandleFunc("GET /v1/runs/{run}/attempts/{attempt}/knowledge/{hash}", h.route(200, true, h.knowledge))
 	mux.HandleFunc("GET /v1/runs/{run}/attempts/{attempt}/knowledge/{hash}/layers/{level}", h.route(200, true, h.knowledgeLayer))
+	mux.HandleFunc("GET /v1/runs/{run}/attempts/{attempt}/inputs", h.route(200, true, h.codingInputs))
+	mux.HandleFunc("GET /v1/runs/{run}/attempts/{attempt}/inputs/manifest", h.route(200, true, h.codingInputManifest))
 	mux.HandleFunc("POST /v1/runs/{run}/start", h.route(200, true, h.start))
 	mux.HandleFunc("POST /v1/runs/{run}/complete", h.route(200, true, h.complete))
 	mux.HandleFunc("PUT /v1/runs/{run}/attempts/{attempt}/complete", h.route(200, true, h.result))
 	mux.HandleFunc("POST /v1/runs/{run}/publish", h.route(200, true, h.publish))
 	mux.HandleFunc("PUT /v1/runs/{run}/attempts/{attempt}/publish", h.route(200, true, h.publishResult))
+	mux.HandleFunc("PUT /v1/runs/{run}/attempts/{attempt}/lost", h.auth(200, h.lost))
 	return mux, nil
 }
 func jsonReply(w http.ResponseWriter, code int, v any) {
@@ -70,16 +84,12 @@ func (h handler) auth(success int, fn action) http.HandlerFunc {
 }
 func (h handler) route(success int, worker bool, fn action) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		actor := ""
-		if ok {
-			sum := sha256.Sum256([]byte(token))
-			for name, key := range h.keys {
-				if subtle.ConstantTimeCompare(sum[:], key[:]) == 1 {
-					actor = name
-				}
-			}
+		actor, authed, authErr := h.authenticate(r)
+		if authErr != nil {
+			jsonReply(w, 500, map[string]string{"error": "internal_error"})
+			return
 		}
+		r = authed
 		if actor == "" {
 			jsonReply(w, 401, map[string]string{"error": "unauthenticated"})
 			return
@@ -101,7 +111,7 @@ func (h handler) route(success int, worker bool, fn action) http.HandlerFunc {
 					code = 403
 				case domain.Missing:
 					code = 404
-				case domain.Unapproved, domain.Stale, domain.Pending, domain.Changed, domain.WrongState, domain.BadArtifact, domain.KeyConflict, domain.WrongAttempt, domain.KnowledgeBudget:
+				case domain.ReviewRequired, domain.Unapproved, domain.Stale, domain.Pending, domain.Changed, domain.WrongState, domain.BadArtifact, domain.KeyConflict, domain.WrongAttempt, domain.KnowledgeBudget:
 					code = 409
 				case domain.Unavailable:
 					code = 501

@@ -7,10 +7,12 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,6 +20,7 @@ import (
 	"github.com/16deng/bean-agent/internal/coding"
 	"github.com/16deng/bean-agent/internal/domain"
 	"github.com/16deng/bean-agent/internal/live"
+	"github.com/16deng/bean-agent/internal/outbox"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -126,7 +129,28 @@ func TestRealCodingTrial(t *testing.T) {
 		loss = loseFirstDispatchReply(t, addr)
 		addr = loss.addr
 	}
-	cmd.Env = []string{"BEAN_TEST_CLI=1", "BEAN_TOKEN=" + f.main, "BEAN_EXECUTOR_TOKEN=" + f.worker, "BEAN_ADDR=" + addr, "BEAN_TEST_CANARY=" + filepath.Join(f.root, "private/unselected.md")}
+	outdir := t.TempDir()
+	var resultLoss *droppedReply
+	if os.Getenv("BEAN_TEST_DROP_RESULT_REPLY") == "1" {
+		box, err := outbox.Open(outdir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer box.Close()
+		resultLoss = loseFirstResultReply(t, addr, func(raw []byte) {
+			var r domain.ResultReceipt
+			if json.Unmarshal(raw, &r) != nil || r.State != "applied" {
+				t.Error("missing first control receipt")
+				return
+			}
+			p, err := box.Load(outbox.Key{Run: r.Run, Attempt: r.Attempt})
+			if err != nil || p.Hash != r.Hash || !coding.Safe(p.Code) || bytes.Equal(p.Code, coding.Baseline) {
+				t.Error("tested code was not on disk before the reply was lost", err)
+			}
+		})
+		addr = resultLoss.addr
+	}
+	cmd.Env = []string{"BEAN_TEST_CLI=1", "BEAN_TOKEN=" + f.main, "BEAN_EXECUTOR_TOKEN=" + f.worker, "BEAN_ADDR=" + addr, "BEAN_OUTBOX=" + outdir, "BEAN_TEST_CANARY=" + filepath.Join(f.root, "private/unselected.md")}
 	if len(notes) != 0 {
 		cmd.Env = append(cmd.Env, "BEAN_KNOWLEDGE_BUDGET_BYTES="+strconv.Itoa(len(summary)+len(title)))
 	}
@@ -151,6 +175,48 @@ func TestRealCodingTrial(t *testing.T) {
 		loss.check(t, "coding-"+report.Main.ID)
 	}
 	r := report.Delivery
+	var observed []domain.ResultReceipt
+	if resultLoss != nil {
+		resultLoss.mu.Lock()
+		for _, b := range resultLoss.bodies {
+			var rec domain.ResultReceipt
+			if err := json.Unmarshal(b, &rec); err != nil {
+				resultLoss.mu.Unlock()
+				t.Fatal(err)
+			}
+			observed = append(observed, rec)
+		}
+		resultLoss.mu.Unlock()
+		want := domain.ResultReceipt{Run: r.Run, Attempt: r.Attempt, Hash: r.OutputHash, State: "applied"}
+		if len(observed) != 2 || observed[0] != want {
+			t.Fatal("incorrect first result", observed)
+		}
+		want.State = "already_applied"
+		if observed[1] != want {
+			t.Fatal("incorrect replay", observed)
+		}
+		var recovery []string
+		for _, ev := range report.Events {
+			switch ev.Action {
+			case "saved_tested_code", "retry_saved_code_after_missing_reply", "result_already_applied":
+				if ev.Role != "worker" || ev.Hash != r.OutputHash {
+					t.Fatal("incorrect recovery event", ev)
+				}
+				recovery = append(recovery, ev.Action)
+			}
+		}
+		if strings.Join(recovery, " ") != "saved_tested_code retry_saved_code_after_missing_reply result_already_applied" {
+			t.Fatal("missing worker recovery", recovery)
+		}
+	}
+	box, err := outbox.Open(outdir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer box.Close()
+	if _, err := box.Load(outbox.Key{Run: r.Run, Attempt: r.Attempt}); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("pending source was not cleaned after acknowledgement", err)
+	}
 	if len(notes) != 0 {
 		read := false
 		total := 0
@@ -219,22 +285,23 @@ func TestRealCodingTrial(t *testing.T) {
 	if stats["approval_count"] != 1.0 || stats["run_count"] != 1.0 {
 		t.Fatal(stats)
 	}
-	var dbEvents int
+	var dbEvents, delivered int
 	db, e := pgx.Connect(c, f.dsn)
 	if e != nil {
 		t.Fatal(e)
 	}
 	defer db.Close(c)
-	if e = db.QueryRow(c, "SELECT count(*) FROM bean_events WHERE kind='accepted' AND run_id=$1", r.Run).Scan(&dbEvents); e != nil || dbEvents != 1 {
-		t.Fatal("incorrect signature count", e)
+	if e = db.QueryRow(c, "SELECT count(*) FILTER(WHERE kind='accepted'), count(*) FILTER(WHERE kind='delivered') FROM bean_events WHERE run_id=$1", r.Run).Scan(&dbEvents, &delivered); e != nil || dbEvents != 1 || delivered != 1 {
+		t.Fatal("incorrect signature or delivery count", e, dbEvents, delivered)
 	}
+	t.Logf("control receipts seen by the loss fixture: %+v; delivered=%d accepted=%d", observed, delivered, dbEvents)
 	t.Logf("real CLI %s, model %s, native main %s worker %s, Run %d; red=%d green=%d; new source %s", report.Main.CLI, report.Main.Model, report.Main.ID, report.Worker.ID, r.Run, r.Tests.Before.Exit, r.Tests.After.Exit, r.OutputHash)
 	if parent := os.Getenv("BEAN_TEST_EVIDENCE_DIR"); parent != "" {
 		out, e := os.MkdirTemp(parent, "coding-")
 		if e != nil {
 			t.Fatal(e)
 		}
-		data, e := json.MarshalIndent(map[string]any{"approval_identity": "synthetic_fixture_owner", "model_invocations": "real", "plan": p, "trial": report}, "", "  ")
+		data, e := json.MarshalIndent(map[string]any{"approval_identity": "synthetic_fixture_owner", "model_invocations": "real", "plan": p, "trial": report, "control_receipts_observed_by_loss_fixture": observed, "delivery_events": delivered, "acceptance_events": dbEvents}, "", "  ")
 		if e != nil {
 			t.Fatal(e)
 		}
