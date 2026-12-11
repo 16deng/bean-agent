@@ -22,6 +22,40 @@ def browse_issue(expect, send, number):
     expect(f"#{number} Issue discussion")
 
 
+def check_unread(frontend, env, repo, state, bean):
+    ledger = state / "workspace.json"
+    reads = state / "issue-reads.json"
+    previous = json.loads(reads.read_text())
+    bean("comment", "1", "-", "Offline note for the first issue")
+    bean("comment", "2", "-", "Offline note for the second issue")
+    before = ledger.read_bytes()
+
+    with terminal(frontend, env, 40, repo) as (_, expect, send, leave):
+        expect("Talk to lead")
+        send(b"\t")
+        expect("#1  draft  [1 unread]", visible=("#2  draft  [1 unread]",))
+        assert json.loads(reads.read_text()) == previous
+        send(b"\r")
+        expect("Offline note for the second issue", visible=("#2 Issue message",))
+        after = await_json(reads, lambda value: value["2"]["count"] == previous["2"]["count"] + 1)
+        assert after["1"] == previous["1"]
+        assert ledger.read_bytes() == before
+        leave()
+
+    with terminal(frontend, env, 40, repo) as (_, expect, send, leave):
+        expect("Talk to lead")
+        send(b"\t")
+        expect("#1  draft  [1 unread]", hidden=("#2  draft  [1 unread]",))
+        send(b"\t\t")
+        expect("Review plan  #2")
+        assert json.loads(reads.read_text()) == after
+        assert ledger.read_bytes() == before
+        leave()
+
+    print(json.dumps({"unread_survives_restart": True, "read_cursor_per_issue": True,
+                      "pending_plan_preserved": True, "ledger_unchanged_by_reading": True}))
+
+
 def check_messages(frontend, env, repo, state, second_digest):
     ledger = state / "workspace.json"
     original_bytes = ledger.read_bytes()
@@ -352,6 +386,7 @@ def run(binary, root):
                       "per_issue_discussion_and_plan_offsets_restored": True, "main_input_restored": True,
                       "read_only": True, "real_models": False}))
     check_messages([*argv, "desk"], env, repo, home, second["digest"])
+    check_unread([*argv, "desk"], env, repo, home, bean)
     assert agent_calls.read_text().splitlines() == ["planning", "planning"]
     assert src.read_text() == "original tracked file\n"
     assert subprocess.check_output(["git", "-C", repo, "status", "--porcelain"], env=env) == b""

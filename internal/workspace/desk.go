@@ -99,11 +99,14 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 	detail, notice := "", ""
 	var mainNotice string
 	var state State
+	var reads issueReads
+	var readStatusErr, saveReadStatusErr error
 	refreshState := true
 	openComposer := func(number int) {
 		var err error
 		composer, err = s.openDiscussionComposer(number)
 		notice = ""
+		saveReadStatusErr = nil
 		if err != nil {
 			notice = err.Error()
 		}
@@ -125,6 +128,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 				requireDeliveryReview()
 			}
 		}
+		var recordRead *Issue
 		if composer == nil || refreshState {
 			latest, readErr := s.read()
 			if readErr == nil {
@@ -134,12 +138,22 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 			} else if notice == "" {
 				notice = readErr.Error()
 			}
+			readStatusErr = nil
+			if page == 1 || composer != nil && composer.issue != 0 {
+				reads, readStatusErr = s.readIssueReads()
+			}
+			if readErr == nil && readStatusErr == nil && composer != nil && composer.issue != 0 {
+				opened, err := state.issue(composer.issue)
+				if err == nil && reads.unread(opened) > 0 {
+					recordRead = opened
+				}
+			}
 			refreshState = false
 		}
 		issue, _ := state.current()
 		var items []row
 		if composer == nil {
-			items = s.rows(state, issue, page)
+			items = s.rows(state, issue, page, reads)
 			if selected >= len(items) && len(items) != 0 {
 				selected = len(items) - 1
 			}
@@ -154,11 +168,18 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 			refresh = replyTicks.C
 			reply = send.replyLines(columns, received != nil)
 		}
+		displayNotice := notice
+		if displayNotice == "" && readStatusErr != nil {
+			displayNotice = readStatusErr.Error()
+		}
+		if displayNotice == "" && composer != nil && composer.issue != 0 && saveReadStatusErr != nil {
+			displayNotice = saveReadStatusErr.Error()
+		}
 		var screen, viewDetail string
 		var confirmationAction rune
 		if composer != nil && composer.issue != 0 {
 			opened, _ := state.issue(composer.issue)
-			screen = composer.renderIssue(opened, columns, height, notice)
+			screen = composer.renderIssue(opened, columns, height, displayNotice)
 		} else if composer != nil {
 			history := mainHistory.recentLines(state.Discussion, max(12, columns)-1, max(8, height))
 			screen = renderDiscussionComposer(composer.draft, state.Config.Main, history, columns, height, notice, reply)
@@ -182,13 +203,21 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 				footer = "↑↓ Read  a Accept  q Back"
 			}
 			if footer == "" {
-				screen = renderDesk(state, issue, items, columns, height, page, selected, viewOffset, viewDetail, notice, reply)
+				screen = renderDesk(state, issue, items, columns, height, page, selected, viewOffset, viewDetail, displayNotice, reply)
 			} else {
-				screen = renderDeskPage(state, issue, items, columns, height, page, selected, viewOffset, viewDetail, notice, heading, footer, nil)
+				screen = renderDeskPage(state, issue, items, columns, height, page, selected, viewOffset, viewDetail, displayNotice, heading, footer, nil)
 			}
 		}
 		if err := display.paint(out, screen, columns, height); err != nil {
 			return err
+		}
+		if recordRead != nil {
+			count := len(recordRead.Comments)
+			cursor := issueReadCursor{Count: count, Last: digest(recordRead.Comments[count-1])}
+			saveReadStatusErr = nil
+			if err := s.recordIssueRead(recordRead.Number, cursor); err != nil {
+				saveReadStatusErr = fmt.Errorf("save Issue unread status: %w", err)
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -502,7 +531,7 @@ func (s Store) submitDiscussionTextWithUpdates(ctx context.Context, text, id str
 	return err
 }
 
-func (s Store) rows(st State, issue *Issue, page int) []row {
+func (s Store) rows(st State, issue *Issue, page int, reads issueReads) []row {
 	var items []row
 	switch page {
 	case 0:
@@ -513,8 +542,12 @@ func (s Store) rows(st State, issue *Issue, page int) []row {
 		}
 	case 1:
 		for n := len(st.Issues) - 1; n >= 0; n-- {
-			i := st.Issues[n]
-			items = append(items, row{label: fmt.Sprintf("#%d  %s  %s", i.Number, i.Phase, i.Plan.Goal), issueNumber: i.Number})
+			i := &st.Issues[n]
+			label := fmt.Sprintf("#%d  %s", i.Number, i.Phase)
+			if unread := reads.unread(i); unread > 0 {
+				label += fmt.Sprintf("  [%d unread]", unread)
+			}
+			items = append(items, row{label: label + "  " + i.Plan.Goal, issueNumber: i.Number})
 			for _, t := range i.Plan.Tickets {
 				run := i.Runs[t.ID]
 				if !i.Approved {
