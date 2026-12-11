@@ -1,12 +1,37 @@
 package domain
 
 import (
+	"bytes"
+	"encoding/json"
 	"math"
 	"time"
 )
 
 type WorkflowAcceptanceRequest struct {
 	DeliveryDigest string `json:"delivery_digest"`
+}
+
+func (r *WorkflowAcceptanceRequest) UnmarshalJSON(raw []byte) error {
+	// A sign-off request must identify exactly one digest.
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	token, err := dec.Token()
+	if err != nil || token != json.Delim('{') {
+		return Invalid
+	}
+	name, err := dec.Token()
+	if err != nil || name != "delivery_digest" {
+		return Invalid
+	}
+	var digest string
+	if err := dec.Decode(&digest); err != nil || !ValidDigest(digest) {
+		return Invalid
+	}
+	token, err = dec.Token()
+	if err != nil || token != json.Delim('}') {
+		return Invalid
+	}
+	r.DeliveryDigest = digest
+	return nil
 }
 
 type WorkflowAcceptanceReceipt struct {

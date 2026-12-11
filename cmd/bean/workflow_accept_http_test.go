@@ -120,6 +120,22 @@ func TestRD02WorkflowAcceptanceHTTP(t *testing.T) {
 	expectError(owner, project, "a2", a2, domain.BadArtifact)
 	exec(`UPDATE bean_v2_deliveries SET summary='Fixture a2' WHERE delivery_id='a2'`)
 
+	path := "/v2/projects/" + project + "/deliveries/a2/accept"
+	for _, body := range []string{
+		`{"delivery_digest":"` + a1 + `","delivery_digest":"` + a2 + `"}`,
+		`{"delivery_digest":"` + a2 + `","delivery_digest":"` + a2 + `"}`,
+		`{"delivery_digest":null}`,
+		`{"delivery_digest":"` + a2 + `","other":true}`,
+	} {
+		if _, err := owner.Call(ctx, http.MethodPost, path, json.RawMessage(body)); !errors.Is(err, domain.Invalid) {
+			t.Fatalf("ambiguous sign-off: got %v, want %v", err, domain.Invalid)
+		}
+	}
+	current, err = owner.WorkflowDelivery(ctx, project, "a2")
+	if err != nil || current.AcceptedAt != nil || current.IssueStatus != "awaiting_accept" {
+		t.Fatalf("invalid request changed the pending delivery: %+v (%v)", current, err)
+	}
+
 	pairing, err := client.NewPairing("http://" + f.addr)
 	if err != nil {
 		t.Fatal(err)
@@ -132,7 +148,7 @@ func TestRD02WorkflowAcceptanceHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+f.addr+"/v2/projects/"+project+"/deliveries/a2/accept",
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+f.addr+path,
 		bytes.NewBufferString(`{"delivery_digest":"`+a2+`"}`))
 	if err != nil {
 		t.Fatal(err)
