@@ -9,6 +9,8 @@
 
 批准方案后，把编程任务交给后台 Codex，前台对话可以继续。做完后，在原讨论打开实际文件、核对测试，再签收对应版本。
 
+在已有提交的 Git 项目中，`bean workspace` 可按获准任务的依赖安排并行开发，为每个候选记录测试和审查，并从原项目讨论打开补丁。 [Git 项目工作台](docs/workspace.md)
+
 [开始使用](#开始使用) · [任务交接](#把任务交给后台) · [真实编程演示](#真实编程演示) · [文档](#文档)
 
 [![CI](https://github.com/16deng/bean-agent/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/16deng/bean-agent/actions/workflows/ci.yml)
