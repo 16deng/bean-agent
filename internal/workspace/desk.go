@@ -196,6 +196,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 				switch event.key.value {
 				case '\x07', '\t':
 					if event.key.value == '\t' && composer.issue != 0 {
+						notice = composer.edit(event.key)
 						break
 					}
 					if err := composer.checkpoint(); err != nil {
