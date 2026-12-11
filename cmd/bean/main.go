@@ -244,6 +244,20 @@ func run(args []string) error {
 func request(args []string) (string, string, any, error) {
 	base := "/v1/plans/ledger/revisions"
 	switch args[0] {
+	case "checkpoint":
+		if len(args) == 3 {
+			seq, err := domain.ParseEventCursor(args[2])
+			if err != nil || seq == 0 {
+				return "", "", nil, domain.Invalid
+			}
+			path := fmt.Sprintf("/v1/threads/ledger/checkpoints/%d", seq)
+			switch args[1] {
+			case "show":
+				return "GET", path, nil, nil
+			case "retry":
+				return "POST", path + "/retry", nil, nil
+			}
+		}
 	case "retry-checked":
 		if len(args) == 6 && args[4] == "--stopped" && domain.ValidRequestKey(args[2]) && domain.ValidDigest(args[3]) {
 			id, err := postgres.Revision(args[1])
@@ -501,6 +515,18 @@ func serve(a string) error {
 	if e != nil {
 		return e
 	}
+	if host != nil {
+		writerCtx, cancelWriter := context.WithCancel(ctx)
+		writerDone := make(chan struct{})
+		go func() {
+			defer close(writerDone)
+			s.RunApprovalCheckpointWriter(writerCtx, host)
+		}()
+		defer func() {
+			cancelWriter()
+			<-writerDone
+		}()
+	}
 	go func() { <-ctx.Done(); _ = srv.Close() }()
 	fmt.Fprintln(os.Stderr, "BeanAgent listening on", ln.Addr().String())
 	if e = srv.Serve(ln); errors.Is(e, http.ErrServerClosed) {
@@ -509,4 +535,4 @@ func serve(a string) error {
 	return e
 }
 
-const clientUsage = usage + " | mcp | resume-code RUN NEXT_ATTEMPT | open-late RUN OLD_ATTEMPT SHA256 | list-late RUN OLD_ATTEMPT [AFTER_SHA256] | retry-result RUN ATTEMPT [--wait] | retry-checked RUN ATTEMPT INPUT_SHA --stopped EVIDENCE | send-inputs RUN ATTEMPT | receive-inputs RUN ATTEMPT | " + projectMarkdownUsage + " | " + deviceUsage + " | " + workNoteUsage
+const clientUsage = usage + " | mcp | resume-code RUN NEXT_ATTEMPT | open-late RUN OLD_ATTEMPT SHA256 | list-late RUN OLD_ATTEMPT [AFTER_SHA256] | retry-result RUN ATTEMPT [--wait] | retry-checked RUN ATTEMPT INPUT_SHA --stopped EVIDENCE | send-inputs RUN ATTEMPT | receive-inputs RUN ATTEMPT | checkpoint show|retry SEQ | " + projectMarkdownUsage + " | " + deviceUsage + " | " + workNoteUsage
