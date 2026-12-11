@@ -199,7 +199,9 @@ func callTool(ctx context.Context, c client.Client, name string, raw json.RawMes
 		if cursorErr != nil {
 			return toolError(cursorErr), nil
 		}
-		value, err = c.Events(ctx, after)
+		var page domain.EventPage
+		page, err = c.Events(ctx, after)
+		value = eventWirePage(page)
 	default:
 		return nil, &rpcError{-32602, "unknown tool"}
 	}
@@ -211,6 +213,32 @@ func callTool(ctx context.Context, c client.Client, name string, raw json.RawMes
 		return toolError(domain.BadArtifact), nil
 	}
 	return toolResult(string(data), false), nil
+}
+
+type wireEvent struct {
+	Seq      int64  `json:"seq,string"`
+	Kind     string `json:"kind"`
+	Revision int    `json:"revision,omitempty"`
+	Run      int64  `json:"run_id,omitempty"`
+}
+
+// Tool callers may parse the result with a JavaScript JSON parser. Preserve
+// all event positions as decimal strings rather than rounded numbers.
+func eventWirePage(page domain.EventPage) any {
+	wire := struct {
+		Thread    string      `json:"thread_id"`
+		Watermark int64       `json:"watermark,string"`
+		NextAfter int64       `json:"next_after,string"`
+		More      bool        `json:"more_events"`
+		Events    []wireEvent `json:"events"`
+	}{
+		Thread: page.Thread, Watermark: page.Watermark, NextAfter: page.NextAfter, More: page.More,
+		Events: make([]wireEvent, 0, len(page.Events)),
+	}
+	for _, event := range page.Events {
+		wire.Events = append(wire.Events, wireEvent(event))
+	}
+	return wire
 }
 
 func decodeArguments(raw json.RawMessage, out any) bool {
