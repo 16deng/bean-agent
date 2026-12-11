@@ -17,13 +17,30 @@ func (c Client) ClaimReserved(ctx context.Context, run int, attempt string) (w d
 	if err != nil {
 		return w, err
 	}
-	var spec json.RawMessage
-	if !exactFields(b, map[string]any{"run_id": &w.Run, "attempt_id": &w.Attempt, "spec": &spec, "input": &w.Input, "input_sha256": &w.InputHash}) ||
-		!exactFields(spec, map[string]any{"path": &w.Spec.Path, "operation": &w.Spec.Operation, "title": &w.Spec.Title, "acceptor": &w.Spec.Acceptor,
-			"output_path": &w.Spec.Output, "goal": &w.Spec.Goal, "test_suite_sha256": &w.Spec.Suite}) ||
+	var spec, source json.RawMessage
+	if !receiptFields(b, map[string]any{"run_id": &w.Run, "attempt_id": &w.Attempt, "spec": &spec, "input": &w.Input, "input_sha256": &w.InputHash},
+		map[string]any{"knowledge_source": &source}) ||
 		w.Run != run || w.Attempt != attempt || len(w.Input) == 0 || domain.Hash(w.Input) != w.InputHash {
 		return domain.Work{}, domain.BadArtifact
 	}
+	fields := map[string]any{"path": &w.Spec.Path, "operation": &w.Spec.Operation, "title": &w.Spec.Title, "acceptor": &w.Spec.Acceptor,
+		"output_path": &w.Spec.Output, "goal": &w.Spec.Goal, "test_suite_sha256": &w.Spec.Suite}
+	if source == nil {
+		if !exactFields(spec, fields) {
+			return domain.Work{}, domain.BadArtifact
+		}
+		return w, nil
+	}
+	var ref domain.ProjectMarkdownReceipt
+	var reviewer json.RawMessage
+	fields["knowledge_sha256"] = &w.Spec.KnowledgeHash
+	if !receiptFields(spec, fields, map[string]any{"reviewer": &reviewer}) ||
+		(reviewer != nil && (json.Unmarshal(reviewer, &w.Spec.Reviewer) != nil || w.Spec.Reviewer != "owner")) || w.Spec.Validate() != nil ||
+		!exactFields(source, map[string]any{"alias": &ref.Alias, "version": &ref.Version, "sha256": &ref.Digest}) ||
+		ref.Validate() != nil || ref.Digest != w.Spec.KnowledgeHash {
+		return domain.Work{}, domain.BadArtifact
+	}
+	w.KnowledgeSource = &ref
 	return w, nil
 }
 

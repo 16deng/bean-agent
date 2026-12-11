@@ -2,6 +2,7 @@ package live
 
 import (
 	"context"
+	"os"
 	"strconv"
 	"sync"
 	"unicode/utf8"
@@ -16,6 +17,25 @@ type knowledgeContext struct {
 	hash      string
 	expected  map[string]string
 	remaining int
+}
+
+func sameKnowledgeSource(a, b *domain.ProjectMarkdownReceipt) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func (o *Options) prepareApprovedKnowledge(plan domain.Plan) error {
+	if ref := plan.KnowledgeSource; ref != nil && (ref.Validate() != nil || ref.Digest != plan.Spec.KnowledgeHash) {
+		return domain.BadArtifact
+	}
+	knowledge, err := prepareKnowledge(plan.KnowledgeText, plan.Spec.KnowledgeHash, os.Getenv("BEAN_KNOWLEDGE_BUDGET_BYTES"))
+	if err != nil {
+		return err
+	}
+	o.knowledge, o.knowledgeSource = knowledge, plan.KnowledgeSource
+	return nil
 }
 
 func prepareKnowledge(text, hash, setting string) (*knowledgeContext, error) {

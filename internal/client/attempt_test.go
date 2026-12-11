@@ -81,6 +81,12 @@ func TestClaimMustIdentifyTheReservedWork(t *testing.T) {
 	code := []byte("selected source")
 	w := domain.Work{Run: 1, Attempt: "next", Spec: domain.CodingSpec("main"), Input: code, InputHash: domain.Hash(code)}
 	b, _ := json.Marshal(w)
+	pinned := w
+	pinned.Spec.KnowledgeHash = domain.Hash([]byte("approved note"))
+	pinned.KnowledgeSource = &domain.ProjectMarkdownReceipt{Alias: "guide", Version: 1, Digest: pinned.Spec.KnowledgeHash}
+	note, _ := json.Marshal(pinned)
+	pinned.Spec.Reviewer = "owner"
+	reviewed, _ := json.Marshal(pinned)
 	for _, tc := range []struct {
 		status int
 		body   string
@@ -90,6 +96,11 @@ func TestClaimMustIdentifyTheReservedWork(t *testing.T) {
 		{200, strings.Replace(string(b), `"attempt_id":"next"`, `"attempt_id":"old"`, 1), false},
 		{200, strings.Replace(string(b), `"path":`, `"path":"other","path":`, 1), false},
 		{200, strings.Replace(string(b), w.InputHash, domain.Hash(nil), 1), false},
+		{200, string(note), true}, {200, string(reviewed), true},
+		{200, strings.Replace(string(note), `"knowledge_source":{`, `"knowledge_source":null,"knowledge_source":{`, 1), false},
+		{200, strings.Replace(string(note), `"version":1`, `"version":0`, 1), false},
+		{200, strings.Replace(string(note), `"knowledge_sha256":"`+pinned.Spec.KnowledgeHash, `"knowledge_sha256":"`+domain.Hash(nil), 1), false},
+		{200, strings.Replace(string(reviewed), `"reviewer":"owner"`, `"reviewer":null`, 1), false},
 	} {
 		s := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 			if r.Method != "POST" || r.URL.Path != "/v1/runs/1/attempts/next/claim" {
@@ -99,10 +110,13 @@ func TestClaimMustIdentifyTheReservedWork(t *testing.T) {
 			fmt.Fprint(rw, tc.body)
 		}))
 		c := Client{Addr: strings.TrimPrefix(s.URL, "http://")}
-		_, err := c.ClaimReserved(t.Context(), 1, "next")
+		got, err := c.ClaimReserved(t.Context(), 1, "next")
 		s.Close()
 		if (err == nil) != tc.ok {
 			t.Fatal("received a false grant", err)
+		}
+		if tc.ok && strings.Contains(tc.body, `"knowledge_source"`) && (got.KnowledgeSource == nil || *got.KnowledgeSource != *pinned.KnowledgeSource) {
+			t.Fatal("claim lost the project note receipt", got.KnowledgeSource)
 		}
 	}
 }

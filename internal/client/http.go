@@ -95,6 +95,10 @@ func (c Client) request(ctx context.Context, method, path string, body any, want
 
 // A receipt must carry each specified field exactly once and nothing else.
 func exactFields(raw []byte, fields map[string]any) bool {
+	return receiptFields(raw, fields, nil)
+}
+
+func receiptFields(raw []byte, required, optional map[string]any) bool {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	tok, err := dec.Token()
 	if err != nil || tok != json.Delim('{') {
@@ -103,14 +107,18 @@ func exactFields(raw []byte, fields map[string]any) bool {
 	for dec.More() {
 		k, err := dec.Token()
 		name, isString := k.(string)
-		v, exists := fields[name]
+		v, exists := required[name]
+		if !exists {
+			v, exists = optional[name]
+		}
 		if err != nil || !isString || !exists || dec.Decode(v) != nil {
 			return false
 		}
-		delete(fields, name)
+		delete(required, name)
+		delete(optional, name)
 	}
 	tok, err = dec.Token()
-	if len(fields) != 0 || err != nil || tok != json.Delim('}') {
+	if len(required) != 0 || err != nil || tok != json.Delim('}') {
 		return false
 	}
 	_, err = dec.Token()
