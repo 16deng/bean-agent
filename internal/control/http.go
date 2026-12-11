@@ -47,6 +47,7 @@ func NewWithFollowObserver(s *postgres.Store, owner, main, worker string, host *
 	}
 	mux := http.NewServeMux()
 	h.registerProjectMarkdown(mux)
+	h.registerWorkflowNotes(mux)
 	h.registerWorkNotes(mux)
 	h.registerProjects(mux)
 	h.registerWorkflowPlans(mux)
