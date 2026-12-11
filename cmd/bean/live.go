@@ -41,7 +41,7 @@ func liveCode(args []string, mainClient client.Client) error {
 		return json.NewEncoder(os.Stdout).Encode(result)
 	}
 	o.Selection = domain.Selection{Revision: rev, Digest: args[2]}
-	terminal := &liveTerminal{out: os.Stderr, main: mainClient}
+	terminal := newLiveTerminal(mainClient, os.Stderr)
 	if !scripted {
 		closeInput, err := terminal.connectInput(ctx, os.Stdin, os.Stderr)
 		if err != nil {
@@ -52,6 +52,7 @@ func liveCode(args []string, mainClient client.Client) error {
 	}
 	o.DeliveryProgress = terminal.progress
 	o.Reply = terminal.reply
+	defer terminal.showNotices(ctx)()
 	result, e := live.Run(ctx, o)
 	if e != nil {
 		return e

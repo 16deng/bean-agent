@@ -6,11 +6,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/16deng/bean-agent/internal/client"
 	"github.com/16deng/bean-agent/internal/domain"
@@ -42,7 +44,13 @@ func TestLiveDeliveryNoticeReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	var transcript bytes.Buffer
-	terminal := liveTerminal{main: client.Client{Addr: f.addr, Token: f.main}, out: &transcript}
+	// Leave the display unread while both sends run. Even a blocked terminal
+	// must allow the worker to publish and clear its durable outbox.
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	defer writer.Close()
+	terminal := newLiveTerminal(client.Client{Addr: f.addr, Token: f.main}, writer)
+	finishDisplay := terminal.showNotices(ctx)
 	if _, err := box.ResendWithProgress(ctx, worker, key, terminal.progress); !errors.Is(err, client.ErrNoReply) {
 		t.Fatal("expected a lost publication reply", err)
 	}
@@ -54,6 +62,18 @@ func TestLiveDeliveryNoticeReplay(t *testing.T) {
 		t.Fatal("expected a successful replay", result, err)
 	}
 	terminal.progress(result)
+	if _, err := box.Load(key); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("blocked display held up outbox cleanup: %v", err)
+	}
+	drained := make(chan struct{})
+	go func() {
+		defer close(drained)
+		io.Copy(&transcript, reader)
+	}()
+	finishDisplay()
+	writer.Close()
+	<-drained
+	terminal.out = &transcript
 	if strings.Count(transcript.String(), "可验收") != 1 || strings.Count(transcript.String(), "等待写回") != 1 {
 		t.Fatalf("wrong number of notices: %s", transcript.String())
 	}
@@ -79,28 +99,42 @@ func TestLiveDeliveryNoticeReplay(t *testing.T) {
 
 func TestLiveDeliveryDraftPTY(t *testing.T) {
 	if fd, err := strconv.Atoi(os.Getenv("BEAN_TEST_LIVE_DRAFT_FD")); err == nil {
-		terminal := liveTerminal{out: os.Stderr}
+		terminal := newLiveTerminal(client.Client{}, os.Stderr)
 		closeEditor, err := terminal.connectInput(t.Context(), os.Stdin, os.Stderr)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer closeEditor()
+		defer terminal.showNotices(t.Context())()
+		turn, cancel := context.WithCancel(t.Context())
+		defer cancel()
 		control := os.NewFile(uintptr(fd), "publish after draft")
 		defer control.Close()
 		go func() {
 			var signal [1]byte
 			if _, err := control.Read(signal[:]); err == nil {
+				if signal[0] == 'c' {
+					cancel()
+					return
+				}
 				terminal.progress(outbox.Returned{Write: domain.WriteReceipt{Run: 1, Path: domain.CodingFile(1)}})
 			}
 		}()
-		line, err := terminal.ask(t.Context(), 1)
+		line, err := terminal.ask(turn, 1)
+		if turn.Err() != nil && errors.Is(err, context.Canceled) {
+			return
+		}
 		if err != nil || line != "第一句接着写" {
 			t.Fatalf("draft changed: %q, %v", line, err)
 		}
 		return
 	}
-	cmd := exec.CommandContext(t.Context(), "python3", "../../scripts/test-live-draft-pty.py", os.Args[0])
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("draft PTY: %v: %s", err, output)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	for _, action := range []string{"publish", "cancel"} {
+		cmd := exec.CommandContext(ctx, "python3", "../../scripts/test-live-draft-pty.py", os.Args[0], action)
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("draft PTY %s: %v: %s", action, err, output)
+		}
 	}
 }

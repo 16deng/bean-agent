@@ -3,7 +3,7 @@ module github.com/16deng/bean-agent
 go 1.25.0
 
 require (
-	github.com/ergochat/readline v0.1.3
+	github.com/chzyer/readline v1.5.1
 	github.com/jackc/pgx/v5 v5.13.0
 )
 

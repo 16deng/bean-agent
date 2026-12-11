@@ -14,7 +14,7 @@ import (
 	"github.com/16deng/bean-agent/internal/coding"
 	"github.com/16deng/bean-agent/internal/domain"
 	"github.com/16deng/bean-agent/internal/outbox"
-	"github.com/ergochat/readline"
+	"github.com/chzyer/readline"
 	"golang.org/x/term"
 )
 
@@ -27,22 +27,62 @@ type liveTerminal struct {
 	mu       sync.Mutex
 	received bool
 	written  domain.WriteReceipt
+	notices  chan string
+}
+
+func newLiveTerminal(main client.Client, out io.Writer) *liveTerminal {
+	// One approved Run can produce one saved and one published notice.
+	return &liveTerminal{main: main, out: out, notices: make(chan string, 2)}
+}
+
+// Only this goroutine writes notices. A stalled display must never hold up
+// publication, removal of the confirmed outbox entry, or worker shutdown.
+func (t *liveTerminal) showNotices(ctx context.Context) func() {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for notice := range t.notices {
+			fmt.Fprintln(t.out, notice)
+		}
+	}()
+	return func() {
+		close(t.notices)
+		select {
+		case <-ctx.Done():
+		case <-done:
+		}
+	}
 }
 
 func (t *liveTerminal) connectInput(ctx context.Context, in, out *os.File) (func(), error) {
 	if term.IsTerminal(int(in.Fd())) && term.IsTerminal(int(out.Fd())) {
-		editor, err := readline.NewFromConfig(&readline.Config{
-			Prompt: "> ", Stdin: in, Stdout: out, Stderr: out, HistoryLimit: -1,
-		})
+		fd := int(in.Fd())
+		state, err := term.GetState(fd)
 		if err != nil {
 			return nil, err
 		}
-		closeEditor := func() { _ = editor.Close() }
+		input := readline.NewCancelableStdin(in)
+		editor, err := readline.NewEx(&readline.Config{
+			Prompt: "> ", Stdin: input, Stdout: out, Stderr: out, HistoryLimit: -1,
+			FuncMakeRaw: func() error {
+				_, err := readline.MakeRaw(fd) // Keep the terminal's normal newline processing.
+				return err
+			},
+			FuncExitRaw: func() error { return term.Restore(fd, state) },
+		})
+		if err != nil {
+			input.Close()
+			return nil, err
+		}
+		closeEditor := sync.OnceFunc(func() {
+			input.Close()
+			editor.Close()
+		})
 		t.out = editor.Stderr()
 		t.readLine = func(turn context.Context) (string, error) {
 			stop := context.AfterFunc(turn, closeEditor)
 			defer stop()
-			line, err := editor.ReadLine()
+			line, err := editor.Readline()
 			if cause := context.Cause(turn); cause != nil {
 				return "", cause
 			}
@@ -91,11 +131,11 @@ func (t *liveTerminal) progress(result outbox.Returned) {
 	if result.Write.Run == 0 {
 		if !t.received {
 			t.received = true
-			fmt.Fprintf(t.out, "任务 #%d · 结果已收到，等待写回。\n", result.Receipt.Run)
+			t.notices <- fmt.Sprintf("任务 #%d · 结果已收到，等待写回。", result.Receipt.Run)
 		}
 		return
 	}
-	if t.written == result.Write {
+	if t.written.Run != 0 {
 		return
 	}
 	t.received = true
@@ -104,7 +144,7 @@ func (t *liveTerminal) progress(result outbox.Returned) {
 	if t.readLine != nil {
 		open = "/open"
 	}
-	fmt.Fprintf(t.out, "任务 #%d · 可验收 · Go 回归测试通过\n%s\n输入 %s 查看本次交付。\n", result.Write.Run, result.Write.Path, open)
+	t.notices <- fmt.Sprintf("任务 #%d · 可验收 · Go 回归测试通过\n%s\n输入 %s 查看本次交付。", result.Write.Run, result.Write.Path, open)
 }
 
 func (t *liveTerminal) preview(ctx context.Context) error {
