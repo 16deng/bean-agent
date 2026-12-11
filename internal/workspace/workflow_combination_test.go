@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/16deng/bean-agent/internal/domain"
+	"github.com/16deng/bean-agent/internal/project"
 )
 
 func TestVerifyWorkflowCombinationRecordsExactCheckEvidence(t *testing.T) {
@@ -110,5 +111,58 @@ func TestVerifyWorkflowCombinationRecordsExactCheckEvidence(t *testing.T) {
 	}
 	if data, err := os.ReadFile(readme); err != nil || string(data) != "user edits\n" {
 		t.Fatalf("source changed: %q (%v)", data, err)
+	}
+}
+
+func TestVerifyWorkflowCombinationRejectsNonUTF8DiffContext(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("requires local Git assembly")
+	}
+	ctx := t.Context()
+	root := t.TempDir()
+	t.Setenv("TMPDIR", t.TempDir())
+	runGit := func(args ...string) []byte {
+		t.Helper()
+		out, err := git(ctx, root, nil, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	runGit("init", "--template=", "-q")
+	const opaqueLine = "old context \xff\n"
+	if err := os.WriteFile(filepath.Join(root, "fixture.txt"), []byte(opaqueLine+"second\nlast\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "--", "fixture.txt")
+	runGit("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "base")
+	base := strings.TrimSpace(string(runGit("rev-parse", "HEAD")))
+	// The submitted patch has two lines of context. The combined diff includes
+	// the unchanged third line from the base, which contains a non-UTF-8 byte.
+	const patch = "diff --git a/fixture.txt b/fixture.txt\n--- a/fixture.txt\n+++ b/fixture.txt\n@@ -2,2 +2,3 @@\n second\n last\n+new tail\n"
+	input := domain.WorkflowDeliveryEvidence{PatchText: patch, Summary: "Append a line", Checks: []domain.WorkflowCheckResult{}}
+	patchSHA, deliveryDigest, err := input.Digests()
+	if err != nil {
+		t.Fatal(err)
+	}
+	writePaths := []string{"fixture.txt"}
+	combined, err := project.CombineWorkflowPatches(ctx, root, base, []project.WorkflowPatchInput{{Text: patch, SHA256: patchSHA, WritePaths: writePaths}})
+	if err != nil || !strings.Contains(combined.Text, " "+opaqueLine) || !strings.Contains(combined.Text, "+new tail\n") {
+		t.Fatalf("expected Git to add the old context to the combined diff, got %q (%v)", combined.Text, err)
+	}
+	snapshot := domain.WorkflowCombination{ProjectID: "fixture-project", PlanRevision: 1, PlanDigest: strings.Repeat("a", 64), BaseCommit: base}
+	approved := "approved"
+	delivery := domain.WorkflowDelivery{
+		ProjectID: snapshot.ProjectID, PlanRevision: snapshot.PlanRevision, PlanDigest: snapshot.PlanDigest, BaseCommit: base,
+		IssueKey: "first", IssueID: "issue-first", RunID: "run-first", Attempt: 1, DeliveryID: "delivery-first",
+		PatchSHA: patchSHA, DeliveryDigest: deliveryDigest, WorkflowDeliveryEvidence: input,
+		Current: true, IssueStatus: "awaiting_accept", ReviewVerdict: &approved,
+	}
+	if err := delivery.Validate(snapshot.ProjectID, delivery.DeliveryID); err != nil {
+		t.Fatal(err)
+	}
+	snapshot.Inputs = []domain.WorkflowCombinationInput{{Delivery: delivery, ReviewRunID: "review-first", WritePaths: writePaths}}
+	if result, err := VerifyWorkflowCombination(ctx, Config{}, root, snapshot); err != domain.BadArtifact || !reflect.DeepEqual(result, domain.WorkflowCombinationEvidence{}) {
+		t.Fatalf("verification returned evidence %+v with patch %q and error %v", result.Sources, result.PatchText, err)
 	}
 }

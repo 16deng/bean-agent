@@ -49,5 +49,8 @@ func VerifyWorkflowCombination(ctx context.Context, c Config, root string, snaps
 		return domain.WorkflowCombinationEvidence{}, err
 	}
 	evidence.PatchText, evidence.CombinedPatchSHA256 = combined.Text, combined.SHA256
+	if _, err := evidence.Digest(); err != nil {
+		return domain.WorkflowCombinationEvidence{}, err
+	}
 	return evidence, nil
 }
