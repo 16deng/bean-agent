@@ -80,6 +80,7 @@ func NewWithFollowObserver(s *postgres.Store, owner, main, worker string, host *
 	mux.HandleFunc("POST /v1/runs/{run}/accept", h.auth(200, h.accept))
 	mux.HandleFunc("POST /v1/runs/{run}/attempts/{attempt}/retry", h.auth(200, h.retry))
 	mux.HandleFunc("POST /v1/runs/{run}/claim", h.route(200, true, h.claim))
+	mux.HandleFunc("POST /v1/runs/{run}/attempts/{attempt}/claim", h.route(200, true, h.claim))
 	mux.HandleFunc("GET /v1/runs/{run}/attempts/{attempt}/knowledge/{hash}", h.route(200, true, h.knowledge))
 	mux.HandleFunc("GET /v1/runs/{run}/attempts/{attempt}/knowledge/{hash}/layers/{level}", h.route(200, true, h.knowledgeLayer))
 	mux.HandleFunc("GET /v1/runs/{run}/attempts/{attempt}/inputs", h.route(200, true, h.codingInputs))
