@@ -168,6 +168,12 @@ bean workspace accept 1 DELIVERY_SHA256
 BEAN_TEST_WORKSPACE_BWRAP="$(command -v bwrap)" go test -count=1 -v ./internal/workspace
 ```
 
+在 Linux 上运行联合终端回归，可从裸 `bean` 输入需求、拟稿并批准，查看退回的候选和返工后的交付，再核对补丁并签收。40×20 和 80×24 的真实 PTY 使用固定 Agent、临时 Git 仓库和 Bubblewrap，核对候选、回执及原工作区字节。
+
+```sh
+BEAN_TEST_WORKSPACE_BWRAP="$(command -v bwrap)" go test -count=1 -v ./cmd/bean -run '^TestWorkspaceWorkflowPTY$'
+```
+
 以下命令在 40 和 80 列的真实 PTY 复验中文与多行粘贴、断开后的草稿恢复、一次发送和终端属性恢复。Agent 响应由固定脚本提供。
 
 ```sh
