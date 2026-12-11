@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/16deng/bean-agent/internal/client"
 	"github.com/16deng/bean-agent/internal/control"
@@ -111,9 +113,9 @@ func TestRD02WorkflowExecuteClaimHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	expectHTTP := func(authorization string, body []byte, status int) {
+	expectHTTP := func(path, authorization string, body []byte, status int) {
 		t.Helper()
-		req, err := http.NewRequestWithContext(ctx, http.MethodPut, claimPath, bytes.NewReader(body))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPut, path, bytes.NewReader(body))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -129,9 +131,9 @@ func TestRD02WorkflowExecuteClaimHTTP(t *testing.T) {
 		}
 	}
 	for _, token := range []string{f.owner, f.main, legacyWorker} {
-		expectHTTP("Bearer "+token, raw, http.StatusForbidden)
+		expectHTTP(claimPath, "Bearer "+token, raw, http.StatusForbidden)
 	}
-	expectHTTP("Device "+worker.Ticket, append(bytes.Clone(raw[:len(raw)-1]), []byte(`,"harness":"fixture-harness"}`)...), http.StatusBadRequest)
+	expectHTTP(claimPath, "Device "+worker.Ticket, append(bytes.Clone(raw[:len(raw)-1]), []byte(`,"harness":"fixture-harness"}`)...), http.StatusBadRequest)
 	if _, err := pool.Exec(ctx, `UPDATE bean_v2_issues SET write_paths=ARRAY['unapproved.txt'] WHERE issue_id=$1`, run.IssueID); err != nil {
 		t.Fatal(err)
 	}
@@ -152,8 +154,55 @@ func TestRD02WorkflowExecuteClaimHTTP(t *testing.T) {
 	if replay, err := admitted.ClaimWorkflowRun(ctx, projectID, request); err != nil || !reflect.DeepEqual(replay, claim) {
 		t.Fatalf("exact claim replay: %+v (%v)", replay, err)
 	}
+	start := domain.WorkflowStartRequest{
+		RunID: claim.RunID, Attempt: claim.Attempt, Revision: plan.Revision, Digest: plan.Digest, Harness: claim.Harness, BaseCommit: base,
+	}
+	expectStart := func(device client.DeviceClient, r domain.WorkflowStartRequest, want error) {
+		t.Helper()
+		if _, err := device.StartWorkflowExecute(ctx, projectID, r); !errors.Is(err, want) {
+			t.Fatalf("start returned %v, want %v", err, want)
+		}
+	}
+	expectStart(defaultWorker, start, domain.Denied)
+	expectStart(unadmitted, start, domain.Denied)
+	badStart := start
+	badStart.BaseCommit = strings.Repeat("c", 40)
+	expectStart(admitted, badStart, domain.Stale)
+	badStart = start
+	badStart.Attempt++
+	expectStart(admitted, badStart, domain.Missing)
+	badStart = start
+	badStart.Harness = "another"
+	expectStart(admitted, badStart, domain.Denied)
+	startBody, err := json.Marshal(start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	startPath := fmt.Sprintf("%s/v2/projects/%s/runs/%s/attempts/%d/start", server.URL, projectID, run.RunID, start.Attempt)
+	expectHTTP(startPath, "Bearer "+f.owner, startBody, http.StatusForbidden)
+	nonCanonical := fmt.Sprintf("%s/v2/projects/%s/runs/%s/attempts/0%d/start", server.URL, projectID, run.RunID, start.Attempt)
+	expectHTTP(nonCanonical, "Device "+worker.Ticket, startBody, http.StatusBadRequest)
+
+	started, err := admitted.StartWorkflowExecute(ctx, projectID, start)
+	if err != nil || started.IssueID != claim.IssueID || started.Attempt != claim.Attempt || started.Status != "running" {
+		t.Fatalf("exact start: %+v (%v)", started, err)
+	}
+	var heartbeat, replayHeartbeat time.Time
+	if err := pool.QueryRow(ctx, `SELECT r.last_heartbeat_at FROM bean_v2_runs r JOIN bean_v2_issues i USING(issue_id)
+		WHERE r.run_id=$1 AND r.status='running' AND i.status='running'`, run.RunID).Scan(&heartbeat); err != nil || heartbeat.IsZero() {
+		t.Fatalf("start must persist both running states and heartbeat: %v (%v)", heartbeat, err)
+	}
+	if replay, err := admitted.StartWorkflowExecute(ctx, projectID, start); err != nil || replay != started {
+		t.Fatalf("exact start replay: %+v (%v)", replay, err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT last_heartbeat_at FROM bean_v2_runs WHERE run_id=$1`, run.RunID).
+		Scan(&replayHeartbeat); err != nil || !replayHeartbeat.Equal(heartbeat) {
+		t.Fatalf("start replay refreshed the heartbeat: %v vs %v (%v)", heartbeat, replayHeartbeat, err)
+	}
+	expectClaim(admitted, request, domain.WrongState)
 	if err := owner.RevokeDevice(ctx, worker.Device, worker.Generation); err != nil {
 		t.Fatal(err)
 	}
 	expectClaim(admitted, request, domain.InvalidDeviceTicket)
+	expectStart(admitted, start, domain.InvalidDeviceTicket)
 }

@@ -68,13 +68,8 @@ func (s *Store) ClaimWorkflowRun(ctx context.Context, ticket, projectID string, 
 		if receipt.Kind != "execute" {
 			return domain.WrongState
 		}
-		index := slices.IndexFunc(plan.Spec.Issues, func(issue domain.WorkflowIssueSpec) bool { return issue.IssueKey == receipt.IssueKey })
-		if index < 0 {
-			return domain.BadArtifact
-		}
-		frozen := plan.Spec.Issues[index]
-		if role != frozen.Role || !slices.Equal(receipt.WritePaths, frozen.WritePaths) || !slices.Equal(dependencies, frozen.DependsOn) {
-			return domain.BadArtifact
+		if err := verifyFrozenWorkflowScope(plan, receipt.IssueKey, role, receipt.WritePaths, dependencies); err != nil {
+			return err
 		}
 		if !admit(domain.WorkflowClaimScope{
 			ProjectID: projectID, Device: receipt.Device, Generation: receipt.Generation,
@@ -88,13 +83,8 @@ func (s *Store) ClaimWorkflowRun(ctx context.Context, ticket, projectID string, 
 		if err := verifyWorkflowClaimPins(ctx, tx, projectID, request.Revision, plan.Spec.Acceptor, dependencies, receipt.UpstreamDeliveries); err != nil {
 			return err
 		}
-		var newerAttempt bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM bean_v2_runs WHERE issue_id=$1 AND attempt>$2)`,
-			receipt.IssueID, receipt.Attempt).Scan(&newerAttempt); err != nil {
+		if err := verifyLatestWorkflowAttempt(ctx, tx, receipt.IssueID, receipt.Attempt); err != nil {
 			return err
-		}
-		if newerAttempt {
-			return domain.WrongState
 		}
 		switch receipt.Status {
 		case "claimed":
@@ -127,6 +117,30 @@ func (s *Store) ClaimWorkflowRun(ctx context.Context, ticket, projectID string, 
 		return domain.WorkflowClaimReceipt{}, err
 	}
 	return receipt, nil
+}
+
+func verifyFrozenWorkflowScope(plan domain.WorkflowPlan, issueKey, role string, writePaths, dependencies []string) error {
+	index := slices.IndexFunc(plan.Spec.Issues, func(issue domain.WorkflowIssueSpec) bool { return issue.IssueKey == issueKey })
+	if index < 0 {
+		return domain.BadArtifact
+	}
+	frozen := plan.Spec.Issues[index]
+	if role != frozen.Role || !slices.Equal(writePaths, frozen.WritePaths) || !slices.Equal(dependencies, frozen.DependsOn) {
+		return domain.BadArtifact
+	}
+	return nil
+}
+
+func verifyLatestWorkflowAttempt(ctx context.Context, tx pgx.Tx, issueID string, attempt int) error {
+	var newerAttempt bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM bean_v2_runs WHERE issue_id=$1 AND attempt>$2)`,
+		issueID, attempt).Scan(&newerAttempt); err != nil {
+		return err
+	}
+	if newerAttempt {
+		return domain.WrongState
+	}
+	return nil
 }
 
 func verifyWorkflowClaimPins(ctx context.Context, tx pgx.Tx, projectID string, revision int, acceptor string, dependencies []string, pins []domain.WorkflowUpstreamDelivery) error {

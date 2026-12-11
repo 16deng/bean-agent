@@ -24,7 +24,7 @@ func (d DeviceClient) ClaimWorkflowReview(ctx context.Context, projectID string,
 	// Let callers decide when to repeat an uncertain claim, including transport failures.
 	raw, err := (Client{Addr: d.addr}).sendRequest(ctx, http.MethodPut, path, request, http.StatusOK, "Device "+d.ticket, true, &status, maxReply, false)
 	if err != nil {
-		return domain.WorkflowReviewClaimReceipt{}, workflowClaimError(status, err)
+		return domain.WorkflowReviewClaimReceipt{}, workflowDeviceTransitionError(status, err)
 	}
 	var receipt domain.WorkflowReviewClaimReceipt
 	var upstream []json.RawMessage
