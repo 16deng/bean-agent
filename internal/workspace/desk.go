@@ -30,6 +30,9 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 	if !term.IsTerminal(int(input.Fd())) || !term.IsTerminal(int(out.Fd())) {
 		return fmt.Errorf("the workbench requires a terminal; use status for JSON")
 	}
+	if err := s.verifyExecutionProject(parent); err != nil {
+		return err
+	}
 	ctx, cancel := context.WithCancel(parent)
 	runner := make(chan error, 1)
 	go func() { runner <- s.run(ctx, false) }()
@@ -207,6 +210,10 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 						notice = err.Error()
 					}
 				case page == 5 && detail == "":
+					if err := state.verifyExecutionProject(ctx); err != nil {
+						notice = err.Error()
+						break
+					}
 					fmt.Fprint(out, "\x1b[?2004l")
 					term.Restore(fd, mode)
 					cmd := exec.CommandContext(ctx, "/bin/sh", "-i")
@@ -353,6 +360,9 @@ func (s Store) rows(st State, issue *Issue, page int) []row {
 				}
 				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 				defer cancel()
+				if err := st.verifyExecutionProject(ctx); err != nil {
+					return err.Error()
+				}
 				if base == "" {
 					base, _ = head(ctx, st.Repository)
 				}

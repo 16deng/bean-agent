@@ -87,6 +87,9 @@ func (s Store) discussMessage(ctx context.Context, message string, plan bool, id
 		if state.receivedDiscussion(id) {
 			return errDiscussionAlreadyReceived
 		}
+		if err := state.verifyExecutionProject(ctx); err != nil {
+			return err
+		}
 		state.addDiscussion("user", message, "")
 		state.Discussion[len(state.Discussion)-1].MessageID = id
 		return nil

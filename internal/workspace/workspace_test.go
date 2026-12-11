@@ -205,12 +205,73 @@ func TestInterruptedAttemptsRecoverOnlyTheirOwnDurableResult(t *testing.T) {
 	if err = s.retry("lost", "Previous worker has exited."); err != nil {
 		t.Fatal(err)
 	}
-	jobs, err := s.claim(0)
+	jobs, err := s.claim(t.Context(), 0)
 	if err != nil || len(jobs) != 2 || jobs[1].ticket.ID != "lost" || jobs[1].attempt != 2 {
 		t.Fatalf("retry did not reserve a new attempt %+v %v", jobs, err)
 	}
 	if err = s.record(&jobs[1].issue, "running", "lost", 1, nil); err == nil {
 		t.Fatal("old attempt replaced the new attempt")
+	}
+}
+
+func TestQueuedWorkChecksExecutionProjectBeforeClaiming(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	repo := filepath.Join(root, "repo")
+	initRepo := func() {
+		t.Helper()
+		if err := os.Mkdir(repo, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := git(ctx, repo, nil, "init", "-q"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	initRepo()
+	canonical, err := repository(ctx, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	common, err := commonGitDir(ctx, canonical)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := projectID(common, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := Store{Dir: t.TempDir()}
+	state := State{Version: 1, Repository: canonical, ProjectID: id, Issues: []Issue{{
+		Number: 1, Approved: true, Phase: "working",
+		Plan: Plan{Proposal: Proposal{Tickets: []Ticket{{ID: "task"}}}, Config: Config{Parallelism: 1}},
+		Runs: map[string]Run{"task": {Status: "queued"}},
+	}}}
+	if err := atomicJSON(s.Dir, s.statePath(), state); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(s.statePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := filepath.Join(root, "old")
+	if err := os.Rename(repo, old); err != nil {
+		t.Fatal(err)
+	}
+	initRepo()
+	if jobs, err := s.claim(ctx, 0); err == nil || len(jobs) != 0 || !strings.Contains(err.Error(), "different Git repository") {
+		t.Fatalf("replacement checkout obtained jobs %+v or unexpected error %v", jobs, err)
+	}
+	if after, err := os.ReadFile(s.statePath()); err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("denied claim changed the private state: %v", err)
+	}
+	if err := os.Rename(repo, filepath.Join(root, "replacement")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(old, repo); err != nil {
+		t.Fatal(err)
+	}
+	if jobs, err := s.claim(ctx, 0); err != nil || len(jobs) != 1 || jobs[0].attempt != 1 {
+		t.Fatalf("restored checkout did not get its first attempt: %+v %v", jobs, err)
 	}
 }
 

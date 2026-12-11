@@ -196,6 +196,7 @@ type Issue struct {
 type State struct {
 	Version            int          `json:"version"`
 	Repository         string       `json:"repository"`
+	ProjectID          string       `json:"project_id,omitempty"`
 	Config             Config       `json:"config"`
 	Discussion         []Discussion `json:"discussion,omitempty"`
 	Issues             []Issue      `json:"issues,omitempty"`
