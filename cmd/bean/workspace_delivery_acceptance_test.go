@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -19,7 +20,25 @@ func TestWorkspacePlanApprovalPTY(t *testing.T) {
 	testWorkspaceDecisionPTY(t, "test-plan-approval.py")
 }
 
-func testWorkspaceDecisionPTY(t *testing.T, script string) {
+func TestWorkspaceWorkflowPTY(t *testing.T) {
+	sandbox := os.Getenv("BEAN_TEST_WORKSPACE_BWRAP")
+	if runtime.GOOS != "linux" || sandbox == "" {
+		t.Skip("set BEAN_TEST_WORKSPACE_BWRAP to run the terminal workflow with Bubblewrap")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	fixture := filepath.Join(t.TempDir(), "agent-fixture")
+	goExe := os.Getenv("BEAN_GO")
+	if goExe == "" {
+		goExe = "go"
+	}
+	if out, err := exec.CommandContext(ctx, goExe, "test", "-c", "-o", fixture, "../../internal/workspace").CombinedOutput(); err != nil {
+		t.Fatalf("build workspace fixture: %v: %s", err, out)
+	}
+	testWorkspaceDecisionPTY(t, "test-workspace-workflow-pty.py", fixture, sandbox)
+}
+
+func testWorkspaceDecisionPTY(t *testing.T, script string, args ...string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
@@ -31,7 +50,8 @@ func testWorkspaceDecisionPTY(t *testing.T, script string) {
 	if out, err := exec.CommandContext(ctx, goExe, "build", "-o", bin, ".").CombinedOutput(); err != nil {
 		t.Fatalf("build bean: %v: %s", err, out)
 	}
-	out, err := exec.CommandContext(ctx, "python3", filepath.Join("../../scripts", script), bin).CombinedOutput()
+	command := append([]string{filepath.Join("../../scripts", script), bin}, args...)
+	out, err := exec.CommandContext(ctx, "python3", command...).CombinedOutput()
 	if err != nil {
 		t.Fatalf("%s: %v: %s", script, err, out)
 	}
