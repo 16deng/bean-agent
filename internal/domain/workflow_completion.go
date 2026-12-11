@@ -6,6 +6,13 @@ import (
 	"path"
 )
 
+// The canonical request includes the trailing newline from json.Encoder.
+const MaxWorkflowCompletionJSON = 1 << 20
+
+// A Delivery reuses the evidence and adds only bounded identifiers, digests,
+// states, and a timestamp. Reserve space for this metadata on readback.
+const MaxWorkflowDeliveryJSON = MaxWorkflowCompletionJSON + 1024
+
 type WorkflowExecuteCompletion struct {
 	ProjectID     string `json:"project_id"`
 	PlanRevision  int    `json:"plan_revision"`
@@ -73,6 +80,9 @@ func (c WorkflowExecuteCompletion) Digests() (patchSHA, deliveryDigest, payloadS
 	serialized, err := json.Marshal(c)
 	if err != nil {
 		return "", "", "", err
+	}
+	if len(serialized)+1 > MaxWorkflowCompletionJSON {
+		return "", "", "", Invalid
 	}
 	return patch, delivery, Hash(serialized), nil
 }

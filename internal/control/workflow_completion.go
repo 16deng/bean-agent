@@ -9,15 +9,13 @@ import (
 	"github.com/16deng/bean-agent/internal/project"
 )
 
-const maxWorkflowCompletionBody = 1 << 20
-
 func (h handler) completeWorkflowExecute(w http.ResponseWriter, r *http.Request, _ string) (any, error) {
 	ticket, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Device ")
 	if !ok {
 		return nil, domain.Denied
 	}
 	var completion domain.WorkflowExecuteCompletion
-	if err := limitedInput(w, r, &completion, maxWorkflowCompletionBody); err != nil {
+	if err := limitedInput(w, r, &completion, domain.MaxWorkflowCompletionJSON); err != nil {
 		return nil, err
 	}
 	if completion.ProjectID != r.PathValue("project_id") || completion.RunID != r.PathValue("run_id") ||

@@ -150,38 +150,43 @@ func TestRD02WorkflowCompletionHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rawRequest, err := http.NewRequestWithContext(ctx, http.MethodPut, "http://"+f.addr+path,
-		strings.NewReader(string(body[:len(body)-1])+`,"patch_text":""}`))
-	if err != nil {
-		t.Fatal(err)
+	sendRaw := func(raw string) int {
+		t.Helper()
+		r, err := http.NewRequestWithContext(ctx, http.MethodPut, "http://"+f.addr+path, strings.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Header.Set("Authorization", "Device "+device.Ticket)
+		res, err := http.DefaultClient.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		return res.StatusCode
 	}
-	rawRequest.Header.Set("Authorization", "Device "+device.Ticket)
-	res, err := http.DefaultClient.Do(rawRequest)
-	if err != nil {
-		t.Fatal(err)
+	if status := sendRaw(string(body[:len(body)-1]) + `,"patch_text":""}`); status != http.StatusBadRequest {
+		t.Fatalf("ambiguous patch body: HTTP %d", status)
 	}
-	res.Body.Close()
-	if res.StatusCode != http.StatusBadRequest {
-		t.Fatalf("ambiguous patch body: HTTP %d", res.StatusCode)
+	// This raw JSON fits the network limit but its canonical form must not.
+	amplified := strings.Replace(string(body), `"output":""`,
+		`"output":"`+strings.Repeat("<", domain.MaxWorkflowCompletionJSON/4)+`"`, 1)
+	if status := sendRaw(amplified); status != http.StatusBadRequest {
+		t.Fatalf("canonical JSON exceeds the completion budget: HTTP %d", status)
 	}
 	var deliveries, notes int
 	if err := conn.QueryRow(ctx, `SELECT (SELECT count(*) FROM bean_v2_deliveries), (SELECT count(*) FROM bean_v2_work_notes)`).
 		Scan(&deliveries, &notes); err != nil || deliveries != 0 || notes != 0 {
 		t.Fatalf("invalid completions wrote evidence: %d/%d (%v)", deliveries, notes, err)
 	}
+	// Exercise the largest canonical request and the larger Delivery readback.
+	req.Checks[0].Output = strings.Repeat("x", domain.MaxWorkflowCompletionJSON-len(body)-1)
+	body, err = json.Marshal(req)
+	if err != nil || len(body)+1 != domain.MaxWorkflowCompletionJSON {
+		t.Fatalf("boundary completion JSON: %d bytes (%v)", len(body)+1, err)
+	}
 	// Discard the first successful reply before the worker can record it.
-	firstRequest, err := http.NewRequestWithContext(ctx, http.MethodPut, "http://"+f.addr+path, strings.NewReader(string(body)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	firstRequest.Header.Set("Authorization", "Device "+device.Ticket)
-	first, err := http.DefaultClient.Do(firstRequest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	first.Body.Close()
-	if first.StatusCode != http.StatusOK {
-		t.Fatalf("first completion returned HTTP %d", first.StatusCode)
+	if status := sendRaw(string(body)); status != http.StatusOK {
+		t.Fatalf("first completion returned HTTP %d", status)
 	}
 	var receipts [4]domain.WorkflowCompletionReceipt
 	var failures [4]error
@@ -209,14 +214,19 @@ func TestRD02WorkflowCompletionHTTP(t *testing.T) {
 		t.Fatalf("receipt after restart: %+v (%v)", retried, err)
 	}
 	changed := req
-	changed.WorkNote += "Changed contents"
+	changed.WorkNote = strings.Repeat("x", len(req.WorkNote))
 	if _, err := worker.CompleteWorkflowExecute(ctx, changed); err != domain.KeyConflict {
 		t.Fatalf("changed work note reused the completion key: %v", err)
 	}
 	delivery, err := owner.WorkflowDelivery(ctx, projectID, retried.DeliveryID)
 	if err != nil || delivery.PatchText != approvedPatch || delivery.DeliveryDigest != retried.DeliveryDigest ||
-		!delivery.Current || delivery.IssueStatus != "in_review" {
-		t.Fatalf("persisted exact evidence: %+v (%v)", delivery, err)
+		!delivery.Current || delivery.IssueStatus != "in_review" || len(delivery.Checks) != 1 ||
+		delivery.Checks[0].Output != req.Checks[0].Output {
+		t.Fatalf("failed to read exact boundary evidence (%v)", err)
+	}
+	rawDelivery, err := json.Marshal(delivery)
+	if err != nil || len(rawDelivery)+1 <= domain.MaxWorkflowCompletionJSON || len(rawDelivery)+1 > domain.MaxWorkflowDeliveryJSON {
+		t.Fatalf("expected Delivery JSON to exceed the request budget and fit the read budget, got %d bytes (%v)", len(rawDelivery)+1, err)
 	}
 	var note string
 	if err := conn.QueryRow(ctx, `SELECT (SELECT count(*) FROM bean_v2_deliveries), count(*), min(body) FROM bean_v2_work_notes`).
