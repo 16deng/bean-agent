@@ -44,7 +44,7 @@ func TestUpgradeFromBA01(t *testing.T) {
 		t.Fatal(p, e)
 	}
 	s.Output = domain.VersionPath
-	next, e := db.Draft(ctx, "main", s)
+	next, e := db.Draft(ctx, "main", domain.DraftInput{Spec: s})
 	if e != nil || next.Digest == p.Digest {
 		t.Fatal(next, e)
 	}

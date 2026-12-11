@@ -4,27 +4,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
 	"time"
 
 	"github.com/16deng/bean-agent/internal/client"
 	"github.com/16deng/bean-agent/internal/outbox"
 )
 
-type backgroundWorker struct {
-	wg  sync.WaitGroup
-	err error
-}
-
-// Preserve the operator's recovery command even when a foreground turn (or
-// terminal EOF) returns before it consumes the background result channel.
-func (b *backgroundWorker) finish(cancel context.CancelFunc, foreground error) error {
-	cancel()
-	b.wg.Wait()
-	if b.err == nil || errors.Is(foreground, b.err) {
+// After the worker has stopped, preserve its recovery command even if the
+// foreground turn returned before observing the worker error.
+func (w *workerProgress) exitError(foreground error) error {
+	if w.err == nil || errors.Is(foreground, w.err) {
 		return foreground
 	}
-	return errors.Join(foreground, b.err)
+	return errors.Join(foreground, w.err)
 }
 
 func observeLost(parent context.Context, main client.Client, k outbox.Key, hash string, cause error) error {
