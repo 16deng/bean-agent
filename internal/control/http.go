@@ -44,6 +44,7 @@ func New(s *postgres.Store, owner, main, worker string, host *project.Host) (htt
 	mux.HandleFunc("GET /v1/threads/ledger/events", h.auth(200, h.events))
 	mux.HandleFunc("GET /v1/threads/ledger/comments", h.auth(200, h.comments))
 	mux.HandleFunc("GET /v1/threads/ledger/native-sessions", h.auth(200, h.nativeSessions))
+	mux.HandleFunc("GET /v1/threads/ledger/native-sessions/observation-authority", h.auth(200, h.nativeObservationAuthority))
 	mux.HandleFunc("GET /v1/threads/ledger/native-sessions/{launch_id}", h.auth(200, h.nativeSession))
 	mux.HandleFunc("PUT /v1/threads/ledger/native-sessions/{launch_id}", h.auth(200, h.observeNative))
 	mux.HandleFunc("POST /v1/runs", h.auth(201, h.run))
