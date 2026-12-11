@@ -315,9 +315,9 @@ func (a *muxApp) run(mainLabel string, mainArgv []string, workers []workerSpec) 
 func (a *muxApp) deliverCommentToSession(taskID, text string) bool {
 	a.mu.Lock()
 	var target *Session
-	for _, s := range a.sessions {
-		if s.ID == taskID {
-			target = s
+	for i := len(a.sessions) - 1; i >= 0; i-- {
+		if a.sessions[i].ID == taskID {
+			target = a.sessions[i]
 			break
 		}
 	}
@@ -492,8 +492,8 @@ func (a *muxApp) openTaskInspectLocked(sess *Session) {
 }
 
 func (a *muxApp) handleCommentTaskInputLocked(data []byte) {
-	for _, b := range data {
-		switch b {
+	for _, r := range string(data) {
+		switch r {
 		case 0x1b: // Esc
 			a.focus = focusSidebar
 			return
@@ -505,10 +505,10 @@ func (a *muxApp) handleCommentTaskInputLocked(data []byte) {
 				return
 			}
 			delivered := false
-			for _, s := range a.sessions {
-				if s.ID == a.commentTaskID {
+			for i := len(a.sessions) - 1; i >= 0; i-- {
+				if a.sessions[i].ID == a.commentTaskID {
 					line := "# [Comment] " + sanitizeOneLine(text) + "\n"
-					delivered = s.WriteInput([]byte(line)) == nil
+					delivered = a.sessions[i].WriteInput([]byte(line)) == nil
 					break
 				}
 			}
@@ -529,8 +529,8 @@ func (a *muxApp) handleCommentTaskInputLocked(data []byte) {
 				a.commentBuf = string(runes[:len(runes)-1])
 			}
 		default:
-			if b >= 0x20 {
-				a.commentBuf += string(b)
+			if r >= 0x20 {
+				a.commentBuf += string(r)
 			}
 		}
 	}
@@ -566,12 +566,16 @@ func (a *muxApp) handleInspectTaskInputLocked(data []byte) {
 		}
 	case "y", "a":
 		// Refresh live diff before accepting so we capture the latest worktree changes.
-		for _, s := range a.sessions {
+		for i := len(a.sessions) - 1; i >= 0; i-- {
+			s := a.sessions[i]
 			if s.ID == rec.Task.ID && s.Worktree != "" {
-				if stat, patch, err := WorktreeDiff(s.Worktree); err == nil {
-					a.inspectDiffStat = stat
-					a.inspectPatch = patch
+				stat, patch, err := WorktreeDiff(s.Worktree)
+				if err != nil {
+					a.statusMsg = "diff error: " + err.Error()
+					return
 				}
+				a.inspectDiffStat = stat
+				a.inspectPatch = patch
 				break
 			}
 		}
@@ -581,15 +585,7 @@ func (a *muxApp) handleInspectTaskInputLocked(data []byte) {
 			return
 		}
 		if len(downstream) > 0 {
-			// Gather accepted upstream patches in plan order so downstream tasks
-			// start from the accepted upstream state.
-			var upstreamPatches []string
-			for _, tr := range a.backend.ListTasks() {
-				if tr.Phase == TaskAccepted && strings.TrimSpace(tr.Patch) != "" {
-					upstreamPatches = append(upstreamPatches, tr.Patch)
-				}
-			}
-			launched, launchErr := a.launchTasksLocked(rec.PlanID, downstream, upstreamPatches)
+			launched, launchErr := a.launchTasksLocked(rec.PlanID, downstream)
 			if launchErr != nil {
 				a.statusMsg = fmt.Sprintf("accepted %s; downstream error: %v", rec.Task.ID, launchErr)
 			} else {
@@ -641,7 +637,7 @@ func (a *muxApp) handleConfirmPlanInputLocked(data []byte) {
 			a.focus = focusSidebar
 			return
 		}
-		launched, launchErr := a.launchTasksLocked(approved.ID, approved.ReadyTasks(nil), nil)
+		launched, launchErr := a.launchTasksLocked(approved.ID, approved.ReadyTasks(nil))
 		if launchErr != nil {
 			a.statusMsg = "dispatch error: " + launchErr.Error()
 		} else {
@@ -652,7 +648,7 @@ func (a *muxApp) handleConfirmPlanInputLocked(data []byte) {
 	}
 }
 
-func (a *muxApp) launchTasksLocked(planID string, tasks []DispatchTask, upstreamPatches []string) (int, error) {
+func (a *muxApp) launchTasksLocked(planID string, tasks []DispatchTask) (int, error) {
 	if len(tasks) == 0 {
 		return 0, nil
 	}
@@ -676,11 +672,10 @@ func (a *muxApp) launchTasksLocked(planID string, tasks []DispatchTask, upstream
 		if err != nil {
 			return launched, err
 		}
-		for _, patch := range upstreamPatches {
-			if err := ApplyPatchToWorktree(wtPath, patch); err != nil {
-				RemoveTaskWorktree(a.dir, wtPath)
-				return launched, err
-			}
+		upstreamPatches := a.backend.UpstreamPatchesFor(task.ID)
+		if err := CommitUpstreamPatches(wtPath, upstreamPatches); err != nil {
+			RemoveTaskWorktree(a.dir, wtPath)
+			return launched, err
 		}
 		argv := splitCommand(task.Worker)
 		reviewVal := "0"

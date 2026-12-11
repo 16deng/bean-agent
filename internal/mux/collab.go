@@ -51,6 +51,15 @@ type CollabBackend interface {
 	MarkReviewed(taskID, note string) error
 	ToggleActiveTaskReview(taskID string) (bool, error)
 	AcceptTask(taskID, diffStat, patch string) (readyDownstream []DispatchTask, err error)
+	UpstreamPatchesFor(taskID string) []string
+}
+
+// ValidateCommentText checks that a steering comment is valid UTF-8 within limits.
+func ValidateCommentText(text string) error {
+	if strings.TrimSpace(text) == "" || !utf8.ValidString(text) || len(text) > 8192 || strings.ContainsRune(text, 0) {
+		return errors.New("comment text must be non-empty UTF-8 within 8192 bytes")
+	}
+	return nil
 }
 
 func (m *MemoryDispatchBackend) initActiveTasksLocked(plan DispatchPlan) {
@@ -114,8 +123,8 @@ func (m *MemoryDispatchBackend) MarkTaskRunning(taskID string) error {
 }
 
 func (m *MemoryDispatchBackend) AddComment(taskID, author, text string, delivered bool) (TaskComment, error) {
-	if strings.TrimSpace(text) == "" || !utf8.ValidString(text) || len(text) > 8192 || strings.ContainsRune(text, 0) {
-		return TaskComment{}, errors.New("comment text must be non-empty UTF-8 within 8192 bytes")
+	if err := ValidateCommentText(text); err != nil {
+		return TaskComment{}, err
 	}
 	if strings.TrimSpace(author) == "" {
 		author = "user"
@@ -146,9 +155,40 @@ func (m *MemoryDispatchBackend) MarkReviewed(taskID, note string) error {
 	if !ok {
 		return fmt.Errorf("unknown active task %q", taskID)
 	}
+	if tr.Phase != TaskRunning {
+		return fmt.Errorf("task %q is not running (phase: %s)", taskID, tr.Phase)
+	}
 	tr.Reviewed = true
 	tr.ReviewNote = sanitizeOneLine(note)
 	return nil
+}
+
+// UpstreamPatchesFor returns accepted patches from taskID's transitive DependsOn
+// ancestors in topological order (excluding unrelated parallel tasks).
+func (m *MemoryDispatchBackend) UpstreamPatchesFor(taskID string) []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	visited := make(map[string]bool)
+	var patches []string
+	var walk func(id string)
+	walk = func(id string) {
+		tr, ok := m.tasks[id]
+		if !ok {
+			return
+		}
+		for _, dep := range tr.Task.DependsOn {
+			if visited[dep] {
+				continue
+			}
+			visited[dep] = true
+			walk(dep)
+			if depRec, ok := m.tasks[dep]; ok && depRec.Phase == TaskAccepted && strings.TrimSpace(depRec.Patch) != "" {
+				patches = append(patches, depRec.Patch)
+			}
+		}
+	}
+	walk(taskID)
+	return patches
 }
 
 func (m *MemoryDispatchBackend) ToggleActiveTaskReview(taskID string) (bool, error) {

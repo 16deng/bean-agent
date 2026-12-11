@@ -194,3 +194,146 @@ func TestMuxTUICommentAndAcceptAdvancesDownstreamTask(t *testing.T) {
 		}
 	}
 }
+
+func TestCollabThreeHopChainAndUnrelatedParallelIsolation(t *testing.T) {
+	repo := initTestGitRepo(t)
+	b := NewMemoryDispatchBackend()
+	sub, err := b.SubmitPlan(DispatchPlan{
+		Goal: "3-hop chain with parallel branch",
+		Tasks: []DispatchTask{
+			{ID: "a", Title: "Step A", Brief: "write a.txt", Worker: "/bin/sh"},
+			{ID: "b", Title: "Step B", Brief: "write b.txt", Worker: "/bin/sh", DependsOn: []string{"a"}},
+			{ID: "c", Title: "Step C", Brief: "verify a+b", Worker: "/bin/sh", DependsOn: []string{"b"}},
+			{ID: "p", Title: "Parallel P", Brief: "write p.txt", Worker: "/bin/sh"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.ApprovePlan(sub.ID); err != nil {
+		t.Fatal(err)
+	}
+	wtRoot := t.TempDir()
+
+	// Accept parallel task P (must NOT leak into B or C).
+	_ = b.MarkTaskRunning("p")
+	wtP, err := CreateTaskWorktree(repo, wtRoot, "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer RemoveTaskWorktree(repo, wtP)
+	if err := os.WriteFile(filepath.Join(wtP, "p.txt"), []byte("parallel\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	statP, patchP, err := WorktreeDiff(wtP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.AcceptTask("p", statP, patchP); err != nil {
+		t.Fatal(err)
+	}
+
+	// Task A creates a.txt.
+	_ = b.MarkTaskRunning("a")
+	wtA, err := CreateTaskWorktree(repo, wtRoot, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer RemoveTaskWorktree(repo, wtA)
+	if err := os.WriteFile(filepath.Join(wtA, "a.txt"), []byte("from-a\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	statA, patchA, err := WorktreeDiff(wtA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := b.AcceptTask("a", statA, patchA)
+	if err != nil || len(next) != 1 || next[0].ID != "b" {
+		t.Fatalf("AcceptTask(a) = %+v, %v", next, err)
+	}
+
+	// Task B commits A's patch onto HEAD, then modifies a.txt and adds b.txt.
+	_ = b.MarkTaskRunning("b")
+	wtB, err := CreateTaskWorktree(repo, wtRoot, "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer RemoveTaskWorktree(repo, wtB)
+	if err := CommitUpstreamPatches(wtB, b.UpstreamPatchesFor("b")); err != nil {
+		t.Fatalf("CommitUpstreamPatches(b): %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(wtB, "p.txt")); !os.IsNotExist(err) {
+		t.Fatal("unrelated parallel task P leaked into B")
+	}
+	if err := os.WriteFile(filepath.Join(wtB, "a.txt"), []byte("from-a-and-b\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wtB, "b.txt"), []byte("from-b\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	statB, patchB, err := WorktreeDiff(wtB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err = b.AcceptTask("b", statB, patchB)
+	if err != nil || len(next) != 1 || next[0].ID != "c" {
+		t.Fatalf("AcceptTask(b) = %+v, %v", next, err)
+	}
+
+	// Task C receives A then B cleanly without git apply collision, and no P.
+	wtC, err := CreateTaskWorktree(repo, wtRoot, "c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer RemoveTaskWorktree(repo, wtC)
+	if err := CommitUpstreamPatches(wtC, b.UpstreamPatchesFor("c")); err != nil {
+		t.Fatalf("CommitUpstreamPatches(c): %v", err)
+	}
+	gotA, err := os.ReadFile(filepath.Join(wtC, "a.txt"))
+	if err != nil || string(gotA) != "from-a-and-b\n" {
+		t.Fatalf("C a.txt = %q, %v", string(gotA), err)
+	}
+	gotB, err := os.ReadFile(filepath.Join(wtC, "b.txt"))
+	if err != nil || string(gotB) != "from-b\n" {
+		t.Fatalf("C b.txt = %q, %v", string(gotB), err)
+	}
+	if _, err := os.Stat(filepath.Join(wtC, "p.txt")); !os.IsNotExist(err) {
+		t.Fatal("unrelated parallel task P leaked into C")
+	}
+}
+
+func TestCollabBridgeRejectsCommentBeforeDelivery(t *testing.T) {
+	b := NewMemoryDispatchBackend()
+	sub, err := b.SubmitPlan(DispatchPlan{
+		Goal:  "Check comment validation",
+		Tasks: []DispatchTask{{ID: "api", Title: "API", Brief: "work", Worker: "/bin/sh"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.ApprovePlan(sub.ID); err != nil {
+		t.Fatal(err)
+	}
+	deliveredCount := 0
+	bridge, err := StartBridgeServerWithCallbacks(b, nil, func(taskID, text string) bool {
+		deliveredCount++
+		return true
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bridge.Close()
+
+	// Target "main" (not an active task) -> must be rejected BEFORE calling onComment.
+	if _, err := SendCommentToSocket(bridge.SocketPath(), "main", "cli", "inject"); err == nil {
+		t.Fatal("expected rejection for non-task main")
+	}
+	// Blank comment on valid task -> must be rejected BEFORE calling onComment.
+	if _, err := SendCommentToSocket(bridge.SocketPath(), "api", "cli", "   "); err == nil {
+		t.Fatal("expected rejection for blank comment")
+	}
+	if deliveredCount != 0 {
+		t.Fatalf("onComment was invoked %d time(s) for invalid requests, want 0", deliveredCount)
+	}
+}
+

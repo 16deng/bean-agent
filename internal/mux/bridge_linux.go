@@ -132,6 +132,14 @@ func (b *BridgeServer) handleConn(conn *net.UnixConn) {
 		}
 		_ = json.NewEncoder(conn).Encode(bridgeResponse{OK: true, Plan: &submitted})
 	case "add_comment":
+		if err := ValidateCommentText(req.Text); err != nil {
+			_ = json.NewEncoder(conn).Encode(bridgeResponse{Error: err.Error()})
+			return
+		}
+		if _, ok := b.backend.TaskRecord(req.TaskID); !ok {
+			_ = json.NewEncoder(conn).Encode(bridgeResponse{Error: fmt.Sprintf("unknown active task %q", req.TaskID)})
+			return
+		}
 		delivered := false
 		if b.onComment != nil {
 			delivered = b.onComment(req.TaskID, req.Text)
@@ -376,6 +384,35 @@ func ApplyPatchToWorktree(wtPath, patch string) error {
 	cmd.Stdin = strings.NewReader(patch)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("apply upstream patch: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// CommitUpstreamPatches applies upstream patches in order and commits them onto
+// the downstream detached worktree HEAD so subsequent WorktreeDiff calls capture
+// only the downstream task's own incremental changes.
+func CommitUpstreamPatches(wtPath string, patches []string) error {
+	applied := false
+	for _, patch := range patches {
+		if strings.TrimSpace(patch) == "" {
+			continue
+		}
+		if err := ApplyPatchToWorktree(wtPath, patch); err != nil {
+			return err
+		}
+		applied = true
+	}
+	if !applied {
+		return nil
+	}
+	if out, err := exec.Command("git", "-C", wtPath, "add", "-A").CombinedOutput(); err != nil {
+		return fmt.Errorf("stage upstream patches: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	commitCmd := exec.Command("git", "-C", wtPath,
+		"-c", "user.name=BeanAgent", "-c", "user.email=bean@local.invalid",
+		"commit", "--no-gpg-sign", "-qm", "BeanAgent upstream accepted state")
+	if out, err := commitCmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("commit upstream patches: %w (%s)", err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
