@@ -65,6 +65,16 @@ func TestWorkflowExecuteCompletionPersistsOneReceipt(t *testing.T) {
 	if _, err := s.CompleteWorkflowExecute(ctx, device.Ticket, wrongCheck, validate); err != domain.BadArtifact {
 		t.Fatalf("unapproved check completion: %v", err)
 	}
+	workflowRunExec(t, s, `UPDATE bean_v2_issues SET write_paths=ARRAY['outside.go'] WHERE issue_id=$1`, completion.IssueID)
+	if _, err := s.CompleteWorkflowExecute(ctx, device.Ticket, forbidden, validate); err != domain.BadArtifact {
+		t.Fatalf("materialized write scope differs from approved plan: %v", err)
+	}
+	workflowRunExec(t, s, `UPDATE bean_v2_issues SET write_paths=ARRAY['src/code.go'],
+		checks_json='[["go","test","./other"]]' WHERE issue_id=$1`, completion.IssueID)
+	if _, err := s.CompleteWorkflowExecute(ctx, device.Ticket, wrongCheck, validate); err != domain.BadArtifact {
+		t.Fatalf("materialized check argv differs from approved plan: %v", err)
+	}
+	workflowRunExec(t, s, `UPDATE bean_v2_issues SET checks_json='[["go","test","./src"]]' WHERE issue_id=$1`, completion.IssueID)
 	wrongAttempt := completion
 	wrongAttempt.Attempt++
 	if _, err := s.CompleteWorkflowExecute(ctx, device.Ticket, wrongAttempt, validate); err != domain.Missing {

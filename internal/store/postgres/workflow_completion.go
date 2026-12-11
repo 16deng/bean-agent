@@ -10,8 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// CompleteWorkflowExecute records one result. The trusted Worker path supplies the
-// patch validator, which checks the patch against the approved base and write scope.
+// CompleteWorkflowExecute records one result. The trusted patch validator checks
+// the approved base and write scope while the project and device locks are held.
 func (s *Store) CompleteWorkflowExecute(ctx context.Context, ticket string, completion domain.WorkflowExecuteCompletion,
 	validatePatch func(base string, scope []string, patch string) error) (domain.WorkflowCompletionReceipt, error) {
 	if !domain.ValidDigest(ticket) {
@@ -58,14 +58,14 @@ func (s *Store) CompleteWorkflowExecute(ctx context.Context, ticket string, comp
 			return domain.Stale
 		}
 		var worker, harness *string
-		var issueStatus, runStatus string
+		var issueKey, issueStatus, runStatus string
 		var writePaths []string
 		var checksJSON []byte
-		err = tx.QueryRow(ctx, `SELECT i.status,r.status,r.worker_device,r.harness,i.write_paths,i.checks_json
+		err = tx.QueryRow(ctx, `SELECT i.issue_key,i.status,r.status,r.worker_device,r.harness,i.write_paths,i.checks_json
 			FROM bean_v2_runs r JOIN bean_v2_issues i USING(issue_id)
 			WHERE i.project_id=$1 AND i.plan_revision=$2 AND i.issue_id=$3 AND r.run_id=$4 AND r.attempt=$5
 				AND r.kind='execute' FOR UPDATE OF i,r`, c.ProjectID, c.PlanRevision, c.IssueID, c.RunID, c.Attempt).
-			Scan(&issueStatus, &runStatus, &worker, &harness, &writePaths, &checksJSON)
+			Scan(&issueKey, &issueStatus, &runStatus, &worker, &harness, &writePaths, &checksJSON)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return domain.Missing
 		}
@@ -115,6 +115,14 @@ func (s *Store) CompleteWorkflowExecute(ctx context.Context, ticket string, comp
 		if json.Unmarshal(checksJSON, &approvedChecks) != nil || len(approvedChecks) != len(c.Checks) {
 			return domain.BadArtifact
 		}
+		index := slices.IndexFunc(plan.Spec.Issues, func(issue domain.WorkflowIssueSpec) bool { return issue.IssueKey == issueKey })
+		if index < 0 {
+			return domain.BadArtifact
+		}
+		frozenIssue := plan.Spec.Issues[index]
+		if !slices.Equal(writePaths, frozenIssue.WritePaths) || !slices.EqualFunc(approvedChecks, frozenIssue.ChecksResolved, slices.Equal[[]string]) {
+			return domain.BadArtifact
+		}
 		passed := true
 		for i, check := range c.Checks {
 			if !slices.Equal(check.Argv, approvedChecks[i]) {
@@ -122,7 +130,7 @@ func (s *Store) CompleteWorkflowExecute(ctx context.Context, ticket string, comp
 			}
 			passed = passed && check.Exit == 0
 		}
-		if err := validatePatch(plan.Spec.BaseCommit, writePaths, c.PatchText); err != nil {
+		if err := validatePatch(plan.Spec.BaseCommit, frozenIssue.WritePaths, c.PatchText); err != nil {
 			return err
 		}
 		receipt.DeliveryID = "delivery_" + runDigest
