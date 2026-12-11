@@ -30,7 +30,7 @@ def painted_text(screen):
 
 
 @contextmanager
-def terminal(argv, env, columns, cwd, transcript=None, controls=None):
+def terminal(argv, env, columns, cwd, transcript=None, controls=None, controlling=False):
     master, slave = pty.openpty()
 
     def resize(columns, rows):
@@ -40,7 +40,14 @@ def terminal(argv, env, columns, cwd, transcript=None, controls=None):
     if controls is not None:
         controls["resize"] = resize
     original = termios.tcgetattr(slave)
-    proc = subprocess.Popen(argv, cwd=cwd, stdin=slave, stdout=slave, stderr=slave, env=env)
+
+    def claim_terminal():
+        os.setsid()
+        fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+        assert os.tcgetpgrp(0) == os.getpgrp()
+
+    proc = subprocess.Popen(argv, cwd=cwd, stdin=slave, stdout=slave, stderr=slave, env=env,
+                            preexec_fn=claim_terminal if controlling else None)
     screen = bytearray() if transcript is None else transcript
     offset = 0
 
