@@ -24,7 +24,7 @@ import (
 	"github.com/16deng/bean-agent/internal/terminal"
 )
 
-const usage = "bean shell | serve | draft TITLE main|owner [version] | draft-code main|owner [--knowledge-stdin] | show REV | approve REV SHA256 | live-code REV SHA256 [--scripted] | comment TEXT | delegate REV SHA256 [--key KEY] | status | comments | native-sessions [LAUNCH_ID] | inbox | delivery RUN | open RUN | knowledge-open REV SHA256 | accept RUN SHA256 | publish RUN | fixture-main REV SHA256 | fixture-worker RUN"
+const usage = "bean shell | serve | draft TITLE main|owner [version] | draft-code main|owner [--knowledge-stdin] | show REV | approve REV SHA256 | live-code REV SHA256 [--scripted] | comment TEXT | delegate REV SHA256 [--key KEY] | status | comments | native-sessions [LAUNCH_ID] | inbox | delivery RUN | conflicts RUN | conflict RUN ATTEMPT SHA256 | open RUN | knowledge-open REV SHA256 | accept RUN SHA256 | publish RUN | fixture-main REV SHA256 | fixture-worker RUN"
 
 func main() {
 	if e := run(os.Args[1:]); e != nil {
@@ -185,6 +185,21 @@ func request(args []string) (string, string, any, error) {
 				s.Output = domain.VersionPath
 			}
 			return "POST", base, s, nil
+		}
+	case "conflicts", "conflict":
+		if len(args) < 2 {
+			break
+		}
+		id, err := postgres.Revision(args[1])
+		if err != nil {
+			return "", "", nil, err
+		}
+		path := fmt.Sprintf("/v1/threads/ledger/deliveries/%d/conflicts", id)
+		if args[0] == "conflicts" && len(args) == 2 {
+			return "GET", path, nil, nil
+		}
+		if args[0] == "conflict" && len(args) == 4 {
+			return "GET", path + "/" + url.PathEscape(args[2]) + "/" + url.PathEscape(args[3]), nil, nil
 		}
 	case "inbox":
 		if len(args) == 1 {
