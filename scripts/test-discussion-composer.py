@@ -21,6 +21,7 @@ import time
 def painted_rows(screen):
     # Replay the workbench's row writes from the latest full clear.
     frame = screen.rsplit(b"\x1b[H\x1b[2J", 1)[-1]
+    frame = re.sub(rb"\x1b\[[0-9:;]*m", b"", frame)
     initial = frame.split(b"\x1b", 1)[0]
     rows = dict(enumerate(initial.split(b"\r\n"), 1))
     for row, text, erase in re.findall(rb"\x1b\[(\d+);1H([^\x1b]*)(\x1b\[K)?", frame):
@@ -235,7 +236,7 @@ def run(binary, root, project_entry):
         expect("> 待保存")
         expect("\x1b[18;9H", hidden=("Go to",))
         send(b"\x10\x1b[B\x1b[B\r")
-        expect("Inbox  (4/6)")
+        expect("[Inbox]")
         send(b"\x10\r")
         expect("> 待保存")
         expect("\x1b[18;9H")

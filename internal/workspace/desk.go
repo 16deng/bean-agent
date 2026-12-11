@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,11 +12,12 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/16deng/bean-agent/internal/adapter/codex"
 	"golang.org/x/term"
 )
+
+const inboxPage = 3
 
 var sections = []string{"Discussion", "Issues", "Agents", "Inbox", "Knowledge", "Terminal"}
 
@@ -34,7 +34,8 @@ const discussionReplyPendingNotice = "Wait for the current reply before sending.
 
 type row struct {
 	label, detail  string
-	load           func() string
+	status         string
+	load           func() deskDetail
 	issueNumber    int
 	reviewPlan     *Issue
 	acceptDelivery *Issue
@@ -107,9 +108,12 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 		confirmation.reviewRequired = true
 		display = deskRenderer{}
 	}
-	detail, notice := "", ""
+	var detail deskDetail
+	notice := ""
+	appearance := deskAppearance{color: os.Getenv("NO_COLOR") == ""}
 	var mainNotice string
 	var state State
+	var inboxItems []row
 	refreshState := true
 	openComposer := func(number int) {
 		var err error
@@ -148,6 +152,9 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 			latest, readErr := s.read()
 			if readErr == nil {
 				state = latest
+				pending, history := s.inboxEntries(state)
+				appearance.pending = len(pending)
+				inboxItems = append(pending, history...)
 			} else if composer == nil || composer.issue == 0 {
 				return readErr
 			} else if notice == "" {
@@ -158,7 +165,11 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 		issue, _ := state.current()
 		var items []row
 		if composer == nil {
-			items = s.rows(state, issue, page)
+			if page == inboxPage {
+				items = inboxItems
+			} else {
+				items = s.rows(state, issue, page)
+			}
 			if selected >= len(items) && len(items) != 0 {
 				selected = len(items) - 1
 			}
@@ -169,7 +180,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 		if inMain && mainNotice != "" {
 			notice, mainNotice = mainNotice, ""
 		}
-		if send != nil && inMain && detail == "" {
+		if send != nil && inMain && detail == (deskDetail{}) {
 			refresh = replyTicks.C
 			reply = send.replyLines(columns, received != nil)
 		}
@@ -181,7 +192,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 			for n, option := range deskMenu {
 				items[n].label = option.label
 			}
-			screen = renderDeskPage(state, issue, items, columns, height, page, menuSelection, 0, "", menuNotice,
+			screen = appearance.renderDeskPage(state, issue, items, columns, height, page, menuSelection, 0, deskDetail{}, menuNotice,
 				"Go to", "↑↓ Select  Enter Open  Esc Back", nil)
 		} else if composer != nil && composer.issue != 0 {
 			opened, _ := state.issue(composer.issue)
@@ -189,6 +200,8 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 		} else if composer != nil {
 			history := mainHistory.recentLines(state.Discussion, max(12, columns)-1, max(8, height))
 			screen = renderDiscussionComposer(composer.draft, state.Config.Main, history, columns, height, notice, reply)
+			_, body, _ := strings.Cut(screen, "\n")
+			screen = appearance.tabs(page, max(12, columns)) + "\n" + body
 		} else if confirmation != nil && confirmation.command != "" {
 			screen, confirmationAction = confirmation.confirmationScreen(columns, height, notice)
 		} else {
@@ -205,18 +218,18 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 				}
 			}
 			if confirmation != nil && confirmation.approvePlan {
-				heading = fmt.Sprintf("Plan #%d awaiting approval", confirmation.issue)
+				heading = fmt.Sprintf("Plan #%d awaiting approval · SHA-256", confirmation.issue)
 				footer = "↑↓ Read  a Approve  q Back"
 			} else if confirmation != nil {
 				heading = fmt.Sprintf("#%d Delivery", confirmation.issue)
 				footer = "↑↓ Read  a Accept  q Back"
 			}
 			if footer == "" {
-				screen = renderDesk(state, issue, items, columns, height, page, selected, viewOffset, detail, notice, reply)
+				screen = appearance.renderDesk(state, issue, items, columns, height, page, selected, viewOffset, detail, notice, reply)
 			} else if content != nil {
-				screen = renderDeskPageLines(state, issue, items, columns, height, page, selected, viewOffset, content, notice, heading, footer, nil)
+				screen = appearance.renderDeskPageLines(state, issue, items, columns, height, page, selected, viewOffset, content, notice, heading, footer, nil)
 			} else {
-				screen = renderDeskPage(state, issue, items, columns, height, page, selected, viewOffset, detail, notice, heading, footer, nil)
+				screen = appearance.renderDeskPage(state, issue, items, columns, height, page, selected, viewOffset, detail, notice, heading, footer, nil)
 			}
 		}
 		if err := display.paint(out, screen, columns, height); err != nil {
@@ -299,7 +312,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 						}
 					}
 					discussion, confirmation = nil, nil
-					page, selected, offset, detail, notice = destination, 0, 0, "", ""
+					page, selected, offset, detail, notice = destination, 0, 0, deskDetail{}, ""
 					menuSelection = -1
 					if page == 0 {
 						openComposer(0)
@@ -320,7 +333,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 					} else {
 						notice = ""
 						if event.key.value == '\t' {
-							page, selected, detail, offset = 1, 0, "", 0
+							page, selected, detail, offset = 1, 0, deskDetail{}, 0
 						}
 					}
 				case '\r', '\x13':
@@ -442,27 +455,27 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 				if event.key.value == deskDown {
 					delta = 1
 				}
-				if detail != "" {
-					offset = max(0, min(len(detailLines(detail, max(12, columns)-1))-1, offset+delta))
+				if detail != (deskDetail{}) {
+					offset = max(0, min(len(detail.lines(max(12, columns)-1, appearance))-1, offset+delta))
 				} else {
 					selected = max(0, min(len(items)-1, selected+delta))
 				}
 			case 'q':
-				if detail == "" {
+				if detail == (deskDetail{}) {
 					return nil
 				}
-				detail, offset, confirmation = "", 0, nil
+				detail, offset, confirmation = deskDetail{}, 0, nil
 			case '\t':
-				page, selected, detail, offset = (page+1)%len(sections), 0, "", 0
+				page, selected, detail, offset = (page+1)%len(sections), 0, deskDetail{}, 0
 				confirmation = nil
 				if page == 0 {
 					openComposer(0)
 				}
 			case '\r', '\n':
 				switch {
-				case page == 0 && selected == 0 && detail == "":
+				case page == 0 && selected == 0 && detail == (deskDetail{}):
 					openComposer(0)
-				case page == 5 && detail == "":
+				case page == 5 && detail == (deskDetail{}):
 					if err := state.verifyExecutionProject(ctx); err != nil {
 						notice = err.Error()
 						break
@@ -479,7 +492,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 					}
 					fmt.Fprint(out, "\x1b[?2004h")
 					display = deskRenderer{}
-				case len(items) != 0 && detail == "" && items[selected].issueNumber != 0:
+				case len(items) != 0 && detail == (deskDetail{}) && items[selected].issueNumber != 0:
 					number := items[selected].issueNumber
 					discussion = issueViews[number]
 					if discussion == nil {
@@ -488,7 +501,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 					}
 					discussion.plan = false
 					openComposer(number)
-				case len(items) != 0 && detail == "":
+				case len(items) != 0 && detail == (deskDetail{}):
 					detail, confirmation = s.openDeskDetail(items[selected])
 					offset, notice = 0, ""
 				}
@@ -585,7 +598,11 @@ func (s Store) rows(st State, issue *Issue, page int) []row {
 	case 1:
 		for n := len(st.Issues) - 1; n >= 0; n-- {
 			i := st.Issues[n]
-			items = append(items, row{label: fmt.Sprintf("#%d  %s  %s", i.Number, i.Phase, i.Plan.Goal), issueNumber: i.Number})
+			status := i.Phase
+			if i.Phase == "draft" && !i.Approved {
+				status = "awaiting_approval"
+			}
+			items = append(items, row{label: fmt.Sprintf("#%d  %s  %s", i.Number, i.Phase, i.Plan.Goal), status: status, issueNumber: i.Number})
 			for _, t := range i.Plan.Tickets {
 				run := i.Runs[t.ID]
 				if !i.Approved {
@@ -600,8 +617,13 @@ func (s Store) rows(st State, issue *Issue, page int) []row {
 					}
 				}
 				label := fmt.Sprintf("  %s  %s  %s", t.ID, t.Agent, run.Status)
-				attempts, _ := json.MarshalIndent(run.Attempts, "", "  ")
-				items = append(items, row{label: label + "  " + reason, detail: t.Title + "\n" + t.Brief + "\n\n" + reason + "\n\n" + string(attempts)})
+				items = append(items, row{label: label + "  " + reason, status: run.Status, load: func() deskDetail {
+					parts := []string{t.Title + "\n" + t.Brief, reason}
+					for _, attempt := range run.Attempts {
+						parts = append(parts, deskAttemptText(attempt))
+					}
+					return deskDetail{text: strings.Join(parts, "\n\n")}
+				}})
 			}
 		}
 	case 2:
@@ -609,11 +631,11 @@ func (s Store) rows(st State, issue *Issue, page int) []row {
 			a := st.Config.Agents[name]
 			items = append(items, row{label: strings.TrimSpace(name + "  " + a.Kind + "  " + a.Model), detail: agentSessions(issue, name)})
 		}
-	case 3:
+	case inboxPage:
 		return s.inboxRows(st)
 	case 4:
 		for _, name := range st.Config.Knowledge {
-			items = append(items, row{label: name, load: func() string {
+			items = append(items, row{label: name, load: func() deskDetail {
 				base := ""
 				if issue != nil {
 					base = issue.Plan.Base
@@ -621,16 +643,16 @@ func (s Store) rows(st State, issue *Issue, page int) []row {
 				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 				defer cancel()
 				if err := st.verifyExecutionProject(ctx); err != nil {
-					return err.Error()
+					return deskDetail{text: err.Error()}
 				}
 				if base == "" {
 					base, _ = head(ctx, st.Repository)
 				}
 				body, err := committed(ctx, st.Repository, base, name)
 				if err != nil {
-					return err.Error()
+					return deskDetail{text: err.Error()}
 				}
-				return body
+				return deskDetail{text: body}
 			}})
 		}
 	case 5:
@@ -640,22 +662,25 @@ func (s Store) rows(st State, issue *Issue, page int) []row {
 }
 
 func (s Store) inboxRows(st State) []row {
-	var pending, history []row
+	pending, history := s.inboxEntries(st)
+	return append(pending, history...)
+}
+
+func (s Store) inboxEntries(st State) (pending, history []row) {
 	for n := len(st.Issues) - 1; n >= 0; n-- {
 		i := st.Issues[n]
 		current := n == len(st.Issues)-1
 		if current && !i.Approved && i.Phase == "draft" {
 			pending = append(pending, row{
 				label:      fmt.Sprintf("Review plan  #%d  %s", i.Number, i.Plan.Goal),
+				status:     "awaiting_approval",
 				reviewPlan: &i,
-				load: func() string {
-					plan, _ := json.MarshalIndent(i.Plan, "", "  ")
-					return i.Digest + "\n\n" + string(plan)
-				},
+				load:       func() deskDetail { return deskDetail{text: deskPlanText(i)} },
 			})
 		}
 		if i.Final != "" {
 			final := s.deliveryRow(i, "integration", 1, i.Final)
+			final.status = i.Phase
 			switch {
 			case i.Phase == "awaiting_acceptance" && !i.Accepted:
 				final.label = "Accept delivery  " + final.label
@@ -669,16 +694,15 @@ func (s Store) inboxRows(st State) []row {
 			}
 		} else if current && i.Phase == "needs_check" {
 			reason := fmt.Sprintf("Check integration  #%d / 1  %s", i.Number, i.Reason)
-			pending = append(pending, row{label: reason, detail: reason})
+			pending = append(pending, row{label: reason, detail: reason, status: i.Phase})
 		}
 		for _, t := range i.Plan.Tickets {
 			run := i.Runs[t.ID]
 			if current && i.Phase == "working" && (run.Status == "needs_check" || run.Status == "blocked") && len(run.Attempts) > 0 {
 				attempt := run.Attempts[len(run.Attempts)-1]
 				title := fmt.Sprintf("Check attempt  #%d  %s / %d", i.Number, t.ID, attempt.Number)
-				pending = append(pending, row{label: title + "  " + run.Reason, load: func() string {
-					record, _ := json.MarshalIndent(attempt, "", "  ")
-					return title + "\n" + t.Title + "\n" + run.Reason + "\n\n" + string(record)
+				pending = append(pending, row{label: title + "  " + run.Reason, status: run.Status, load: func() deskDetail {
+					return deskDetail{text: title + "\n" + t.Title + "\n" + run.Reason + "\n\n" + deskAttemptText(attempt)}
 				}})
 			}
 			for _, a := range run.Attempts {
@@ -688,7 +712,7 @@ func (s Store) inboxRows(st State) []row {
 			}
 		}
 	}
-	return append(pending, history...)
+	return pending, history
 }
 
 func agentSessions(issue *Issue, name string) string {
@@ -716,39 +740,35 @@ func agentSessions(issue *Issue, name string) string {
 }
 
 func (s Store) deliveryRow(i Issue, task string, attempt int, sha string) row {
-	return row{label: fmt.Sprintf("#%d  %s / %d  %.12s", i.Number, task, attempt, sha), load: func() string {
+	return row{label: fmt.Sprintf("#%d  %s / %d  %.12s", i.Number, task, attempt, sha), status: "history", load: func() deskDetail {
 		detail, err := s.deliveryDetail(i, task, attempt, sha)
 		if err != nil {
-			return err.Error()
+			return deskDetail{text: err.Error()}
 		}
 		return detail
 	}}
 }
 
-func renderDesk(st State, issue *Issue, rows []row, width, height, page, selected, offset int, detail, notice string, reply []string) string {
-	return renderDeskPage(st, issue, rows, width, height, page, selected, offset, detail, notice,
+func (a deskAppearance) renderDesk(st State, issue *Issue, rows []row, width, height, page, selected, offset int, detail deskDetail, notice string, reply []string) string {
+	return a.renderDeskPage(st, issue, rows, width, height, page, selected, offset, detail, notice,
 		sections[page], "↑↓ Navigate  Enter Open  Tab Switch  q Back", reply)
 }
 
-func renderDeskPage(st State, issue *Issue, rows []row, width, height, page, selected, offset int, detail, notice, heading, footer string, reply []string) string {
+func (a deskAppearance) renderDeskPage(st State, issue *Issue, rows []row, width, height, page, selected, offset int, detail deskDetail, notice, heading, footer string, reply []string) string {
 	var content []string
-	if detail != "" {
-		content = detailLines(detail, max(12, width)-1)
+	if detail != (deskDetail{}) {
+		content = detail.lines(max(12, width)-1, a)
 	}
-	return renderDeskPageLines(st, issue, rows, width, height, page, selected, offset, content, notice, heading, footer, reply)
+	return a.renderDeskPageLines(st, issue, rows, width, height, page, selected, offset, content, notice, heading, footer, reply)
 }
 
-func renderDeskPageLines(st State, issue *Issue, rows []row, width, height, page, selected, offset int, content []string, notice, heading, footer string, reply []string) string {
+func (a deskAppearance) renderDeskPageLines(st State, issue *Issue, rows []row, width, height, page, selected, offset int, content []string, notice, heading, footer string, reply []string) string {
 	width, height = max(12, width), max(8, height)
 	title := "BeanAgent  ·  " + filepath.Base(st.Repository)
 	if issue != nil {
 		title += fmt.Sprintf("  ·  #%d %s", issue.Number, issue.Phase)
 	}
-	header := strings.Join(sections, "  ")
-	if utf8.RuneCountInString(header) >= width {
-		header = fmt.Sprintf("%s  (%d/%d)", sections[page], page+1, len(sections))
-	}
-	lines := []string{title, header, heading}
+	lines := []string{deskLine(title, width), a.tabs(page, width), deskLine(heading, width)}
 	size := height - 5 - len(reply)
 	if len(content) != 0 {
 		offset := min(offset, len(content)-1)
@@ -760,17 +780,20 @@ func renderDeskPageLines(st State, issue *Issue, rows []row, width, height, page
 			if n == selected {
 				prefix = "› "
 			}
-			lines = append(lines, prefix+rows[n].label)
+			if rows[n].status != "" {
+				lines = append(lines, prefix+a.statusIcon(rows[n].status)+" "+deskLine(rows[n].label, width-4))
+			} else {
+				lines = append(lines, deskLine(prefix+rows[n].label, width))
+			}
 		}
 	}
-	lines = append(lines, reply...)
+	for _, line := range reply {
+		lines = append(lines, deskLine(line, width))
+	}
 	if notice != "" {
-		lines = append(lines, notice)
+		lines = append(lines, deskLine(notice, width))
 	}
-	lines = append(lines, footer)
-	for n, line := range lines {
-		lines[n] = deskLine(line, width)
-	}
+	lines = append(lines, deskLine(footer, width))
 	return strings.Join(lines, "\n")
 }
 

@@ -1,0 +1,141 @@
+package workspace
+
+import (
+	"fmt"
+	"strings"
+	"time"
+)
+
+const deskReset = "\x1b[0m"
+
+type deskAppearance struct {
+	color   bool
+	pending int
+}
+
+func (a deskAppearance) style(text, code string) string {
+	if !a.color || code == "" || text == "" {
+		return text
+	}
+	return "\x1b[" + code + "m" + text + deskReset
+}
+
+func (a deskAppearance) tabs(page, width int) string {
+	inbox := "Inbox"
+	if a.pending != 0 {
+		inbox = fmt.Sprintf("Inbox (%d)", a.pending)
+	}
+	format := func(labels []string, separator string) string {
+		labels[3] = inbox
+		labels[page] = a.style("["+labels[page]+"]", "1;36")
+		return strings.Join(labels, separator)
+	}
+	wide := format(append([]string(nil), sections...), "  ")
+	if fit, _ := fitDeskLine(wide, width-1); fit == wide {
+		return wide
+	}
+	short := format([]string{"Chat", "Issues", "Agt", "Inbox", "Know", "Term"}, " ")
+	if fit, _ := fitDeskLine(short, width-1); fit == short {
+		return short
+	}
+	if page == 3 {
+		return a.style(deskLine("["+inbox+"]", width), "1;36")
+	}
+	return a.style("["+sections[page]+"]", "1;36") + "  " + inbox
+}
+
+func (a deskAppearance) statusIcon(status string) string {
+	switch status {
+	case "needs_check", "blocked":
+		return a.style("◉", "31")
+	case "awaiting_approval", "awaiting_acceptance":
+		return a.style("◉", "33")
+	case "working", "running", "reviewing":
+		return a.style("◐", "36")
+	case "ready", "accepted":
+		return a.style("●", "32")
+	default:
+		return a.style("○", "90")
+	}
+}
+
+type deskDetail struct {
+	text, patch string
+}
+
+func (d deskDetail) lines(columns int, a deskAppearance) []string {
+	lines := detailLines(d.text, columns)
+	if d.patch == "" {
+		return lines
+	}
+	for _, raw := range strings.Split(strings.ReplaceAll(d.patch, "\r\n", "\n"), "\n") {
+		style := deskDiffStyle(raw)
+		for _, line := range detailLines(raw, columns) {
+			lines = append(lines, a.style(line, style))
+		}
+	}
+	return lines
+}
+
+func deskDiffStyle(line string) string {
+	switch {
+	case strings.HasPrefix(line, "diff --git "), strings.HasPrefix(line, "+++ "), strings.HasPrefix(line, "--- "):
+		return "1"
+	case strings.HasPrefix(line, "@@"):
+		return "36"
+	case strings.HasPrefix(line, "+"):
+		return "32"
+	case strings.HasPrefix(line, "-"):
+		return "31"
+	default:
+		return ""
+	}
+}
+
+func deskPlanText(i Issue) string {
+	var text strings.Builder
+	fmt.Fprintf(&text, "%s\n\nGoal: %s\nBase: %s\n\nTickets", i.Digest, i.Plan.Goal, i.Plan.Base)
+	for _, t := range i.Plan.Tickets {
+		fmt.Fprintf(&text, "\n\n%s · %s\n%s\n  Agent: %s\n  Write: %s\n  Depends: %s\n  Checks: %s",
+			t.ID, t.Title, t.Brief, t.Agent, deskPlanList(t.Write), deskPlanList(t.Depends), deskPlanList(t.Checks))
+		if len(t.Read) != 0 {
+			fmt.Fprintf(&text, "\n  Read: %s", deskPlanList(t.Read))
+		}
+		if len(t.Knowledge) != 0 {
+			fmt.Fprintf(&text, "\n  Knowledge: %s", deskPlanList(t.Knowledge))
+		}
+	}
+	return text.String()
+}
+
+func deskPlanList(values []string) string {
+	if len(values) == 0 {
+		return "—"
+	}
+	return strings.Join(values, ", ")
+}
+
+func deskAttemptText(a Attempt) string {
+	lines := []string{fmt.Sprintf("Attempt %d", a.Number)}
+	add := func(label, value string) {
+		if value != "" {
+			lines = append(lines, label+": "+value)
+		}
+	}
+	add("Candidate", a.Candidate)
+	add("Worker session", a.Worker)
+	if a.Review != nil {
+		add("Review", a.Review.Verdict)
+		add("Reason", a.Review.Reason)
+		add("Review digest", a.Review.Digest)
+		add("Review session", a.Review.Session)
+	}
+	add("Notes", a.Notes)
+	if !a.Started.IsZero() {
+		add("Started", a.Started.Format(time.RFC3339Nano))
+	}
+	if !a.Received.IsZero() {
+		add("Received", a.Received.Format(time.RFC3339Nano))
+	}
+	return strings.Join(lines, "\n")
+}

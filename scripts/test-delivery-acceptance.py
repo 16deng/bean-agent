@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import signal
 import subprocess
@@ -20,7 +21,7 @@ CLEAR = "\x1b[H\x1b[2J"
 
 def final_candidate(state, number, name, exit_code=0):
     plan = f"plan-{number}"
-    patch = base64.b64encode(f"+{name} patch\n".encode()).decode()
+    patch = base64.b64encode(f"+{name} patch\n+\x1b]0;patch-title\x07\x1b[35m中文\n".encode()).decode()
     raw = json.dumps({"plan": plan, "ticket": "integration", "attempt": 1,
                       "changes": None, "patch": patch,
                       "tests": [{"name": "unit", "exit": exit_code, "output": name}]},
@@ -45,8 +46,10 @@ def narrow_target(number, digest):
     return f"Accept delivery #{number}?", "\n" + split_digest + "\n"
 
 
-def run(binary, root, columns):
+def run(binary, root, columns, color):
     env = {"PATH": os.environ["PATH"], "HOME": str(root / "home"), "TERM": "xterm"}
+    if not color:
+        env["NO_COLOR"] = "1"
     Path(env["HOME"]).mkdir()
     repo = root / "project"
     subprocess.run(["git", "init", "-q", repo], env=env, check=True)
@@ -75,18 +78,24 @@ def run(binary, root, columns):
     rows = 20 if columns == 40 else 24
     controlling = sys.platform == "linux"
     round_trip_us = []
-    with terminal([*cli, "desk"], env, columns, repo, controls=controls, controlling=controlling) as (proc, expect, send, leave):
+    transcript = bytearray()
+    with terminal([*cli, "desk"], env, columns, repo, transcript, controls, controlling) as (proc, expect, send, leave):
+        expect("Inbox (2)")
         expect("Talk to lead")
         if rows != 20:
             controls["resize"](columns, rows)
         ledger = await_json(file, lambda value: "accepted" in value["issues"][1])
         original = file.read_bytes()
         send(b"\t\t\t")
-        expect("Accept delivery  #2")
+        expect("\x1b[1;36m[Inbox (2)]\x1b[0m" if color else "[Inbox (2)]")
+        selected_delivery = "› \x1b[33m◉\x1b[0m Accept delivery  #2" if color else "› ◉ Accept delivery  #2"
+        expect(selected_delivery)
         send(b"\r")
         expect("#2 Delivery")
         expect(second["final"][:16])
-        expect("+old patch")
+        expect("\x1b[32m+old patch\x1b[0m" if color else "+old patch")
+        expect("patch-title", absent=("\x1b]", "\x1b[35m"))
+        expect("[35m中文")
         expect("a Accept")
         # Scroll once so cancel must restore the existing detail position.
         send(b"\x1b[B")
@@ -184,7 +193,7 @@ def run(binary, root, columns):
         expect(CLEAR)
         expect("#1 Delivery")
         send("q\x1b[A")
-        expect("› Accept delivery  #2")
+        expect(selected_delivery)
 
         send(b"\r")
         expect(replacement["final"][:16])
@@ -208,6 +217,7 @@ def run(binary, root, columns):
 
             send("yyay")
             expect("Accepted delivery #2")
+            assert b"[Inbox (1)]" in transcript
             accepted = json.loads(file.read_text())
             receipts = accepted.pop("discussion_commands")
             assert len(receipts) == 1 and receipts[0]
@@ -224,9 +234,13 @@ def run(binary, root, columns):
         expect("Tab Switch", absent=("a Accept",))
         send("ay")
         leave()
+    assert b"\x1b]0;patch-title" not in transcript and b"\x1b[35m" not in transcript
+    if not color:
+        assert not re.search(rb"\x1b\[[0-9:;]*m", transcript), transcript
     assert file.read_bytes() == recorded
     assert (repo / "README.md").read_text() == "original tracked bytes\n"
     print(json.dumps({"columns": columns, "rows": rows, "controlling_pty": controlling,
+                      "color": color, "safe_patch_controls": True, "inbox_pending_badge": True,
                       "stopped_and_running_round_trip_us": round_trip_us,
                       "complete_digest_at_22x8": True, "confirm_blocked_at_22x4": True,
                       "failed_test_feedback_at_22x6": True, "explicit_review_after_resize": True,
@@ -236,5 +250,6 @@ def run(binary, root, columns):
 
 if __name__ == "__main__":
     for width in (40, 80):
-        with tempfile.TemporaryDirectory(prefix="bean-accept-pty-") as tmp:
-            run(Path(sys.argv[1]).resolve(), Path(tmp), width)
+        for color in (True, False):
+            with tempfile.TemporaryDirectory(prefix="bean-accept-pty-") as tmp:
+                run(Path(sys.argv[1]).resolve(), Path(tmp), width, color)
