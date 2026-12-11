@@ -6,6 +6,8 @@ The verified artifact is the candidate bytes already held by the service. The re
 
 The standard service starts with no observer. A local adapter can be supplied to `control.NewWithFollowObserver`. The adapter must acquire fresh observations from its bound main term and invalidate them at disconnect. The simulation uses an in-process fixture observer and a bounded consumer. Run it against disposable PostgreSQL.
 
+After owner selection, the current coordinator can run `bean follow-watch REV RUN EPOCH` with its normal `BEAN_TOKEN`. The command scans the durable discussion feed for the selected Run's delivery and requests the existing verification. It retries lost responses and waits for a qualifying observation within a five-minute command deadline. Control still checks the approved plan's independent deadline. Restart the command with the same arguments to recover an existing receipt. Verification reads the delivered candidate; subsequent development tasks have their own dispatch and approval path.
+
 ```sh
 sh scripts/test-postgres.sh go test -race -count=1 -v -run '^TestFiniteFollowPostgres$' ./cmd/bean
 ```

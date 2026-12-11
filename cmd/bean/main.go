@@ -119,6 +119,9 @@ func run(args []string) error {
 	if args[0] == "mcp" && len(args) == 1 {
 		return mcp.Serve(context.Background(), c, os.Stdin, os.Stdout)
 	}
+	if args[0] == "follow-watch" {
+		return followWatch(c, args[1:], os.Stdout)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	if args[0] == "events" {
@@ -473,4 +476,4 @@ func serve(a string) error {
 	return e
 }
 
-const clientUsage = usage + " | mcp | retry-result RUN ATTEMPT | retry-checked RUN ATTEMPT INPUT_SHA --stopped EVIDENCE | send-inputs RUN ATTEMPT | receive-inputs RUN ATTEMPT | " + projectMarkdownUsage + " | " + deviceUsage
+const clientUsage = usage + " | mcp | " + followUsage + " | retry-result RUN ATTEMPT | retry-checked RUN ATTEMPT INPUT_SHA --stopped EVIDENCE | send-inputs RUN ATTEMPT | receive-inputs RUN ATTEMPT | " + projectMarkdownUsage + " | " + deviceUsage
