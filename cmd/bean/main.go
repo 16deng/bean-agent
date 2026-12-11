@@ -22,7 +22,7 @@ import (
 	"github.com/16deng/bean-agent/internal/store/postgres"
 )
 
-const usage = "bean serve | draft TITLE main|owner [version] | draft-code main|owner [--knowledge-stdin] | show REV | approve REV SHA256 | live-code REV SHA256 [--scripted] | comment TEXT | delegate REV SHA256 [--key KEY] | status | comments | inbox | delivery RUN | open RUN | knowledge-open REV SHA256 | accept RUN SHA256 | publish RUN | fixture-main REV SHA256 | fixture-worker RUN"
+const usage = "bean serve | draft TITLE main|owner [version] | draft-code main|owner [--knowledge-stdin] | show REV | approve REV SHA256 | live-code REV SHA256 [--scripted] | comment TEXT | delegate REV SHA256 [--key KEY] | status | comments | native-sessions [LAUNCH_ID] | inbox | delivery RUN | open RUN | knowledge-open REV SHA256 | accept RUN SHA256 | publish RUN | fixture-main REV SHA256 | fixture-worker RUN"
 
 func main() {
 	if e := run(os.Args[1:]); e != nil {
@@ -206,6 +206,15 @@ func request(args []string) (string, string, any, error) {
 	case "comments":
 		if len(args) == 1 {
 			return "GET", "/v1/threads/ledger/comments", nil, nil
+		}
+	case "native-sessions":
+		switch {
+		case len(args) == 1:
+			return "GET", "/v1/threads/ledger/native-sessions", nil, nil
+		case len(args) == 2 && domain.ValidNativeLaunchID(args[1]):
+			return "GET", "/v1/threads/ledger/native-sessions/" + args[1], nil, nil
+		default:
+			return "", "", nil, domain.Invalid
 		}
 	case "status":
 		if len(args) == 1 {
