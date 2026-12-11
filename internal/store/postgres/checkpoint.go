@@ -64,7 +64,7 @@ func recordDeliveryCheckpoint(ctx context.Context, tx pgx.Tx, v record, actor st
 	}
 
 	var digest string
-	if err := tx.QueryRow(ctx, `SELECT digest FROM bean_review_specs WHERE revision=$1`, v.Revision).Scan(&digest); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT digest FROM bean_context_specs WHERE revision=$1`, v.Revision).Scan(&digest); err != nil {
 		return err
 	}
 	var seq int64
