@@ -9,10 +9,25 @@ import (
 )
 
 func (h handler) registerProjectMarkdown(mux *http.ServeMux) {
+	mux.HandleFunc("GET /v1/threads/ledger/project-markdown", h.auth(200, h.searchProjectMarkdown))
 	mux.HandleFunc("POST /v1/threads/ledger/project-markdown/{alias}", h.auth(201, h.saveProjectMarkdown))
 	mux.HandleFunc("GET /v1/threads/ledger/project-markdown/{alias}/{version}/{sha}", h.auth(200, h.readProjectMarkdown))
 	mux.HandleFunc("GET /v1/threads/ledger/project-markdown/{alias}/history", h.auth(200, h.projectMarkdownHistory))
 	mux.HandleFunc("POST /v1/threads/ledger/project-markdown/{alias}/{version}/{sha}/draft", h.auth(201, h.draftProjectMarkdown))
+}
+
+func (h handler) searchProjectMarkdown(_ http.ResponseWriter, r *http.Request, actor string) (any, error) {
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return nil, domain.Invalid
+	}
+	for field, values := range q {
+		if (field != "query" && field != "after") || len(values) != 1 {
+			return nil, domain.Invalid
+		}
+	}
+	req := domain.ProjectMarkdownSearch{Query: q.Get("query"), After: q.Get("after")}
+	return h.store.SearchProjectMarkdown(r.Context(), actor, h.host, req)
 }
 
 func (h handler) projectMarkdownHistory(_ http.ResponseWriter, r *http.Request, actor string) (any, error) {

@@ -13,9 +13,27 @@ import (
 	"github.com/16deng/bean-agent/internal/store/postgres"
 )
 
-const projectMarkdownUsage = "knowledge save NAME EXPECTED_VERSION | knowledge history NAME [BEFORE_VERSION] | knowledge read NAME VERSION SHA256"
+const projectMarkdownUsage = "knowledge save NAME EXPECTED_VERSION | knowledge history NAME [BEFORE_VERSION] | knowledge read NAME VERSION SHA256 | knowledge search [QUERY [AFTER_ALIAS]]"
 
 func projectMarkdown(ctx context.Context, c client.Client, args []string, stdin io.Reader, stdout io.Writer) error {
+	if len(args) > 0 && args[0] == "search" {
+		var req domain.ProjectMarkdownSearch
+		switch len(args) {
+		case 3:
+			req.After = args[2]
+			fallthrough
+		case 2:
+			req.Query = args[1]
+		case 1:
+		default:
+			return errors.New("usage: bean knowledge search [QUERY [AFTER_ALIAS]]")
+		}
+		page, err := c.SearchProjectMarkdown(ctx, req)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(stdout).Encode(page)
+	}
 	if len(args) < 2 || !domain.ValidProjectMarkdownAlias(args[1]) {
 		return errors.New("usage: bean " + projectMarkdownUsage + " (NAME: lowercase ASCII letter followed by up to 63 lowercase letters, digits, underscores or hyphens)")
 	}

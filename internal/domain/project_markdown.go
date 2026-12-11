@@ -3,6 +3,7 @@ package domain
 import (
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -49,6 +50,28 @@ type ProjectMarkdown struct {
 }
 
 const ProjectMarkdownPageSize = 32
+
+const MaxProjectMarkdownQueryBytes = 256
+
+type ProjectMarkdownSearch struct {
+	Query string `json:"query,omitempty"`
+	After string `json:"after,omitempty"`
+}
+
+func (v ProjectMarkdownSearch) Validate() error {
+	if len(v.Query) > MaxProjectMarkdownQueryBytes || !utf8.ValidString(v.Query) ||
+		strings.IndexFunc(v.Query, unicode.IsControl) >= 0 ||
+		(v.After != "" && !ValidProjectMarkdownAlias(v.After)) {
+		return Invalid
+	}
+	return nil
+}
+
+// NextAfter is the exclusive alias cursor for the next search page.
+type ProjectMarkdownIndex struct {
+	Entries   []ProjectMarkdownReceipt `json:"entries"`
+	NextAfter string                   `json:"next_after,omitempty"`
+}
 
 // NextBefore is the exclusive version cursor for the next, older page.
 type ProjectMarkdownHistory struct {
