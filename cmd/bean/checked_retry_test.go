@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -12,6 +13,8 @@ import (
 
 	"github.com/16deng/bean-agent/internal/coding"
 	"github.com/16deng/bean-agent/internal/domain"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // A separate, controlled coding worker only writes to its private checkout.
@@ -82,6 +85,20 @@ func TestOwnerChecksStoppedCodingAttempt(t *testing.T) {
 	next, ok := check["next_attempt_id"].(string)
 	if !ok || next == job.Attempt || !domain.ValidRequestKey(next) || check["checked_by"] != "owner" || check["stopped_evidence"] != args[5] {
 		t.Fatal(check)
+	}
+
+	db, err := pgx.Connect(t.Context(), f.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close(t.Context())
+
+	// Exercise the insert used by dispatchers built before retry reservations.
+	_, err = db.Exec(t.Context(), `INSERT INTO bean_runs(revision,input_body,input_digest)
+		SELECT revision,input_body,input_digest FROM bean_runs WHERE id=$1`, job.Run)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "55000" {
+		t.Fatalf("reservation allowed another run from a legacy dispatcher: %v", err)
 	}
 	f.stop()
 	f.start()
