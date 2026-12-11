@@ -34,6 +34,9 @@ func New(s *postgres.Store, owner, main, worker string, host *project.Host) (htt
 		h.keys["worker"] = sha256.Sum256([]byte(worker))
 	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/pairings", h.auth(201, h.pairDevice))
+	mux.HandleFunc("POST /v1/pairings/redeem", h.redeemDevice)
+	mux.HandleFunc("POST /v1/devices/{id}/revoke", h.auth(200, h.revokeDevice))
 	mux.HandleFunc("POST /v1/plans/ledger/revisions", h.auth(201, h.draft))
 	mux.HandleFunc("GET /v1/plans/ledger/revisions/{rev}", h.auth(200, h.plan))
 	mux.HandleFunc("POST /v1/plans/ledger/revisions/{rev}/approve", h.auth(200, h.approve))
@@ -74,9 +77,24 @@ func (h handler) auth(success int, fn action) http.HandlerFunc {
 }
 func (h handler) route(success int, worker bool, fn action) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		values := r.Header.Values("Authorization")
+		if len(values) != 1 {
+			jsonReply(w, 401, map[string]string{"error": "unauthenticated"})
+			return
+		}
 		actor := ""
-		if ok {
+		if ticket, ok := strings.CutPrefix(values[0], "Device "); ok {
+			identity, err := h.store.Device(r.Context(), ticket)
+			if err == domain.InvalidDeviceTicket {
+				jsonReply(w, 401, map[string]string{"error": string(domain.InvalidDeviceTicket)})
+				return
+			}
+			if err != nil || identity.Thread != domain.Thread || identity.Role != "worker" || !domain.ValidRequestKey(identity.Device) {
+				jsonReply(w, 501, map[string]string{"error": string(domain.Unavailable)})
+				return
+			}
+			actor = "worker"
+		} else if token, ok := strings.CutPrefix(values[0], "Bearer "); ok {
 			sum := sha256.Sum256([]byte(token))
 			for name, key := range h.keys {
 				if subtle.ConstantTimeCompare(sum[:], key[:]) == 1 {
@@ -105,7 +123,7 @@ func (h handler) route(success int, worker bool, fn action) http.HandlerFunc {
 					code = 403
 				case domain.Missing:
 					code = 404
-				case domain.Unapproved, domain.Stale, domain.Pending, domain.Changed, domain.WrongState, domain.BadArtifact, domain.KeyConflict, domain.WrongAttempt, domain.KnowledgeBudget:
+				case domain.AlreadyPaired, domain.Unapproved, domain.Stale, domain.Pending, domain.Changed, domain.WrongState, domain.BadArtifact, domain.KeyConflict, domain.WrongAttempt, domain.KnowledgeBudget:
 					code = 409
 				case domain.Unavailable:
 					code = 501
