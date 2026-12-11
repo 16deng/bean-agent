@@ -62,6 +62,7 @@ func prepareGitWorktree(root, commit, parent string, selection *GitWorktreeFile,
 	if string(top) != root+"\n" {
 		return "", errors.New("source must be the worktree root")
 	}
+	var commonDir string
 	for _, flag := range []string{"--git-common-dir", "--absolute-git-dir"} {
 		out, e := git("rev-parse", "--path-format=absolute", flag)
 		if e != nil {
@@ -73,6 +74,9 @@ func prepareGitWorktree(root, commit, parent string, selection *GitWorktreeFile,
 		}
 		if !gitWTOutside(admin, parent) {
 			return "", errors.New("destination parent is inside Git administration")
+		}
+		if flag == "--git-common-dir" {
+			commonDir = admin
 		}
 	}
 	if !gitWTOutside(root, parent) {
@@ -140,7 +144,7 @@ func prepareGitWorktree(root, commit, parent string, selection *GitWorktreeFile,
 			// An interrupted add can leave a registration. Remove only this
 			// exact worktree, never run a repository-wide prune. If Git cannot
 			// confirm removal, retain the private directory for the operator.
-			if _, e := git("worktree", "remove", "--force", "--", target); e != nil {
+			if e := removeGitWorktree(root, commonDir, target); e != nil {
 				if added || !errors.Is(err, os.ErrExist) {
 					err = errors.Join(err, fmt.Errorf("retained %s: %w", dir, e))
 				}
@@ -157,8 +161,11 @@ func prepareGitWorktree(root, commit, parent string, selection *GitWorktreeFile,
 		}
 		return "", e
 	}
-	attempted = true
-	if _, err = git("worktree", "add", "--detach", "--no-checkout", "--", target, commit); err != nil {
+	if err = WithGitWorktreeRegistration(context.Background(), commonDir, func() error {
+		attempted = true
+		_, err := git("worktree", "add", "--detach", "--no-checkout", "--", target, commit)
+		return err
+	}); err != nil {
 		return "", err
 	}
 	added = true
@@ -168,6 +175,13 @@ func prepareGitWorktree(root, commit, parent string, selection *GitWorktreeFile,
 		}
 	}
 	return target, nil
+}
+
+func removeGitWorktree(root, commonDir, checkout string) error {
+	return WithGitWorktreeRegistration(context.Background(), commonDir, func() error {
+		_, err := gitWTRun(root, "", nil, "worktree", "remove", "--force", "--", checkout)
+		return err
+	})
 }
 
 // Use system Git with no inherited Git environment. For standalone apply,
