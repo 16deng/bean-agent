@@ -145,11 +145,11 @@ func Run(parent context.Context, o Options) (report Report, err error) {
 	if e := plan.Authorizes(o.Selection); e != nil {
 		return report, e
 	}
-	if plan.Spec.Validate() != nil || plan.Spec.Operation != coding.Operation || plan.Spec.Acceptor != "main" || plan.Spec.Digest() != o.Selection.Digest {
-		return report, domain.Denied
-	}
 	if !plan.KnowledgeManifest.Matches(plan.Spec.ManifestHash) {
 		return report, domain.BadArtifact
+	}
+	if plan.Spec.Validate() != nil || plan.Spec.Operation != coding.Operation || plan.Spec.Acceptor != "main" || plan.Spec.Digest() != o.Selection.Digest {
+		return report, domain.Denied
 	}
 	if ref := plan.KnowledgeSource; ref != nil && (ref.Validate() != nil || ref.Digest != plan.Spec.KnowledgeHash) {
 		return report, domain.BadArtifact
