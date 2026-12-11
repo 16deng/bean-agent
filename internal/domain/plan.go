@@ -38,22 +38,30 @@ type Spec struct {
 	Goal          string `json:"goal,omitempty"`
 	Suite         string `json:"test_suite_sha256,omitempty"`
 	KnowledgeHash string `json:"knowledge_sha256,omitempty"`
+	ManifestHash  string `json:"knowledge_manifest_sha256,omitempty"`
 	Reviewer      string `json:"reviewer,omitempty"`
+	Follow        string `json:"follow,omitempty"`
 }
 
 func (s Spec) Validate() error {
+	if s.Follow != "" && (s.Follow != FollowVerifyDeliveredOnce || s.Operation != FirstLine || s.Output != VersionPath) {
+		return Invalid
+	}
 	if s.Operation == coding.Operation {
 		base := CodingSpec(s.Acceptor)
 		base.KnowledgeHash = s.KnowledgeHash
+		base.ManifestHash = s.ManifestHash
 		if s.Reviewer == "owner" && s.Acceptor == "main" {
 			base.Reviewer = s.Reviewer
 		}
-		if s == base && (s.Acceptor == "main" || s.Acceptor == "owner") && (s.KnowledgeHash == "" || ValidDigest(s.KnowledgeHash)) {
+		if s == base && (s.Acceptor == "main" || s.Acceptor == "owner") &&
+			(s.KnowledgeHash == "" || ValidDigest(s.KnowledgeHash)) &&
+			(s.ManifestHash == "" || (s.KnowledgeHash == "" && ValidDigest(s.ManifestHash))) {
 			return nil
 		}
 		return Invalid
 	}
-	if s.Goal != "" || s.Suite != "" || s.KnowledgeHash != "" || s.Reviewer != "" {
+	if s.Goal != "" || s.Suite != "" || s.KnowledgeHash != "" || s.ManifestHash != "" || s.Reviewer != "" {
 		return Invalid
 	}
 	if s.Output != "" && s.Output != VersionPath {
@@ -79,13 +87,15 @@ func ValidDigest(s string) bool {
 }
 
 type Plan struct {
-	Revision      int        `json:"revision"`
-	Digest        string     `json:"sha256"`
-	Spec          Spec       `json:"spec"`
-	ApprovedBy    *string    `json:"approved_by"`
-	ApprovedAt    *time.Time `json:"approved_at"`
-	Active        bool       `json:"active"`
-	KnowledgeText string     `json:"knowledge_text,omitempty"`
+	Revision          int                     `json:"revision"`
+	Digest            string                  `json:"sha256"`
+	Spec              Spec                    `json:"spec"`
+	ApprovedBy        *string                 `json:"approved_by"`
+	ApprovedAt        *time.Time              `json:"approved_at"`
+	Active            bool                    `json:"active"`
+	KnowledgeText     string                  `json:"knowledge_text,omitempty"`
+	KnowledgeSource   *ProjectMarkdownReceipt `json:"knowledge_source,omitempty"`
+	KnowledgeManifest *KnowledgeManifest      `json:"knowledge_manifest,omitempty"`
 }
 type Selection struct {
 	Revision int    `json:"revision"`

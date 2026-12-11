@@ -28,6 +28,18 @@ func (c Client) Call(ctx context.Context, method, path string, body any) (json.R
 }
 
 func (c Client) call(ctx context.Context, method, path string, body any, wantStatus int) (json.RawMessage, error) {
+	return c.response(ctx, method, path, body, wantStatus, nil)
+}
+
+func (c Client) response(ctx context.Context, method, path string, body any, wantStatus int, status *int) (json.RawMessage, error) {
+	return c.request(ctx, method, path, body, wantStatus, "Bearer "+c.Token, true, status)
+}
+
+type replyStatus int
+
+func (s replyStatus) Error() string { return fmt.Sprintf("BeanAgent returned HTTP %d", int(s)) }
+
+func (c Client) request(ctx context.Context, method, path string, body any, wantStatus int, authorization string, exposeFault bool, status *int) (json.RawMessage, error) {
 	timeout := 10 * time.Second
 	if (method == "POST" || method == "PUT") && strings.HasPrefix(path, "/v1/runs/") && strings.HasSuffix(path, "/complete") {
 		timeout = 160 * time.Second
@@ -44,13 +56,21 @@ func (c Client) call(ctx context.Context, method, path string, body any, wantSta
 	if e != nil {
 		return nil, e
 	}
-	req.Header.Set("Authorization", "Bearer "+c.Token)
+	if authorization != "" {
+		req.Header.Set("Authorization", authorization)
+	}
 	req.Header.Set("Content-Type", "application/json")
 	res, e := httpClient.Do(req)
 	if e != nil {
 		return nil, ErrNoReply
 	}
 	defer res.Body.Close()
+	if status != nil {
+		*status = res.StatusCode
+	}
+	if !exposeFault && res.StatusCode/100 != 2 {
+		return nil, replyStatus(res.StatusCode)
+	}
 	raw, e := io.ReadAll(io.LimitReader(res.Body, maxReply+1))
 	if res.StatusCode/100 != 2 {
 		if e != nil || len(raw) > maxReply {
@@ -75,6 +95,10 @@ func (c Client) call(ctx context.Context, method, path string, body any, wantSta
 
 // A receipt must carry each specified field exactly once and nothing else.
 func exactFields(raw []byte, fields map[string]any) bool {
+	return receiptFields(raw, fields, nil)
+}
+
+func receiptFields(raw []byte, required, optional map[string]any) bool {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	tok, err := dec.Token()
 	if err != nil || tok != json.Delim('{') {
@@ -83,14 +107,18 @@ func exactFields(raw []byte, fields map[string]any) bool {
 	for dec.More() {
 		k, err := dec.Token()
 		name, isString := k.(string)
-		v, exists := fields[name]
+		v, exists := required[name]
+		if !exists {
+			v, exists = optional[name]
+		}
 		if err != nil || !isString || !exists || dec.Decode(v) != nil {
 			return false
 		}
-		delete(fields, name)
+		delete(required, name)
+		delete(optional, name)
 	}
 	tok, err = dec.Token()
-	if len(fields) != 0 || err != nil || tok != json.Delim('}') {
+	if len(required) != 0 || err != nil || tok != json.Delim('}') {
 		return false
 	}
 	_, err = dec.Token()
@@ -105,12 +133,16 @@ func queued(raw []byte, sel domain.Selection) (d domain.Delivery, ok bool) {
 }
 
 // Report submits existing bytes once. On error the caller keeps its local copy.
-func (c Client) Report(ctx context.Context, run int, attempt, hash string, code []byte) (r domain.ResultReceipt, err error) {
+func (c Client) Report(ctx context.Context, run int, attempt, hash string, code []byte) (domain.ResultReceipt, error) {
+	return report(ctx, c.call, run, attempt, hash, code)
+}
+
+func report(ctx context.Context, call func(context.Context, string, string, any, int) (json.RawMessage, error), run int, attempt, hash string, code []byte) (r domain.ResultReceipt, err error) {
 	if run < 1 || !domain.ValidRequestKey(attempt) || len(code) == 0 || len(code) > domain.MaxReport || domain.Hash(code) != hash {
 		return r, domain.Invalid
 	}
 	path := fmt.Sprintf("/v1/runs/%d/attempts/%s/complete", run, attempt)
-	raw, err := c.call(ctx, "PUT", path, map[string]any{"candidate": code, "sha256": hash}, http.StatusOK)
+	raw, err := call(ctx, "PUT", path, map[string]any{"candidate": code, "sha256": hash}, http.StatusOK)
 	if err != nil {
 		return r, err
 	}
@@ -168,4 +200,14 @@ func (c Client) Value(ctx context.Context, method, path string, body, out any) e
 		return e
 	}
 	return json.Unmarshal(b, out)
+}
+
+// DeliveryPath is the ledger inspection endpoint for the given run.
+func DeliveryPath(run int) string {
+	return fmt.Sprintf("/v1/threads/%s/deliveries/%d", domain.Thread, run)
+}
+
+// ReadDelivery gets a complete, successful reply from the inspection endpoint.
+func (c Client) ReadDelivery(ctx context.Context, run int) (json.RawMessage, error) {
+	return c.call(ctx, http.MethodGet, DeliveryPath(run), nil, http.StatusOK)
 }

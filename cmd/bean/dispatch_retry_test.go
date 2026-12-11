@@ -13,6 +13,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/16deng/bean-agent/internal/client"
+	"github.com/16deng/bean-agent/internal/domain"
 )
 
 // The control service has finished committing before the proxy sees its 200.
@@ -28,13 +31,13 @@ func loseFirstDispatchReply(t *testing.T, addr string) *droppedReply {
 	return loseFirstReply(t, addr, func(path string) bool { return strings.HasPrefix(path, "/v1/threads/ledger/run-requests/") })
 }
 
-func loseFirstResultReply(t *testing.T, addr string, beforeDrop ...func([]byte)) *droppedReply {
+func loseFirstResultReply(t *testing.T, addr string, observe ...func([]byte)) *droppedReply {
 	return loseFirstReply(t, addr, func(path string) bool {
 		return strings.HasPrefix(path, "/v1/runs/") && strings.HasSuffix(path, "/complete")
-	}, beforeDrop...)
+	}, observe...)
 }
 
-func loseFirstReply(t *testing.T, addr string, match func(string) bool, beforeDrop ...func([]byte)) *droppedReply {
+func loseFirstReply(t *testing.T, addr string, match func(string) bool, observe ...func([]byte)) *droppedReply {
 	t.Helper()
 	trace := &droppedReply{}
 	dst := &url.URL{Scheme: "http", Host: addr}
@@ -53,10 +56,10 @@ func loseFirstReply(t *testing.T, addr string, match func(string) bool, beforeDr
 		defer trace.mu.Unlock()
 		trace.paths = append(trace.paths, r.Request.URL.Path)
 		trace.bodies = append(trace.bodies, b)
+		for _, check := range observe {
+			check(b)
+		}
 		if len(trace.bodies) == 1 {
-			for _, observe := range beforeDrop {
-				observe(b)
-			}
 			return drop
 		}
 		r.Body = io.NopCloser(bytes.NewReader(b))
@@ -92,8 +95,26 @@ func TestCLIResendsCodingDispatch(t *testing.T) {
 	local := *f
 	local.addr = loss.addr
 	d := local.call(f.main, "", "delegate", "1", sel.Digest, "--key", "march-fix")
+	local.call(f.main, "idempotency_conflict", "delegate", "1", domain.Hash(nil), "--key", "march-fix")
 	loss.check(t, "march-fix")
 	if d["run_id"] != 1.0 || f.call(f.main, "", "status")["run_count"] != 1.0 {
 		t.Fatal("queue receipt disagrees with stored tasks", d)
 	}
+	page, err := (client.Client{Addr: f.addr, Token: f.main}).Events(t.Context(), 0)
+	if err != nil || page.Thread != domain.Thread || page.More {
+		t.Fatalf("cannot verify the queue in the original discussion: %+v %v", page, err)
+	}
+	queued := 0
+	for _, ev := range page.Events {
+		if ev.Kind == "queued" {
+			if ev.Run != 1 || ev.Revision != sel.Revision {
+				t.Fatalf("queue event disagrees with receipt: %+v", ev)
+			}
+			queued++
+		}
+	}
+	if queued != 1 {
+		t.Fatalf("expected one queue event, got %d: %+v", queued, page.Events)
+	}
+	t.Logf("ledger Run 1, queue events=%d; changed digest with same key: idempotency_conflict", queued)
 }

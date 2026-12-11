@@ -3,6 +3,7 @@
 package outbox
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -21,7 +22,14 @@ type Pending struct {
 	Hash string
 	Code []byte
 }
-type Box struct{ files *project.Host }
+type copyStore interface {
+	Close() error
+	SaveCopy(string, []byte) error
+	ReadCopy(string) ([]byte, error)
+	RemoveCopy(string, []byte) error
+}
+
+type Box struct{ files copyStore }
 
 func Open(dir string) (*Box, error) {
 	if !filepath.IsAbs(dir) {
@@ -61,7 +69,10 @@ func (b *Box) Save(k Key, code []byte) (Pending, error) {
 	if err = b.files.SaveCopy(dir+"/candidate.go", code); err != nil {
 		return Pending{}, err
 	}
-	return b.Load(k)
+	// SaveCopy checks existing bytes and syncs each published file. A
+	// subsequent read can fail even after the copy is durable. Resend
+	// reads and validates the on-disk copy before contacting control.
+	return Pending{Key: k, Hash: hash, Code: bytes.Clone(code)}, nil
 }
 func (b *Box) Load(k Key) (Pending, error) {
 	dir, err := k.dir()

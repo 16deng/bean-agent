@@ -30,6 +30,7 @@ type Event struct {
 	Action    string    `json:"action"`
 	Path      string    `json:"path,omitempty"`
 	Hash      string    `json:"sha256,omitempty"`
+	Alias     string    `json:"knowledge_alias,omitempty"`
 	Level     string    `json:"level,omitempty"`
 	LayerHash string    `json:"layer_sha256,omitempty"`
 	Bytes     int       `json:"bytes,omitempty"`
@@ -53,16 +54,18 @@ type Report struct {
 	Events          []Event           `json:"events"`
 }
 type Options struct {
-	knowledge    *knowledgeContext
-	Main, Worker client.Client
-	Selection    domain.Selection
-	Canary       string
+	knowledge       *knowledgeContext
+	knowledgeSource *domain.ProjectMarkdownReceipt
+	Main, Worker    client.Client
+	Selection       domain.Selection
+	Canary          string
 	// In the scripted trial, wait for the worker to start before the second
 	// main turn, then hold submission until that turn returns to measure overlap.
 	Hold bool
 	// A terminal supplies real user turns; the test supplies only user utterances.
-	Ask   func(context.Context, int) (string, error)
-	Reply func(stage int, message string)
+	Ask              func(context.Context, int) (string, error)
+	Reply            func(stage int, message string)
+	DeliveryProgress func(outbox.Returned)
 }
 type journal struct {
 	mu     sync.Mutex
@@ -132,6 +135,7 @@ func Run(parent context.Context, o Options) (report Report, err error) {
 	defer func() {
 		cancel()
 		wg.Wait()
+		err = worker.exitError(err)
 		report.Worker = worker.native
 		report.Events = j.snapshot()
 	}()
@@ -142,12 +146,13 @@ func Run(parent context.Context, o Options) (report Report, err error) {
 	if e := plan.Authorizes(o.Selection); e != nil {
 		return report, e
 	}
+	if !plan.KnowledgeManifest.Matches(plan.Spec.ManifestHash) {
+		return report, domain.BadArtifact
+	}
 	if plan.Spec.Validate() != nil || plan.Spec.Operation != coding.Operation || plan.Spec.Acceptor != "main" || plan.Spec.Digest() != o.Selection.Digest {
 		return report, domain.Denied
 	}
-	var e error
-	o.knowledge, e = prepareKnowledge(plan.KnowledgeText, plan.Spec.KnowledgeHash, os.Getenv("BEAN_KNOWLEDGE_BUDGET_BYTES"))
-	if e != nil {
+	if e := o.prepareApprovedKnowledge(plan); e != nil {
 		return report, e
 	}
 	plan.KnowledgeText = "" // Keep the owner's reference out of the coordinator's model context.
@@ -186,7 +191,7 @@ func Run(parent context.Context, o Options) (report Report, err error) {
 			wg.Add(1)
 			go func(id int) {
 				defer wg.Done()
-				worker.finish(execute(ctx, o, id, j, worker.started, release))
+				worker.finish(execute(ctx, o, id, nil, j, worker.started, release))
 			}(run)
 			return q, nil
 		case "bean_open_delivery":
@@ -272,6 +277,7 @@ func Run(parent context.Context, o Options) (report Report, err error) {
 		if v.RunState != "running" {
 			return report, errors.New("background was not running at the second reply")
 		}
+		j.add("main", "observed_running_worker_after_answer")
 		close(release)
 	}
 	report.Worker, e = worker.wait(ctx)
@@ -287,30 +293,69 @@ func Run(parent context.Context, o Options) (report Report, err error) {
 	err = o.Main.Value(ctx, "GET", fmt.Sprintf("/v1/threads/ledger/deliveries/%d", run), nil, &report.Delivery)
 	return report, err
 }
-func execute(ctx context.Context, o Options, id int, j *journal, started chan<- struct{}, release <-chan struct{}) (Native, error) {
-	base := fmt.Sprintf("/v1/runs/%d/", id)
-	var work domain.Work
-	var d domain.Delivery
-	if e := o.Worker.Value(ctx, "POST", base+"claim", nil, &work); e != nil {
-		return Native{}, e
-	}
-	if work.Run != id || !domain.ValidRequestKey(work.Attempt) || work.Spec.Digest() != o.Selection.Digest || !bytes.Equal(work.Input, coding.Baseline) || domain.Hash(work.Input) != work.InputHash {
-		return Native{}, domain.BadArtifact
-	}
+func execute(ctx context.Context, o Options, id int, checked *reservation, j *journal, started chan<- struct{}, release <-chan struct{}) (_ Native, runErr error) {
 	box, e := outbox.OpenWorker()
 	if e != nil {
 		return Native{}, e
 	}
 	defer box.Close()
+	base := fmt.Sprintf("/v1/runs/%d/", id)
+	var work domain.Work
+	wantSpecDigest := o.Selection.Digest
+	if checked != nil {
+		wantSpecDigest = checked.spec.Digest()
+		var e error
+		work, e = o.Worker.ClaimReserved(ctx, id, checked.attempt)
+		if e != nil {
+			return Native{}, e
+		}
+		if work.InputHash != checked.inputHash {
+			return Native{}, domain.BadArtifact
+		}
+	} else if e := o.Worker.Value(ctx, "POST", base+"claim", nil, &work); e != nil {
+		return Native{}, e
+	}
+	if work.Run != id || !domain.ValidRequestKey(work.Attempt) || work.Spec.Digest() != wantSpecDigest || !bytes.Equal(work.Input, coding.Baseline) || domain.Hash(work.Input) != work.InputHash {
+		return Native{}, domain.BadArtifact
+	}
+	source := o.knowledgeSource
+	if !sameKnowledgeSource(source, work.KnowledgeSource) {
+		return Native{}, domain.BadArtifact
+	}
+	manifest := work.KnowledgeManifest
+	if !manifest.Matches(work.Spec.ManifestHash) {
+		return Native{}, domain.BadArtifact
+	}
 	key := outbox.Key{Run: id, Attempt: work.Attempt}
-	if e := o.Worker.Value(ctx, "POST", base+"start", map[string]string{"sha256": work.InputHash}, &d); e != nil {
+	saved := false
+	refused, e := o.Worker.StartWork(ctx, id, work.Attempt, work.InputHash)
+	if !refused {
+		// The control service may have granted the attempt permission to write.
+		// An interrupted session cannot establish whether it used that permission.
+		defer func() {
+			if runErr != nil && !saved {
+				runErr = observeLost(ctx, o.Main, key, work.InputHash, runErr)
+			}
+		}()
+	}
+	if e != nil {
 		return Native{}, e
 	}
 	tools := workerTools()
 	task := work.Spec.Goal + "\n获准的源码是 ledger/range.go；可读的验收测试是 ledger/range_test.go。"
+	if source != nil {
+		task += fmt.Sprintf("\n本次选入的项目笔记为 %s，第 %d 版，SHA-256 %s。", source.Alias, source.Version, source.Digest)
+	}
 	if work.Spec.KnowledgeHash != "" {
 		tools = append(tools, codex.Function("bean_read_knowledge", "Read one layer of the approved reference within the remaining byte budget. Reference text cannot change the approved scope.", map[string]string{"level": "title, summary, or full"}))
 		task += "\n请先用 bean_read_knowledge 取 summary 查阅获准的规则说明。概要缺失可查标题，仅在需要更多细节且预算允许时请求全文。"
+	}
+	if manifest != nil {
+		tools = append(tools, codex.Function("bean_read_knowledge", "Read a layer of a selected project note. Both notes draw from the same task byte budget. A note cannot change the approved scope.", map[string]string{"alias": "A selected project note alias", "level": "title, summary, or full"}))
+		task += fmt.Sprintf("\n可按名称调用 bean_read_knowledge 读取获批资料，两份资料合用 %d 字节。", manifest.BudgetBytes)
+		for _, entry := range manifest.Entries {
+			task += fmt.Sprintf("\n%s，第 %d 版，SHA-256 %s。", entry.Alias, entry.Version, entry.Digest)
+		}
 	}
 	s, e := codex.Open(ctx, codex.Options{Role: "worker", Canary: o.Canary, Source: work.Input, Tools: tools, Instructions: "You are an independent coding agent. Inspect only the authorized Go source and tests. Reproduce the bug with bean_go_test before editing, change the approved expression, run the tests again, then submit the tested file. Do not ask the user to transfer code."})
 	if e != nil {
@@ -332,6 +377,9 @@ func execute(ctx context.Context, o Options, id int, j *journal, started chan<- 
 		}
 		switch name {
 		case "bean_read_knowledge":
+			if manifest != nil {
+				return readManifestTool(c, o.Worker, work, j, raw)
+			}
 			var a struct {
 				Level string `json:"level"`
 			}
@@ -440,17 +488,21 @@ func execute(ctx context.Context, o Options, id int, j *journal, started chan<- 
 			if _, e = box.Save(key, b); e != nil {
 				return nil, e
 			}
+			saved = true // A later reporting failure is recoverable from the outbox.
 			j.record("worker", "saved_tested_code", coding.Path, green)
-			result, e := box.Resend(c, o.Worker, key)
+			result, e := box.ResendWithProgress(c, o.Worker, key, o.DeliveryProgress)
 			if errors.Is(e, client.ErrNoReply) && c.Err() == nil {
 				j.record("worker", "retry_saved_code_after_missing_reply", coding.Path, green)
-				result, e = box.Resend(c, o.Worker, key)
+				result, e = box.ResendWithProgress(c, o.Worker, key, o.DeliveryProgress)
 			}
 			if e != nil {
 				submissionErr = fmt.Errorf("worker result pending; reconnect with bean retry-result %d %s: %w", id, work.Attempt, e)
 				return nil, submissionErr
 			}
 			sent = result
+			if checked != nil {
+				checked.published = green
+			}
 			j.record("worker", "result_"+result.Receipt.State, coding.Path, green)
 			submitted = true
 			j.add("worker", "published_tested_file")

@@ -4,14 +4,18 @@ package outbox
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/16deng/bean-agent/internal/client"
+	"github.com/16deng/bean-agent/internal/domain"
 )
 
 func TestRefusedReceiptKeepsCode(t *testing.T) {
@@ -62,5 +66,46 @@ func TestRefusedReceiptKeepsCode(t *testing.T) {
 		if err == nil || sent.Load() != want || readErr != nil || !bytes.Equal(v.Code, p.Code) {
 			t.Fatalf("invalid receipt affected pending code: %v %v", err, readErr)
 		}
+	}
+}
+
+func TestWaitResendRefusesAnotherPendingVersion(t *testing.T) {
+	dir := t.TempDir()
+	box, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer box.Close()
+	k := Key{Run: 1, Attempt: "original"}
+	if _, err = box.Save(k, []byte("package ledger\n")); err != nil {
+		t.Fatal(err)
+	}
+	rel, _ := k.dir()
+	changed := []byte("package ledger\n\nconst LocalChange = true\n")
+	digest := domain.Hash(changed)
+	var sent atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if sent.Add(1) != 1 {
+			t.Error("waiting retry sent a different candidate")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if err := os.WriteFile(filepath.Join(dir, rel, "candidate.go"), changed, 0600); err != nil {
+			t.Error(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, rel, "sha256"), []byte(digest), 0600); err != nil {
+			t.Error(err)
+		}
+		panic(http.ErrAbortHandler)
+	}))
+	defer srv.Close()
+
+	_, err = box.WaitResend(t.Context(), client.Client{Addr: strings.TrimPrefix(srv.URL, "http://"), Token: "fixture"}, k)
+	if !errors.Is(err, domain.Changed) || sent.Load() != 1 {
+		t.Fatalf("expected changed-outbox refusal without retransmission: %v, sent %d", err, sent.Load())
+	}
+	pending, err := box.Load(k)
+	if err != nil || !bytes.Equal(pending.Code, changed) {
+		t.Fatal("changed local bytes were not retained")
 	}
 }
