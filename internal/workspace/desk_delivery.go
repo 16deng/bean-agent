@@ -1,11 +1,31 @@
 package workspace
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+)
 
 type deliveryAcceptance struct {
 	issue   int
 	digest  string
 	command string
+}
+
+func (a deliveryAcceptance) confirmationScreen(columns, height int, notice string) (string, bool) {
+	width := max(1, columns-1)
+	lines := detailLines(fmt.Sprintf("Accept delivery #%d?", a.issue), width)
+	lines = append(lines, detailLines(a.digest, width)...)
+	actions := detailLines("y Confirm  n Cancel", width)
+	spare := height - len(lines) - len(actions)
+	if columns < 2 || spare < 0 {
+		return "Resize to confirm\nn Cancel", false
+	}
+	if notice != "" && spare > 0 {
+		feedback := detailLines(notice, width)
+		lines = append(lines, feedback[:min(spare, len(feedback))]...)
+	}
+	return strings.Join(append(lines, actions...), "\n"), true
 }
 
 func (s Store) openDeskDetail(item row) (string, *deliveryAcceptance) {

@@ -128,10 +128,13 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 			reply = send.replyLines(columns, received != nil)
 		}
 		var screen, viewDetail string
+		var canConfirm bool
 		if composer != nil && composer.issue != 0 {
 			screen = composer.renderIssue(columns, height, notice)
 		} else if composer != nil {
 			screen = renderDiscussionComposer(composer.draft, state.Config.Main, state.Discussion, columns, height, notice, reply)
+		} else if acceptance != nil && acceptance.command != "" {
+			screen, canConfirm = acceptance.confirmationScreen(columns, height, notice)
 		} else {
 			viewDetail = detail
 			viewOffset, heading, footer := offset, "", ""
@@ -148,11 +151,6 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 			if acceptance != nil {
 				heading = fmt.Sprintf("#%d Delivery", acceptance.issue)
 				footer = "↑↓ Read  a Accept  q Back"
-				if acceptance.command != "" {
-					heading = fmt.Sprintf("Accept delivery #%d?", acceptance.issue)
-					viewDetail, viewOffset = acceptance.digest+"\n\nRecord acceptance for this tested delivery.", 0
-					footer = "y Confirm  n Cancel"
-				}
 			}
 			if footer == "" {
 				screen = renderDesk(state, issue, items, columns, height, page, selected, viewOffset, viewDetail, notice, reply)
@@ -303,7 +301,12 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 			if acceptance != nil && acceptance.command != "" {
 				switch event.key.value {
 				case 'y':
-					err := s.recordDeliveryAcceptance(acceptance.issue, acceptance.digest, acceptance.command, true)
+					// A resize may have arrived since the last painted frame.
+					currentColumns, currentHeight, err := term.GetSize(int(out.Fd()))
+					if !canConfirm || err != nil || columns != currentColumns || height != currentHeight {
+						break
+					}
+					err = s.recordDeliveryAcceptance(acceptance.issue, acceptance.digest, acceptance.command, true)
 					switch {
 					case err == nil || errors.Is(err, errDiscussionAlreadyReceived):
 						notice = fmt.Sprintf("Accepted delivery #%d", acceptance.issue)

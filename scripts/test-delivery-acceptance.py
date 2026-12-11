@@ -63,7 +63,8 @@ def run(binary, root, columns):
     ledger["issues"] = [first, second]
     write_state(file, ledger)
 
-    with terminal([*cli, "desk"], env, columns, repo) as (_, expect, send, leave):
+    controls = {}
+    with terminal([*cli, "desk"], env, columns, repo, controls=controls) as (_, expect, send, leave):
         expect("Talk to lead")
         ledger = await_json(file, lambda value: "accepted" in value["issues"][1])
         original = file.read_bytes()
@@ -80,6 +81,21 @@ def run(binary, root, columns):
         send("a")
         expect("Accept delivery #2?")
         expect(second["final"][:16])
+        expect("y Confirm  n Cancel")
+        controls["resize"](22, 8)
+        digest = second["final"]
+        split_digest = "\n".join(digest[start:start + 21] for start in range(0, len(digest), 21))
+        expect("y Confirm  n Cancel", visible=("Accept delivery #2?", "\n" + split_digest + "\n"))
+        controls["resize"](22, 4)
+        expect("n Cancel", visible=("Resize to confirm",), hidden=("y Confirm",))
+        send("yn")
+        expect("#2 Delivery")
+        controls["resize"](columns, 20 if columns == 40 else 24)
+        expect("+old patch", absent=(second["final"][:16],))
+        expect("a Accept")
+        assert file.read_bytes() == original
+
+        send("a")
         expect("y Confirm  n Cancel")
         send(b"\x1b[200~y\x1b[201~n")
         expect("+old patch", absent=(second["final"][:16],))
@@ -142,7 +158,8 @@ def run(binary, root, columns):
         leave()
     assert file.read_bytes() == recorded
     assert (repo / "README.md").read_text() == "original tracked bytes\n"
-    print(json.dumps({"columns": columns, "cancel_preserves_view": True, "stale_refused": True,
+    print(json.dumps({"columns": columns, "complete_digest_at_22x8": True, "confirm_blocked_at_22x4": True,
+                      "cancel_preserves_view": True, "stale_refused": True,
                       "failed_tests_refused": True, "recorded_receipts": len(receipts)}))
 
 
