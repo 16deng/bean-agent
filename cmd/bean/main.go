@@ -19,7 +19,6 @@ import (
 	"github.com/16deng/bean-agent/internal/domain"
 	fixed "github.com/16deng/bean-agent/internal/fixture"
 	"github.com/16deng/bean-agent/internal/mcp"
-	"github.com/16deng/bean-agent/internal/outbox"
 	"github.com/16deng/bean-agent/internal/project"
 	"github.com/16deng/bean-agent/internal/store/postgres"
 	"github.com/16deng/bean-agent/internal/terminal"
@@ -95,23 +94,8 @@ func run(args []string) error {
 		}
 		return workbench.TUI(c)
 	}
-	if args[0] == "retry-result" && len(args) == 3 {
-		id, err := postgres.Revision(args[1])
-		if err != nil {
-			return err
-		}
-		b, err := outbox.OpenWorker()
-		if err != nil {
-			return err
-		}
-		defer b.Close()
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-		defer cancel()
-		v, err := b.Resend(ctx, c, outbox.Key{Run: id, Attempt: args[2]})
-		if err != nil {
-			return err
-		}
-		return json.NewEncoder(os.Stdout).Encode(v)
+	if args[0] == "retry-result" {
+		return retryResult(c, args[1:], os.Stdout)
 	}
 	if args[0] == "live-code" || args[0] == "resume-code" {
 		return liveCode(args, c)
@@ -506,4 +490,4 @@ func serve(a string) error {
 	return e
 }
 
-const clientUsage = usage + " | mcp | resume-code RUN NEXT_ATTEMPT | open-late RUN OLD_ATTEMPT SHA256 | list-late RUN OLD_ATTEMPT [AFTER_SHA256] | retry-result RUN ATTEMPT | retry-checked RUN ATTEMPT INPUT_SHA --stopped EVIDENCE | send-inputs RUN ATTEMPT | receive-inputs RUN ATTEMPT | " + projectMarkdownUsage + " | " + deviceUsage
+const clientUsage = usage + " | mcp | resume-code RUN NEXT_ATTEMPT | open-late RUN OLD_ATTEMPT SHA256 | list-late RUN OLD_ATTEMPT [AFTER_SHA256] | retry-result RUN ATTEMPT [--wait] | retry-checked RUN ATTEMPT INPUT_SHA --stopped EVIDENCE | send-inputs RUN ATTEMPT | receive-inputs RUN ATTEMPT | " + projectMarkdownUsage + " | " + deviceUsage
