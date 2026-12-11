@@ -10,7 +10,8 @@ import (
 )
 
 func TestNativeSessionsKeepControlCredentialsOutOfTheirEnvironment(t *testing.T) {
-	controlKeys := []string{"BEAN_TOKEN", "BEAN_OWNER_TOKEN", "BEAN_MAIN_TOKEN", "BEAN_WORKER_TOKEN", "BEAN_DEVICE_TICKET", "BEAN_DATABASE_URL"}
+	controlKeys := []string{"BEAN_TOKEN", "BEAN_OWNER_TOKEN", "BEAN_MAIN_TOKEN", "BEAN_WORKER_TOKEN",
+		"BEAN_EXECUTOR_TOKEN", "BEAN_DEVICE_TICKET", "BEAN_DATABASE_URL", "BEAN_TEST_DATABASE_URL"}
 	for _, key := range controlKeys {
 		t.Setenv(key, "synthetic-control-fixture")
 	}
