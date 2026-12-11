@@ -43,7 +43,7 @@ def _go_json(action):
 @unittest.skipUnless(os.name == "posix", "requires POSIX executable scripts")
 class PostgresGoProcessTests(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
+        tmp = tempfile.TemporaryDirectory(prefix="postgres go-")
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.child_env = {
@@ -52,8 +52,13 @@ class PostgresGoProcessTests(unittest.TestCase):
             "TMPDIR": str(self.root),
             "PYTHONDONTWRITEBYTECODE": "1",
         }
+        # Keep the interpreter's full path out of the shebang.
+        python = self.root / "bean-fake-go-python"
+        python.symlink_to(sys.executable)
         fake = self.root / "go"
-        fake.write_text(f"#!{sys.executable}\n" + FAKE_GO, encoding="utf-8")
+        fake.write_text(
+            f"#!/usr/bin/env {python.name}\n" + FAKE_GO, encoding="utf-8",
+        )
         fake.chmod(0o700)
 
     def run_runner(self, *, action="pass", go_status=0, diagnostic="", with_dsn=True):
