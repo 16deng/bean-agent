@@ -2,7 +2,6 @@
 
 import json
 import os
-import os
 from pathlib import Path
 import runpy
 import shlex
@@ -53,9 +52,12 @@ class Project:
         return subprocess.run([self.binary, *args], cwd=cwd or self.repo, env=self.env,
                               input=b"y\n", capture_output=True, timeout=5)
 
-    def interactive(self, *args, transcript=None, cwd=None):
-        return terminal([self.binary, *args], self.env, 80, cwd or self.repo, transcript=transcript,
-                        controlling=True, ready=None)
+    def interactive(self, *args, cwd=None, controlling=None):
+        # Darwin closes a controlling PTY when its session leader exits.
+        if controlling is None:
+            controlling = sys.platform == "linux"
+        return terminal([self.binary, *args], self.env, 80, cwd or self.repo,
+                        controlling=controlling, ready=None)
 
     def git_metadata(self):
         return {path.relative_to(self.repo): path.read_bytes()
@@ -98,7 +100,7 @@ def run(binary, root):
         go.assert_uninitialized(original_git)
 
     for key in ("n\r", b"\x03"):
-        with go.interactive() as (proc, expect, send, _):
+        with go.interactive(controlling=True if key == b"\x03" else None) as (proc, expect, send, _):
             expect(PROMPT)
             go.assert_uninitialized(original_git)
             send(key)
