@@ -28,7 +28,7 @@ def final_candidate(state, number, name, exit_code=0):
     file = state / "deliveries" / str(number) / "integration" / "1" / "candidate.json"
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_bytes(raw)
-    return {"number": number, "digest": plan, "approved": True,
+    return {"number": number, "digest": plan, "approved": True, "accepted": False,
             "phase": "awaiting_acceptance", "final": hashlib.sha256(raw).hexdigest()}
 
 
@@ -79,7 +79,6 @@ def run(binary, root, columns):
         expect("Talk to lead")
         if rows != 20:
             controls["resize"](columns, rows)
-        ledger = await_json(file, lambda value: "accepted" in value["issues"][1])
         original = file.read_bytes()
         send(b"\t\t\t")
         expect("Accept delivery  #2")
