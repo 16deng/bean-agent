@@ -7,6 +7,8 @@
 - owner 或 main 用 `bean native-sessions` 读取 `GET /v1/threads/ledger/native-sessions`，返回 `thread_id` 和 `sessions`，按 `ready_at`、`launch_id` 倒序取最近 50 条。超出窗口的回执不会删除；用 `bean native-sessions LAUNCH_ID` 请求 `GET /v1/threads/ledger/native-sessions/{launch_id}`，按完整 ID 读取原讨论中的单条回执。Worker 不可读写，main 不可写。
 - 非法输入返回 400，权限不足返回 403，查无该 ID 或先报 exit 返回 404，PID、CLI 或退出码冲突返回 409。拒绝不修改回执。
 
-验证命令：`sh scripts/test-postgres.sh go test -v ./cmd/bean -run '^TestNativeSessionReceipts$'`。测试使用独立 PostgreSQL schema 和固定 `/bin/sh` 子程序，覆盖真实退出、回执重放、服务重启、列表窗口及按旧 ID 精确读取。本次变更未独立运行验证。
+用下列命令在临时 PostgreSQL 中复跑。用例让固定子程序发出握手并退出，核对重复上报、错误回执、控制端重启和超过列表窗口后的精确查找。
 
-<!-- 合入锚点：internal/control/http.go 中紧接使用 h.auth(200, h.nativeSessions) 的列表 GET 注册，按相同方式注册 GET /v1/threads/ledger/native-sessions/{launch_id}，使用 h.auth(200, h.nativeSession)。cmd/bean/main.go 中修改 case "native-sessions":：零参数保留原列表 request()；一个参数先用 domain.ValidNativeLaunchID 校验，再把 "/" 加完整 ID 拼到原 GET 路径并沿用 request()；非法 ID 或多余参数返回 domain.Invalid。命令用法改为 native-sessions [LAUNCH_ID]。 -->
+```sh
+sh scripts/test-postgres.sh go test -race -count=1 -v -run '^TestNativeSessionReceipts$' ./cmd/bean
+```
