@@ -71,18 +71,19 @@ func (s *Store) ReadManifestLayer(ctx context.Context, host *project.Host, run i
 	if run < 1 || !domain.ValidRequestKey(attempt) || source.Validate() != nil || !domain.ValidKnowledgeLevel(level) {
 		return domain.KnowledgeLayer{}, domain.Invalid
 	}
-	if host == nil || host.Identity() == "" {
-		return domain.KnowledgeLayer{}, domain.Unavailable
+	root, err := projectMarkdownRoot(host)
+	if err != nil {
+		return domain.KnowledgeLayer{}, err
 	}
 	var layer domain.KnowledgeLayer
 	// Use the discussion lock shared by approvals and attempt transitions.
 	// Reading and debiting a layer happen together, even across workers.
-	_, err := s.change(ctx, run, func(tx pgx.Tx, v record) error {
+	_, err = s.change(ctx, run, func(tx pgx.Tx, v record) error {
 		m := v.KnowledgeManifest
 		if m == nil || !v.active || v.RunState != "running" || v.Attempt != attempt {
 			return domain.Missing
 		}
-		if v.boundRoot != host.Identity() {
+		if v.boundRoot != root {
 			return domain.Denied
 		}
 		entry, ok := m.Entry(source.Alias)

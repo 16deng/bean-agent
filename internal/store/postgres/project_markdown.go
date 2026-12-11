@@ -13,10 +13,25 @@ func markdownRoot(actor string, host *project.Host) (string, error) {
 	if actor != "owner" {
 		return "", domain.Denied
 	}
+	return projectMarkdownRoot(host)
+}
+
+func projectMarkdownRoot(host *project.Host) (string, error) {
 	if host == nil || host.Identity() == "" {
 		return "", domain.Unavailable
 	}
 	return host.Identity(), nil
+}
+
+func checkProjectMarkdownBinding(ctx context.Context, q queryer, root string) error {
+	var bound bool
+	if err := q.QueryRow(ctx, "SELECT EXISTS(SELECT FROM bean_thread WHERE id=$1 AND bound_root=$2)", domain.Thread, root).Scan(&bound); err != nil {
+		return err
+	}
+	if !bound {
+		return domain.Denied
+	}
+	return nil
 }
 
 func (s *Store) SaveProjectMarkdown(ctx context.Context, actor string, host *project.Host, alias string, req domain.ProjectMarkdownSave) (domain.ProjectMarkdownReceipt, error) {
@@ -105,12 +120,8 @@ func (s *Store) ProjectMarkdownHistory(ctx context.Context, actor string, host *
 		return page, domain.Invalid
 	}
 	err = pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
-		var bound bool
-		if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM bean_thread WHERE id=$1 AND bound_root=$2)", domain.Thread, root).Scan(&bound); err != nil {
+		if err := checkProjectMarkdownBinding(ctx, tx, root); err != nil {
 			return err
-		}
-		if !bound {
-			return domain.Denied
 		}
 		rows, err := tx.Query(ctx, `SELECT alias, version, digest FROM bean_project_markdown
 			WHERE alias=$1 AND ($2::integer=0 OR version<$2) ORDER BY version DESC LIMIT $3`, alias, before, domain.ProjectMarkdownPageSize+1)
@@ -130,6 +141,63 @@ func (s *Store) ProjectMarkdownHistory(ctx context.Context, actor string, host *
 	return page, nil
 }
 
+// An approved plan shares an exact source, even when it is no longer active.
+// Saving the same bytes under a new alias or version does not share that source.
+const approvedMarkdownSources = `SELECT s.alias,s.version,p.knowledge_digest AS digest
+	FROM bean_plan_note_sources s JOIN bean_review_specs p USING (revision)
+	WHERE p.approved_by='owner'`
+
+func (s *Store) SearchProjectMarkdown(ctx context.Context, actor string, host *project.Host, req domain.ProjectMarkdownSearch) (domain.ProjectMarkdownIndex, error) {
+	var page domain.ProjectMarkdownIndex
+	if actor != "owner" && actor != "main" {
+		return page, domain.Denied
+	}
+	root, err := projectMarkdownRoot(host)
+	if err != nil {
+		return page, err
+	}
+	if err = req.Validate(); err != nil {
+		return page, err
+	}
+	err = pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
+		// Authorize the main credential against the same snapshot as the index.
+		if err := checkMainFence(ctx, tx); err != nil {
+			return err
+		}
+		if err := checkProjectMarkdownBinding(ctx, tx, root); err != nil {
+			return err
+		}
+		// Pick the latest visible version before searching. Compare bytea
+		// directly so old Markdown containing a NUL remains searchable.
+		rows, err := tx.Query(ctx, `WITH visible AS MATERIALIZED (
+			SELECT DISTINCT ON (m.alias COLLATE "C") m.alias,m.version,m.digest,m.content
+			FROM bean_project_markdown m
+			WHERE m.alias COLLATE "C" > $2::text
+			AND ($1::text='owner' OR EXISTS(
+				SELECT FROM (`+approvedMarkdownSources+`) shared
+				WHERE shared.alias=m.alias AND shared.version=m.version AND shared.digest=m.digest
+			))
+			ORDER BY m.alias COLLATE "C", m.version DESC
+		)
+		SELECT alias,version,digest FROM visible
+		WHERE $3::text='' OR strpos(alias,$3)>0 OR position(convert_to($3,'UTF8') in content)>0
+		ORDER BY alias COLLATE "C" LIMIT $4`, actor, req.After, req.Query, domain.ProjectMarkdownPageSize+1)
+		if err != nil {
+			return err
+		}
+		page.Entries, err = pgx.CollectRows(rows, pgx.RowToStructByPos[domain.ProjectMarkdownReceipt])
+		return err
+	})
+	if err != nil {
+		return domain.ProjectMarkdownIndex{}, err
+	}
+	if len(page.Entries) > domain.ProjectMarkdownPageSize {
+		page.Entries = page.Entries[:domain.ProjectMarkdownPageSize]
+		page.NextAfter = page.Entries[len(page.Entries)-1].Alias
+	}
+	return page, nil
+}
+
 // A main may reselect an exact document already shared by an approved plan.
 // Only the owner can introduce a private document or a new version.
 func (s *Store) DraftProjectMarkdown(ctx context.Context, actor string, host *project.Host, selected domain.ProjectMarkdownReceipt, acceptor, reviewer string) (domain.Plan, error) {
@@ -137,8 +205,9 @@ func (s *Store) DraftProjectMarkdown(ctx context.Context, actor string, host *pr
 	if actor != "owner" && actor != "main" {
 		return plan, domain.Denied
 	}
-	if host == nil || host.Identity() == "" {
-		return plan, domain.Unavailable
+	root, err := projectMarkdownRoot(host)
+	if err != nil {
+		return plan, err
 	}
 	spec := domain.CodingSpec(acceptor)
 	spec.Reviewer = reviewer
@@ -146,22 +215,21 @@ func (s *Store) DraftProjectMarkdown(ctx context.Context, actor string, host *pr
 	if selected.Validate() != nil || spec.Validate() != nil {
 		return plan, domain.Invalid
 	}
-	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		if err := lockThread(ctx, tx); err != nil {
 			return err
 		}
 		if actor == "main" {
 			var shared bool
-			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM bean_plan_note_sources s
-				JOIN bean_review_specs p USING (revision) WHERE s.alias=$1 AND s.version=$2
-				AND p.knowledge_digest=$3 AND p.approved_by='owner')`, selected.Alias, selected.Version, selected.Digest).Scan(&shared); err != nil {
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM (`+approvedMarkdownSources+`) shared
+				WHERE alias=$1 AND version=$2 AND digest=$3)`, selected.Alias, selected.Version, selected.Digest).Scan(&shared); err != nil {
 				return err
 			}
 			if !shared {
 				return domain.Denied
 			}
 		}
-		doc, err := readProjectMarkdown(ctx, tx, host.Identity(), selected)
+		doc, err := readProjectMarkdown(ctx, tx, root, selected)
 		if err != nil {
 			return err
 		}
