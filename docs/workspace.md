@@ -1,0 +1,135 @@
+# Git 项目工作台
+
+`bean workspace` 接入一个已有提交的 Git 仓库。主 Agent 在工作台内讨论需求并拟定子任务。项目所有者批准方案摘要后，调度器按依赖执行获批任务。每次执行在独立的 Git 工作树运行，审查者收到候选的补丁和测试。最终补丁可以在原工作台打开，由项目所有者签收确切版本。
+
+## 安装和项目配置
+
+工作机需要 Linux 或 WSL2、Go 1.25 或更新版本、Git、允许用户命名空间的 Bubblewrap。使用 SSH 重连时，主机还需装好 tmux，并已有可登录的 SSH 服务。Codex 使用 Linux 原生 CLI 的既有登录。Claude Code 需配置其脚本模式支持的认证。配置文件里保存 CLI 名称和模型选项，凭据由各 CLI 的认证环境提供。[Claude Code CLI 参考](https://code.claude.com/docs/en/cli-reference)
+
+从 BeanAgent 源码目录安装。
+
+```sh
+mkdir -p "$HOME/.local/bin"
+go build -o "$HOME/.local/bin/bean" ./cmd/bean
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+在项目仓库之外准备一份配置。例如，这个 Go 项目准备让 Codex 担任主 Agent、Claude Code 担任一个工作角色，另开独立审查会话。`context` 是主 Agent 在讨论中能看见的文件。`knowledge` 登记可以按任务选入的 Markdown 文件。选择仓库中已提交的实际路径。
+
+```json
+{
+  "main": "lead",
+  "reviewer": "reviewer",
+  "parallelism": 2,
+  "revisions": 2,
+  "agents": {
+    "lead": {"kind": "codex"},
+    "backend": {"kind": "codex"},
+    "frontend": {"kind": "claude"},
+    "reviewer": {"kind": "claude"}
+  },
+  "checks": {
+    "unit": {"argv": ["go", "test", "./..."]}
+  },
+  "context": ["README.md"],
+  "knowledge": []
+}
+```
+
+`model` 可按 Agent 设置。用 `command` 指定 CLI 路径时仅接受操作者的配置。已有适配器也可以登记为 `"kind": "command"`，接收标准输入的一份 JSON 请求，从标准输出返回 `{"session":"原生会话编号","text":"响应正文"}`。这类适配器由工作台所有者自行安装并信任。项目内容和模型响应都不会被拼接为 shell 命令。
+
+项目检查在无网络的 Bubblewrap 内读取工作树。`/tmp` 可写。通过 `read_only_toolchain` 列出系统目录以外必须挂载的工具目录，例如 `/usr/local/go` 或项目依赖缓存，并在相应的检查参数中指定缓存环境变量。检查所需依赖须提前准备。每项检查最长三分钟，记录真实退出码和最多 16 KiB 输出。
+
+初始化时使用尚不存在的私有状态目录。
+
+```sh
+export BEAN_WORKSPACE="$HOME/.bean/my-project"
+mkdir -p "$(dirname "$BEAN_WORKSPACE")"
+bean workspace init /absolute/path/to/project /absolute/path/to/config.json
+bean workspace attach
+```
+
+`attach` 从电脑终端或 SSH 进入工作台，自带调度器。SSH 断开后，在同一账号下再次执行该命令可接回已有 tmux 会话。使用 `bean workspace desk` 可以直接打开前台工作台。`Tab` 切换讨论、任务、Agent、收件箱、知识和终端，方向键选择，`Enter` 打开，`q` 返回。由操作者在 Terminal 中打开的 shell 进入项目原目录。
+
+## 接入外部 harness 与选择模型
+
+用适配器把外部 CLI 接进现有工作台，再由原生 CLI 管理登录和模型。Multica 的自定义 runtime 分别配置可执行文件、参数和兼容协议，并从执行机查询模型。Herdr 在原生终端启动 CLI，通过状态与会话事件跟踪它。BeanAgent 则通过适配器的标准输入与输出交接工单和原生会话编号。[Multica Runtime 配置](https://github.com/multica-ai/multica/blob/main/CLI_AND_DAEMON.md#custom-runtime-compatibility-targets) · [Herdr Agent 集成](https://github.com/herdrdev/herdr/blob/master/docs/next/website/src/content/docs/agents.mdx)
+
+Codex、Claude Code 和外部命令适配器都使用同一套执行与模型查询接口。讨论、拟稿、开发、审查和汇总通过请求中的 `role` 表明当前职责。开发请求交接本工单获准的文件版本，审查请求交接候选的补丁、摘要和测试结果。适配器回传原生会话编号和答复，工作台负责校验候选、执行项目检查和记录签收。外部命令应在成功时只向标准输出写一份 `{"session":"…","text":"…"}`，失败时以非零退出。每次调用在独立的临时目录运行。
+
+把一个已安装的适配器登记为 Agent。下面的 `reviewer.json` 以 [Antigravity 审查适配器](https://github.com/16deng/bean-agent/pull/63) 为例，将路径换成本机的实际路径。
+
+```json
+{
+  "kind": "command",
+  "command": "/absolute/path/to/bean-antigravity-review",
+  "args": ["--agy", "/absolute/path/to/agy"],
+  "model_flag": "--model",
+  "models_argv": ["/absolute/path/to/agy", "models"]
+}
+```
+
+```sh
+bean workspace set-agent reviewer ./reviewer.json
+bean workspace models reviewer
+bean workspace use-model reviewer MODEL_ID
+```
+
+`set-agent` 创建或替换单个 Agent 的配置。要接到审查环节，名称须与初始化时的 `reviewer` 角色一致。开发 Agent 可在方案的任务中按名称选择。`models_argv` 可选，工作台在临时空目录查询并显示 CLI 返回的模型列表。目录查询使用独立进程。`model_flag` 表示适配器接受的长选项，模型 ID 会作为单独的参数传入。采用 `model_flag` 时，把原先写在 `args` 里的模型选项移出。Codex 和 Claude Code 直接沿用各自原生的模型选项。
+
+把 `MODEL_ID` 换成对应 CLI 支持的模型 ID。若适配器有默认模型，可用 `bean workspace use-model reviewer --default` 清除工作台选择。配置变更后重新拟定未批准的草稿。已批准任务使用方案内保存的 Agent 配置，包括返工时使用的模型。
+
+接入支持多个提供商的 harness 时，可直接将原生查询命令写入 `models_argv`。例如 Pi 支持 `["pi", "--offline", "--no-extensions", "--no-mcp", "--list-models"]`。Pi 从本机配置读取提供商，其模型 ID 与适配器使用的参数格式以各自文档为准。[Pi 模型配置](https://docs.pi.dev/latest/models)
+
+## 从方案到签收
+
+1. 在 Discussion 里输入需求，和主 Agent 确认范围。用 `/plan 描述` 让主 Agent 拟订任务。
+2. 在 Issues 打开方案，核对固定提交、每个任务的文件、执行角色、依赖和检查。回到 Discussion 输入 `/approve 方案SHA256`。两个无依赖且分别获准修改不同路径的任务可以并行。
+3. Inbox 顶部列出需要你处理的事项。选中 `Review plan` 可查看当前待批方案，`Check attempt` 可查看需要核对的尝试编号和原因，`Check integration` 可核对组合交付的问题，`Accept delivery` 可查看待签收版本的补丁和检查。按回车只打开详情。下方仍可查阅历次候选，等待上游依赖的任务可在 Issues 查看。退回理由保存在相应尝试，调度器在获准的返工次数内把原候选和核对意见送回工作角色。每个新候选都需要自己的审查。
+4. 所有任务经审查后，工作台组合候选并重跑项目检查。主 Agent 汇总结果。在 Inbox 查看组合补丁的摘要，确认后输入 `/accept 任务号 交付SHA256`。
+
+也可以通过命令行操作同一工作区。
+
+```sh
+bean workspace discuss "讨论项目需求"
+bean workspace plan "将已讨论的改动分成可核对的任务"
+bean workspace approve PLAN_SHA256
+bean workspace run
+bean workspace status
+bean workspace comment 1 api "@backend 请保留现有客户端的返回格式"
+bean workspace patch 1 > /tmp/bean-change.patch
+bean workspace receipt 1
+bean workspace accept 1 DELIVERY_SHA256
+```
+
+其中 `run` 适合没有打开工作台的终端。`run --watch` 会持续等待获批任务，`attach` 开启的工作台已有调度器。`patch ISSUE TASK ATTEMPT` 和 `receipt ISSUE TASK ATTEMPT` 可打开较早的候选。用 `git apply --check /tmp/bean-change.patch` 在准备接收补丁的工作树检查适用性。签收记录对应测试过的补丁、检查输出与摘要，实际应用由操作者决定。
+
+状态显示 `needs_check` 时，先核对上次执行现场，再用 `bean workspace retry TASK "核对记录"` 预约。若结果已完整写入、只有登记中断，重开调度器会从原尝试的收据继续。`bean workspace use-main AGENT` 可为后续前台讨论选择已配置的主 Agent，已批准的任务沿用其批准时的配置。
+
+文件交付支持 UTF-8 文本文件的修改、新增、删除和显式改名。任务按明确路径授权，模型拿到所选内容，该次 Markdown 规则固定在方案提交。工作树包含获批提交的项目文件，供隔离检查使用。源工作树的暂存与未暂存编辑保留原样。
+
+改名时，同一项获批任务的 `write` 列表须包含原路径和新路径。工作 Agent 在 `changes` 中返回一项。
+
+```json
+{"path":"scripts/new.sh","rename_from":"old.sh"}
+```
+
+改名保留原文件字节与可执行位。原路径须指向现有普通文本文件，新路径须空缺，两条路径均须经过真实目录。每个端点只可在本次候选中使用一次。修改与新增继续提交 `content` 字符串，删除提交 `content: null`，改名只提交上面的两个字段。`bean workspace receipt ISSUE` 的 `changes` 保留两个路径。`bean workspace patch ISSUE` 中该改动以删除原路径和新增目标路径呈现，可用 `git apply --check` 校验。
+
+## 工程复验
+
+从 BeanAgent 源码目录运行以下工作台测试。使用真实 Git 和 Bubblewrap、固定响应的 Agent 测试进程。
+
+```sh
+BEAN_TEST_WORKSPACE_BWRAP="$(command -v bwrap)" go test -count=1 -v ./internal/workspace
+```
+
+### 跨 harness 协作复验
+
+在 Linux 或 WSL2 上安装 Go、Node.js 24、Git、Bubblewrap、Claude Code 和 Pi 后，从源码目录运行以下命令。复验使用 Claude Code 2.1.341 和 Pi 1.8.0。两个原生 CLI 的模型请求都指向临时回环端点，由固定响应提供推理结果。
+
+```sh
+node scripts/test-workspace-harnesses.mjs "$(command -v claude)" "$(command -v pi)" "$(command -v bwrap)"
+```
+
+Claude Code 拟定两项有依赖的工单。批准后，Pi 先交付接口文件，独立会话审查其补丁，Claude Code 再读取通过审查的上游文件版本并完成调用方变更。脚本检查批准前无开发请求、切换模型后已批准工单按原模型运行、两项项目检查通过、子工单摘要不能签收组合补丁，以及最终摘要可以签收。成功输出含两次开发交付、六次回环请求和最终交付摘要。
