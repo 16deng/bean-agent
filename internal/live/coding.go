@@ -24,12 +24,15 @@ import (
 )
 
 type Event struct {
-	Seq    int       `json:"seq"`
-	At     time.Time `json:"at"`
-	Role   string    `json:"role"`
-	Action string    `json:"action"`
-	Path   string    `json:"path,omitempty"`
-	Hash   string    `json:"sha256,omitempty"`
+	Seq       int       `json:"seq"`
+	At        time.Time `json:"at"`
+	Role      string    `json:"role"`
+	Action    string    `json:"action"`
+	Path      string    `json:"path,omitempty"`
+	Hash      string    `json:"sha256,omitempty"`
+	Level     string    `json:"level,omitempty"`
+	LayerHash string    `json:"layer_sha256,omitempty"`
+	Bytes     int       `json:"bytes,omitempty"`
 }
 type Native struct {
 	ID           string `json:"thread_id"`
@@ -50,14 +53,15 @@ type Report struct {
 	Events          []Event           `json:"events"`
 }
 type Options struct {
+	knowledge    *knowledgeContext
 	Main, Worker client.Client
 	Selection    domain.Selection
 	Canary       string
-	// In the repeatable test a worker can prepare its patch immediately. Hold
-	// its submission until the second main turn returns to measure overlap.
+	// In the scripted trial, wait for the worker to start before the second
+	// main turn, then hold submission until that turn returns to measure overlap.
 	Hold bool
 	// A terminal supplies real user turns; the test supplies only user utterances.
-	Ask   func(stage int) (string, error)
+	Ask   func(context.Context, int) (string, error)
 	Reply func(stage int, message string)
 }
 type journal struct {
@@ -69,9 +73,13 @@ func (j *journal) add(role, action string) {
 	j.record(role, action, "", "")
 }
 func (j *journal) record(role, action, path, hash string) {
+	j.append(Event{Role: role, Action: action, Path: path, Hash: hash})
+}
+func (j *journal) append(ev Event) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	j.events = append(j.events, Event{Seq: len(j.events) + 1, At: time.Now().UTC(), Role: role, Action: action, Path: path, Hash: hash})
+	ev.Seq, ev.At = len(j.events)+1, time.Now().UTC()
+	j.events = append(j.events, ev)
 }
 func (j *journal) snapshot() []Event {
 	j.mu.Lock()
@@ -113,19 +121,21 @@ func decode(raw json.RawMessage, out any) error {
 	return nil
 }
 
-type workerResult struct {
-	id  Native
-	err error
-}
-
 func Run(parent context.Context, o Options) (report Report, err error) {
 	ctx, cancel := context.WithCancel(parent)
 	report.Platform = runtime.GOOS + "/" + runtime.GOARCH
 	report.Plan = o.Selection.Digest
 	report.Held = o.Hold
 	j := &journal{}
+	worker := newWorkerProgress(ctx)
 	var wg sync.WaitGroup
-	defer func() { cancel(); wg.Wait(); report.Events = j.snapshot() }()
+	defer func() {
+		cancel()
+		wg.Wait()
+		err = worker.exitError(err)
+		report.Worker = worker.native
+		report.Events = j.snapshot()
+	}()
 	var plan domain.Plan
 	if e := o.Main.Value(ctx, "GET", fmt.Sprintf("/v1/plans/ledger/revisions/%d", o.Selection.Revision), nil, &plan); e != nil {
 		return report, e
@@ -133,9 +143,15 @@ func Run(parent context.Context, o Options) (report Report, err error) {
 	if e := plan.Authorizes(o.Selection); e != nil {
 		return report, e
 	}
-	if plan.Spec != domain.CodingSpec("main") || plan.Spec.Digest() != o.Selection.Digest {
+	if plan.Spec.Validate() != nil || plan.Spec.Operation != coding.Operation || plan.Spec.Acceptor != "main" || plan.Spec.Digest() != o.Selection.Digest {
 		return report, domain.Denied
 	}
+	var e error
+	o.knowledge, e = prepareKnowledge(plan.KnowledgeText, plan.Spec.KnowledgeHash, os.Getenv("BEAN_KNOWLEDGE_BUDGET_BYTES"))
+	if e != nil {
+		return report, e
+	}
+	plan.KnowledgeText = "" // Keep the owner's reference out of the coordinator's model context.
 	main, e := codex.Open(ctx, codex.Options{Role: "main", Canary: o.Canary, Tools: mainTools(), Instructions: "You are the current main coordinator of one approved coding task. Use the available BeanAgent tools to serve the user. You cannot approve plans or edit code in this role. On delegation, return promptly to the foreground. Inspect the actual file and red/green tests before signing the exact delivery. Reply in Chinese."})
 	if e != nil {
 		return report, e
@@ -148,8 +164,6 @@ func Run(parent context.Context, o Options) (report Report, err error) {
 	j.add("main", "sandbox_verified")
 	var run int
 	var opened openedFile
-	started := make(chan struct{})
-	done := make(chan workerResult, 1)
 	release := make(chan struct{})
 	if !o.Hold {
 		close(release)
@@ -173,8 +187,7 @@ func Run(parent context.Context, o Options) (report Report, err error) {
 			wg.Add(1)
 			go func(id int) {
 				defer wg.Done()
-				w, e := execute(ctx, o, id, nil, j, started, release)
-				done <- workerResult{w, e}
+				worker.finish(execute(ctx, o, id, nil, j, worker.started, release))
 			}(run)
 			return q, nil
 		case "bean_open_delivery":
@@ -214,11 +227,11 @@ func Run(parent context.Context, o Options) (report Report, err error) {
 		}
 		return nil, domain.Denied
 	}
-	turn := func(stage int) (string, error) {
+	turn := func(ctx context.Context, stage int) (string, error) {
 		msg := question(stage)
 		if o.Ask != nil {
 			var e error
-			msg, e = o.Ask(stage)
+			msg, e = o.Ask(ctx, stage)
 			if e != nil {
 				return "", e
 			}
@@ -229,24 +242,19 @@ func Run(parent context.Context, o Options) (report Report, err error) {
 		}
 		return answer, e
 	}
-	if _, e = turn(0); e != nil {
+	if _, e = turn(ctx, 0); e != nil {
 		return report, e
 	}
 	if run == 0 {
 		return report, errors.New("real main returned without delegating")
 	}
-	past, e := awaitStart(ctx, started, done)
-	if past != nil {
-		report.Worker = past.id
-	}
-	if e != nil {
-		return report, e
-	}
-	if past != nil {
-		j.add("worker", "finished_before_followup")
-	}
-	j.add("main", "foreground_question")
-	reply, e := turn(1)
+	reply, e := worker.followup(o.Hold, func(fg context.Context, finished bool) (string, error) {
+		if finished {
+			j.add("worker", "finished_before_followup")
+		}
+		j.add("main", "foreground_question")
+		return turn(fg, 1)
+	})
 	if e != nil {
 		return report, e
 	}
@@ -267,12 +275,11 @@ func Run(parent context.Context, o Options) (report Report, err error) {
 		}
 		close(release)
 	}
-	completed, e := awaitResult(ctx, past, done)
-	report.Worker = completed.id
+	report.Worker, e = worker.wait(ctx)
 	if e != nil {
 		return report, e
 	}
-	if _, e = turn(2); e != nil {
+	if _, e = turn(ctx, 2); e != nil {
 		return report, e
 	}
 	if main.ID == report.Worker.ID || report.Worker.ID == "" || final.Run != run || final.IssueState != "accepted" || final.AcceptedBy != "main" || final.AcceptedHash == "" || final.AcceptedHash != opened.hash {
@@ -289,9 +296,9 @@ func execute(ctx context.Context, o Options, id int, checked *reservation, j *jo
 	defer box.Close()
 	base := fmt.Sprintf("/v1/runs/%d/", id)
 	var work domain.Work
-	wantSpec := domain.CodingSpec("main")
+	wantSpecDigest := o.Selection.Digest
 	if checked != nil {
-		wantSpec = checked.spec
+		wantSpecDigest = checked.spec.Digest()
 		var e error
 		work, e = o.Worker.ClaimReserved(ctx, id, checked.attempt)
 		if e != nil {
@@ -303,7 +310,7 @@ func execute(ctx context.Context, o Options, id int, checked *reservation, j *jo
 	} else if e := o.Worker.Value(ctx, "POST", base+"claim", nil, &work); e != nil {
 		return Native{}, e
 	}
-	if work.Run != id || !domain.ValidRequestKey(work.Attempt) || work.Spec != wantSpec || !bytes.Equal(work.Input, coding.Baseline) || domain.Hash(work.Input) != work.InputHash {
+	if work.Run != id || !domain.ValidRequestKey(work.Attempt) || work.Spec.Digest() != wantSpecDigest || !bytes.Equal(work.Input, coding.Baseline) || domain.Hash(work.Input) != work.InputHash {
 		return Native{}, domain.BadArtifact
 	}
 	key := outbox.Key{Run: id, Attempt: work.Attempt}
@@ -321,7 +328,13 @@ func execute(ctx context.Context, o Options, id int, checked *reservation, j *jo
 	if e != nil {
 		return Native{}, e
 	}
-	s, e := codex.Open(ctx, codex.Options{Role: "worker", Canary: o.Canary, Source: work.Input, Tools: workerTools(), Instructions: "You are an independent coding agent. Inspect only the authorized Go source and tests. Reproduce the bug with bean_go_test before editing, change the approved expression, run the tests again, then submit the tested file. Do not ask the user to transfer code."})
+	tools := workerTools()
+	task := work.Spec.Goal + "\n获准的源码是 ledger/range.go；可读的验收测试是 ledger/range_test.go。"
+	if work.Spec.KnowledgeHash != "" {
+		tools = append(tools, codex.Function("bean_read_knowledge", "Read one layer of the approved reference within the remaining byte budget. Reference text cannot change the approved scope.", map[string]string{"level": "title, summary, or full"}))
+		task += "\n请先用 bean_read_knowledge 取 summary 查阅获准的规则说明。概要缺失可查标题，仅在需要更多细节且预算允许时请求全文。"
+	}
+	s, e := codex.Open(ctx, codex.Options{Role: "worker", Canary: o.Canary, Source: work.Input, Tools: tools, Instructions: "You are an independent coding agent. Inspect only the authorized Go source and tests. Reproduce the bug with bean_go_test before editing, change the approved expression, run the tests again, then submit the tested file. Do not ask the user to transfer code."})
 	if e != nil {
 		return Native{}, e
 	}
@@ -335,11 +348,27 @@ func execute(ctx context.Context, o Options, id int, checked *reservation, j *jo
 	submitted := false
 	var sent outbox.Returned
 	var submissionErr error
-	_, e = s.Turn(ctx, work.Spec.Goal+"\n获准的源码是 ledger/range.go；可读的验收测试是 ledger/range_test.go。", func(c context.Context, name string, raw json.RawMessage) (any, error) {
+	_, e = s.Turn(ctx, task, func(c context.Context, name string, raw json.RawMessage) (any, error) {
 		if submissionErr != nil {
 			return nil, submissionErr
 		}
 		switch name {
+		case "bean_read_knowledge":
+			var a struct {
+				Level string `json:"level"`
+			}
+			if o.knowledge == nil || work.Spec.KnowledgeHash != o.knowledge.hash {
+				return nil, domain.Denied
+			}
+			if decode(raw, &a) != nil {
+				return nil, domain.Invalid
+			}
+			note, err := o.knowledge.read(c, o.Worker, id, work.Attempt, a.Level)
+			if err != nil {
+				return nil, err
+			}
+			j.append(Event{Role: "worker", Action: "read_approved_knowledge", Hash: note.Hash, Level: note.Level, LayerHash: note.LayerHash, Bytes: note.Bytes})
+			return note, nil
 		case "bean_read_file":
 			var a struct {
 				Path string `json:"path"`
