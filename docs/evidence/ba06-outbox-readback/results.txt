@@ -1,0 +1,220 @@
+[old-red-ordinary.log]
+    outbox_eio_qa_test.go:202: fault=durable-read-eio state=needs_check trace[start complete publish lost]=[1 0 0 1] events[start needs_check delivered accepted]=[1 1 0 0] receipt=durable-read-eio stage=read path=pending/run-1/<attempt>/sha256 bytes=173 sha256=bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c
+    outbox_eio_qa_test.go:202: fault=partial-save-eio state=needs_check trace[start complete publish lost]=[1 0 0 1] events[start needs_check delivered accepted]=[1 1 0 0] receipt=partial-save-eio stage=write path=pending/run-1/<attempt>/candidate.go bytes=0 sha256=bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c
+--- FAIL: TestLauncherLocalOutboxIOBoundary (2.79s)
+    --- FAIL: TestLauncherLocalOutboxIOBoundary/durable-read-eio (1.39s)
+    --- PASS: TestLauncherLocalOutboxIOBoundary/partial-save-eio (1.40s)
+FAIL
+FAIL	github.com/16deng/bean-agent/cmd/bean	2.799s
+FAIL
+
+[green-ordinary.log]
+    outbox_eio_qa_test.go:204: fault=durable-read-eio state=running trace[start complete publish lost]=[1 0 0 0] events[start needs_check delivered accepted]=[1 0 0 0] receipt=durable-read-eio stage=read path=pending/run-1/<attempt>/sha256 bytes=173 sha256=bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c
+    outbox_eio_qa_test.go:222: retry-result run=1 attempt=<attempt> response=applied candidate=173 bytes sha256=bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c delivered=1 accepted=0
+    outbox_eio_qa_test.go:204: fault=partial-save-eio state=needs_check trace[start complete publish lost]=[1 0 0 1] events[start needs_check delivered accepted]=[1 1 0 0] receipt=partial-save-eio stage=write path=pending/run-1/<attempt>/candidate.go bytes=0 sha256=bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c
+--- PASS: TestLauncherLocalOutboxIOBoundary (3.92s)
+    --- PASS: TestLauncherLocalOutboxIOBoundary/durable-read-eio (2.31s)
+    --- PASS: TestLauncherLocalOutboxIOBoundary/partial-save-eio (1.61s)
+    outbox_eio_qa_test.go:330: fault=missing-candidate trace[start complete publish lost]=[0 0 0 0] events[start needs_check delivered accepted]=[1 0 0 0] surviving local bytes preserved
+    outbox_eio_qa_test.go:330: fault=missing-manifest trace[start complete publish lost]=[0 0 0 0] events[start needs_check delivered accepted]=[1 0 0 0] surviving local bytes preserved
+    outbox_eio_qa_test.go:330: fault=edited-manifest trace[start complete publish lost]=[0 0 0 0] events[start needs_check delivered accepted]=[1 0 0 0] surviving local bytes preserved
+    outbox_eio_qa_test.go:330: fault=edited-code trace[start complete publish lost]=[0 0 0 0] events[start needs_check delivered accepted]=[1 0 0 0] surviving local bytes preserved
+    outbox_eio_qa_test.go:330: fault=wrong-result-attempt trace[start complete publish lost]=[0 1 0 0] events[start needs_check delivered accepted]=[1 0 1 0] surviving local bytes preserved
+    outbox_eio_qa_test.go:333: retry-result run=1 attempt=<attempt> response=already_applied candidate=173 bytes sha256=bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c delivered=1 accepted=0
+    outbox_eio_qa_test.go:330: fault=wrong-write-path trace[start complete publish lost]=[0 1 1 0] events[start needs_check delivered accepted]=[1 0 1 0] surviving local bytes preserved
+    outbox_eio_qa_test.go:333: retry-result run=1 attempt=<attempt> response=already_applied candidate=173 bytes sha256=bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c delivered=1 accepted=0
+--- PASS: TestUnverifiedPendingOutboxStaysLocal (2.96s)
+    --- PASS: TestUnverifiedPendingOutboxStaysLocal/missing-candidate (0.22s)
+    --- PASS: TestUnverifiedPendingOutboxStaysLocal/missing-manifest (0.21s)
+    --- PASS: TestUnverifiedPendingOutboxStaysLocal/edited-manifest (0.22s)
+    --- PASS: TestUnverifiedPendingOutboxStaysLocal/edited-code (0.20s)
+    --- PASS: TestUnverifiedPendingOutboxStaysLocal/wrong-result-attempt (1.34s)
+    --- PASS: TestUnverifiedPendingOutboxStaysLocal/wrong-write-path (0.76s)
+PASS
+ok  	github.com/16deng/bean-agent/cmd/bean	6.894s
+
+[green-race.log]
+    outbox_eio_qa_test.go:204: fault=durable-read-eio state=running trace[start complete publish lost]=[1 0 0 0] events[start needs_check delivered accepted]=[1 0 0 0] receipt=durable-read-eio stage=read path=pending/run-1/<attempt>/sha256 bytes=173 sha256=bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c
+    outbox_eio_qa_test.go:222: retry-result run=1 attempt=<attempt> response=applied candidate=173 bytes sha256=bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c delivered=1 accepted=0
+    outbox_eio_qa_test.go:204: fault=partial-save-eio state=needs_check trace[start complete publish lost]=[1 0 0 1] events[start needs_check delivered accepted]=[1 1 0 0] receipt=partial-save-eio stage=write path=pending/run-1/<attempt>/candidate.go bytes=0 sha256=bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c
+--- PASS: TestLauncherLocalOutboxIOBoundary (8.24s)
+    --- PASS: TestLauncherLocalOutboxIOBoundary/durable-read-eio (4.61s)
+    --- PASS: TestLauncherLocalOutboxIOBoundary/partial-save-eio (3.63s)
+    outbox_eio_qa_test.go:330: fault=missing-candidate trace[start complete publish lost]=[0 0 0 0] events[start needs_check delivered accepted]=[1 0 0 0] surviving local bytes preserved
+    outbox_eio_qa_test.go:330: fault=missing-manifest trace[start complete publish lost]=[0 0 0 0] events[start needs_check delivered accepted]=[1 0 0 0] surviving local bytes preserved
+    outbox_eio_qa_test.go:330: fault=edited-manifest trace[start complete publish lost]=[0 0 0 0] events[start needs_check delivered accepted]=[1 0 0 0] surviving local bytes preserved
+    outbox_eio_qa_test.go:330: fault=edited-code trace[start complete publish lost]=[0 0 0 0] events[start needs_check delivered accepted]=[1 0 0 0] surviving local bytes preserved
+    outbox_eio_qa_test.go:330: fault=wrong-result-attempt trace[start complete publish lost]=[0 1 0 0] events[start needs_check delivered accepted]=[1 0 1 0] surviving local bytes preserved
+    outbox_eio_qa_test.go:333: retry-result run=1 attempt=<attempt> response=already_applied candidate=173 bytes sha256=bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c delivered=1 accepted=0
+    outbox_eio_qa_test.go:330: fault=wrong-write-path trace[start complete publish lost]=[0 1 1 0] events[start needs_check delivered accepted]=[1 0 1 0] surviving local bytes preserved
+    outbox_eio_qa_test.go:333: retry-result run=1 attempt=<attempt> response=already_applied candidate=173 bytes sha256=bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c delivered=1 accepted=0
+--- PASS: TestUnverifiedPendingOutboxStaysLocal (21.63s)
+    --- PASS: TestUnverifiedPendingOutboxStaysLocal/missing-candidate (3.27s)
+    --- PASS: TestUnverifiedPendingOutboxStaysLocal/missing-manifest (3.33s)
+    --- PASS: TestUnverifiedPendingOutboxStaysLocal/edited-manifest (3.62s)
+    --- PASS: TestUnverifiedPendingOutboxStaysLocal/edited-code (3.51s)
+    --- PASS: TestUnverifiedPendingOutboxStaysLocal/wrong-result-attempt (3.96s)
+    --- PASS: TestUnverifiedPendingOutboxStaysLocal/wrong-write-path (3.93s)
+PASS
+ok  	github.com/16deng/bean-agent/cmd/bean	29.885s
+
+[preview-green-ordinary.log]
+    outbox_eio_qa_test.go:204: fault=durable-read-eio state=running trace[start complete publish lost]=[1 0 0 0] events[start needs_check delivered accepted]=[1 0 0 0] receipt=durable-read-eio stage=read path=pending/run-1/<attempt>/sha256 bytes=173 sha256=bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c
+    outbox_eio_qa_test.go:222: retry-result run=1 attempt=<attempt> response=applied candidate=173 bytes sha256=bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c delivered=1 accepted=0
+    outbox_eio_qa_test.go:204: fault=partial-save-eio state=needs_check trace[start complete publish lost]=[1 0 0 1] events[start needs_check delivered accepted]=[1 1 0 0] receipt=partial-save-eio stage=write path=pending/run-1/<attempt>/candidate.go bytes=0 sha256=bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c
+--- PASS: TestLauncherLocalOutboxIOBoundary (4.48s)
+    --- PASS: TestLauncherLocalOutboxIOBoundary/durable-read-eio (2.65s)
+    --- PASS: TestLauncherLocalOutboxIOBoundary/partial-save-eio (1.83s)
+    outbox_eio_qa_test.go:330: fault=missing-candidate trace[start complete publish lost]=[0 0 0 0] events[start needs_check delivered accepted]=[1 0 0 0] surviving local bytes preserved
+    outbox_eio_qa_test.go:330: fault=missing-manifest trace[start complete publish lost]=[0 0 0 0] events[start needs_check delivered accepted]=[1 0 0 0] surviving local bytes preserved
+    outbox_eio_qa_test.go:330: fault=edited-manifest trace[start complete publish lost]=[0 0 0 0] events[start needs_check delivered accepted]=[1 0 0 0] surviving local bytes preserved
+    outbox_eio_qa_test.go:330: fault=edited-code trace[start complete publish lost]=[0 0 0 0] events[start needs_check delivered accepted]=[1 0 0 0] surviving local bytes preserved
+    outbox_eio_qa_test.go:330: fault=wrong-result-attempt trace[start complete publish lost]=[0 1 0 0] events[start needs_check delivered accepted]=[1 0 1 0] surviving local bytes preserved
+    outbox_eio_qa_test.go:333: retry-result run=1 attempt=<attempt> response=already_applied candidate=173 bytes sha256=bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c delivered=1 accepted=0
+    outbox_eio_qa_test.go:330: fault=wrong-write-path trace[start complete publish lost]=[0 1 1 0] events[start needs_check delivered accepted]=[1 0 1 0] surviving local bytes preserved
+    outbox_eio_qa_test.go:333: retry-result run=1 attempt=<attempt> response=already_applied candidate=173 bytes sha256=bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c delivered=1 accepted=0
+--- PASS: TestUnverifiedPendingOutboxStaysLocal (4.10s)
+    --- PASS: TestUnverifiedPendingOutboxStaysLocal/missing-candidate (0.54s)
+    --- PASS: TestUnverifiedPendingOutboxStaysLocal/missing-manifest (0.69s)
+    --- PASS: TestUnverifiedPendingOutboxStaysLocal/edited-manifest (0.57s)
+    --- PASS: TestUnverifiedPendingOutboxStaysLocal/edited-code (0.44s)
+    --- PASS: TestUnverifiedPendingOutboxStaysLocal/wrong-result-attempt (0.87s)
+    --- PASS: TestUnverifiedPendingOutboxStaysLocal/wrong-write-path (0.98s)
+PASS
+ok  	github.com/16deng/bean-agent/cmd/bean	8.581s
+
+[candidate-launcher-ordinary.log]
+--- PASS: TestMergedLauncherBoundary (11.43s)
+    --- PASS: TestMergedLauncherBoundary/native-disconnect (2.27s)
+    --- PASS: TestMergedLauncherBoundary/start-reply-502 (1.40s)
+    --- PASS: TestMergedLauncherBoundary/start-reply-eof (0.85s)
+    --- PASS: TestMergedLauncherBoundary/start-refused-403 (0.93s)
+    --- PASS: TestMergedLauncherBoundary/foreground-eof-loss-503 (0.91s)
+    --- PASS: TestMergedLauncherBoundary/saved-result-both-acks-lost (3.00s)
+    --- PASS: TestMergedLauncherBoundary/one-complete-reply-lost (2.08s)
+PASS
+ok  	github.com/16deng/bean-agent/cmd/bean	11.435s
+
+[candidate-launcher-race.log]
+--- PASS: TestMergedLauncherBoundary (32.04s)
+    --- PASS: TestMergedLauncherBoundary/native-disconnect (4.43s)
+    --- PASS: TestMergedLauncherBoundary/start-reply-502 (3.88s)
+    --- PASS: TestMergedLauncherBoundary/start-reply-eof (3.87s)
+    --- PASS: TestMergedLauncherBoundary/start-refused-403 (3.92s)
+    --- PASS: TestMergedLauncherBoundary/foreground-eof-loss-503 (4.19s)
+    --- PASS: TestMergedLauncherBoundary/saved-result-both-acks-lost (6.60s)
+    --- PASS: TestMergedLauncherBoundary/one-complete-reply-lost (5.13s)
+PASS
+ok  	github.com/16deng/bean-agent/cmd/bean	32.056s
+
+[candidate-outbox-client-live-race20.log]
+ok  	github.com/16deng/bean-agent/internal/outbox	1.893s
+ok  	github.com/16deng/bean-agent/internal/client	1.834s
+ok  	github.com/16deng/bean-agent/internal/live	5.788s
+
+[candidate-full.log]
+ok  	github.com/16deng/bean-agent/cmd/bean	22.149s
+ok  	github.com/16deng/bean-agent/examples/ledger	0.006s
+ok  	github.com/16deng/bean-agent/internal/adapter/codex	0.005s
+ok  	github.com/16deng/bean-agent/internal/client	0.047s
+ok  	github.com/16deng/bean-agent/internal/coding	0.723s
+ok  	github.com/16deng/bean-agent/internal/domain	0.004s
+ok  	github.com/16deng/bean-agent/internal/inputbundle	0.003s
+ok  	github.com/16deng/bean-agent/internal/live	0.324s
+ok  	github.com/16deng/bean-agent/internal/outbox	0.301s
+ok  	github.com/16deng/bean-agent/internal/project	0.235s
+
+[candidate-full-race.log]
+ok  	github.com/16deng/bean-agent/cmd/bean	167.663s
+ok  	github.com/16deng/bean-agent/examples/ledger	0.018s
+ok  	github.com/16deng/bean-agent/internal/adapter/codex	0.016s
+ok  	github.com/16deng/bean-agent/internal/client	0.135s
+ok  	github.com/16deng/bean-agent/internal/coding	0.567s
+ok  	github.com/16deng/bean-agent/internal/domain	0.020s
+ok  	github.com/16deng/bean-agent/internal/inputbundle	0.017s
+ok  	github.com/16deng/bean-agent/internal/live	0.322s
+ok  	github.com/16deng/bean-agent/internal/outbox	0.159s
+ok  	github.com/16deng/bean-agent/internal/project	0.124s
+
+[preview-launcher-merged.log]
+--- PASS: TestMergedLauncherBoundary (9.30s)
+    --- PASS: TestMergedLauncherBoundary/native-disconnect (1.33s)
+    --- PASS: TestMergedLauncherBoundary/start-reply-502 (0.71s)
+    --- PASS: TestMergedLauncherBoundary/start-reply-eof (0.79s)
+    --- PASS: TestMergedLauncherBoundary/start-refused-403 (0.72s)
+    --- PASS: TestMergedLauncherBoundary/foreground-eof-loss-503 (0.93s)
+    --- PASS: TestMergedLauncherBoundary/saved-result-both-acks-lost (2.68s)
+    --- PASS: TestMergedLauncherBoundary/one-complete-reply-lost (2.13s)
+PASS
+ok  	github.com/16deng/bean-agent/cmd/bean	9.301s
+
+[preview-directed-race.log]
+--- PASS: TestRetrySavedCodingResult (9.13s)
+    uncertain_test.go:81: Run 1 attempt <attempt>, needs_check events=1 starts=1 deliveries=0
+--- PASS: TestLostCodingAttemptNeedsCheck (8.72s)
+--- PASS: TestReviewOwnerWorkflow (17.75s)
+    version_review_test.go:346: same issue 1: two runs, two reviews, one signature; A ec669f084e1eea6c07165b6d2fbc47a5f36c2e61306986fdd11d0cdc473c6723, B bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c
+--- PASS: TestReworkPreservesIssueAndExactVersions (25.58s)
+    --- PASS: TestReworkPreservesIssueAndExactVersions/open_archived_delivery_without_Host (1.03s)
+PASS
+ok  	github.com/16deng/bean-agent/cmd/bean	61.200s
+
+[preview-full.log]
+ok  	github.com/16deng/bean-agent/cmd/bean	24.573s
+ok  	github.com/16deng/bean-agent/examples/ledger	0.005s
+ok  	github.com/16deng/bean-agent/internal/adapter/codex	0.005s
+ok  	github.com/16deng/bean-agent/internal/client	0.048s
+ok  	github.com/16deng/bean-agent/internal/coding	0.702s
+ok  	github.com/16deng/bean-agent/internal/domain	0.007s
+ok  	github.com/16deng/bean-agent/internal/inputbundle	0.004s
+ok  	github.com/16deng/bean-agent/internal/live	0.324s
+ok  	github.com/16deng/bean-agent/internal/outbox	0.259s
+ok  	github.com/16deng/bean-agent/internal/project	0.505s
+ok  	github.com/16deng/bean-agent/internal/store/postgres	1.171s
+
+[preview-full-race.log]
+ok  	github.com/16deng/bean-agent/cmd/bean	227.566s
+ok  	github.com/16deng/bean-agent/examples/ledger	0.016s
+ok  	github.com/16deng/bean-agent/internal/adapter/codex	0.013s
+ok  	github.com/16deng/bean-agent/internal/client	0.154s
+ok  	github.com/16deng/bean-agent/internal/coding	0.638s
+ok  	github.com/16deng/bean-agent/internal/domain	0.018s
+ok  	github.com/16deng/bean-agent/internal/inputbundle	0.018s
+ok  	github.com/16deng/bean-agent/internal/live	0.327s
+ok  	github.com/16deng/bean-agent/internal/outbox	0.146s
+ok  	github.com/16deng/bean-agent/internal/project	0.229s
+ok  	github.com/16deng/bean-agent/internal/store/postgres	0.316s
+
+[latest-preview-race.log]
+    main_handoff_test.go:209: same Issue 1 Run 1; two handoff events, one signed delivery bacf8a091cb8254d771e0e84dff728f1f3c006a96aa77fc91602f3da0e26c630
+--- PASS: TestMainHandoffCLI (19.97s)
+    outbox_eio_qa_test.go:204: fault=durable-read-eio state=running trace[start complete publish lost]=[1 0 0 0] events[start needs_check delivered accepted]=[1 0 0 0] receipt=durable-read-eio stage=read path=pending/run-1/<attempt>/sha256 bytes=173 sha256=bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c
+    outbox_eio_qa_test.go:222: retry-result run=1 attempt=<attempt> response=applied candidate=173 bytes sha256=bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c delivered=1 accepted=0
+    outbox_eio_qa_test.go:204: fault=partial-save-eio state=needs_check trace[start complete publish lost]=[1 0 0 1] events[start needs_check delivered accepted]=[1 1 0 0] receipt=partial-save-eio stage=write path=pending/run-1/<attempt>/candidate.go bytes=0 sha256=bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c
+--- PASS: TestLauncherLocalOutboxIOBoundary (8.13s)
+    --- PASS: TestLauncherLocalOutboxIOBoundary/durable-read-eio (4.22s)
+    --- PASS: TestLauncherLocalOutboxIOBoundary/partial-save-eio (3.91s)
+    outbox_eio_qa_test.go:330: fault=missing-candidate trace[start complete publish lost]=[0 0 0 0] events[start needs_check delivered accepted]=[1 0 0 0] surviving local bytes preserved
+    outbox_eio_qa_test.go:330: fault=missing-manifest trace[start complete publish lost]=[0 0 0 0] events[start needs_check delivered accepted]=[1 0 0 0] surviving local bytes preserved
+    outbox_eio_qa_test.go:330: fault=edited-manifest trace[start complete publish lost]=[0 0 0 0] events[start needs_check delivered accepted]=[1 0 0 0] surviving local bytes preserved
+    outbox_eio_qa_test.go:330: fault=edited-code trace[start complete publish lost]=[0 0 0 0] events[start needs_check delivered accepted]=[1 0 0 0] surviving local bytes preserved
+    outbox_eio_qa_test.go:330: fault=wrong-result-attempt trace[start complete publish lost]=[0 1 0 0] events[start needs_check delivered accepted]=[1 0 1 0] surviving local bytes preserved
+    outbox_eio_qa_test.go:333: retry-result run=1 attempt=<attempt> response=already_applied candidate=173 bytes sha256=bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c delivered=1 accepted=0
+    outbox_eio_qa_test.go:330: fault=wrong-write-path trace[start complete publish lost]=[0 1 1 0] events[start needs_check delivered accepted]=[1 0 1 0] surviving local bytes preserved
+    outbox_eio_qa_test.go:333: retry-result run=1 attempt=<attempt> response=already_applied candidate=173 bytes sha256=bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c delivered=1 accepted=0
+--- PASS: TestUnverifiedPendingOutboxStaysLocal (21.67s)
+    --- PASS: TestUnverifiedPendingOutboxStaysLocal/missing-candidate (3.46s)
+    --- PASS: TestUnverifiedPendingOutboxStaysLocal/missing-manifest (3.41s)
+    --- PASS: TestUnverifiedPendingOutboxStaysLocal/edited-manifest (3.40s)
+    --- PASS: TestUnverifiedPendingOutboxStaysLocal/edited-code (3.37s)
+    --- PASS: TestUnverifiedPendingOutboxStaysLocal/wrong-result-attempt (3.92s)
+    --- PASS: TestUnverifiedPendingOutboxStaysLocal/wrong-write-path (4.10s)
+--- PASS: TestRetrySavedCodingResult (9.95s)
+    uncertain_test.go:81: Run 1 attempt <attempt>, needs_check events=1 starts=1 deliveries=0
+--- PASS: TestLostCodingAttemptNeedsCheck (9.08s)
+--- PASS: TestReviewOwnerWorkflow (17.47s)
+    version_review_test.go:346: same issue 1: two runs, two reviews, one signature; A ec669f084e1eea6c07165b6d2fbc47a5f36c2e61306986fdd11d0cdc473c6723, B bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c
+--- PASS: TestReworkPreservesIssueAndExactVersions (25.33s)
+    --- PASS: TestReworkPreservesIssueAndExactVersions/open_archived_delivery_without_Host (1.03s)
+PASS
+ok  	github.com/16deng/bean-agent/cmd/bean	111.614s
