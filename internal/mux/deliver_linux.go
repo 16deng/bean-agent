@@ -93,35 +93,115 @@ func DeliverPatchSafely(repoDir, planID, taskID string, upstreamPatches []string
 }
 
 func patchTouchedPaths(repoRoot, patch string) ([]string, error) {
-	cmd := exec.Command("git", "-C", repoRoot, "apply", "--numstat", "-")
+	// --numstat -z emits NUL-terminated, unquoted destination paths.
+	cmd := exec.Command("git", "-C", repoRoot, "apply", "--numstat", "-z", "-")
 	cmd.Stdin = strings.NewReader(patch)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return nil, fmt.Errorf("inspect patch paths: %w (%s)", err, strings.TrimSpace(string(out)))
 	}
 	var paths []string
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		if line == "" {
+	seen := make(map[string]struct{})
+	addPath := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		if _, dup := seen[p]; !dup {
+			seen[p] = struct{}{}
+			paths = append(paths, p)
+		}
+	}
+	parts := strings.Split(string(out), "\x00")
+	for i := 0; i < len(parts); i++ {
+		entry := parts[i]
+		if entry == "" {
 			continue
 		}
-		fields := strings.SplitN(line, "\t", 3)
-		if len(fields) == 3 && fields[2] != "" {
-			paths = append(paths, fields[2])
+		fields := strings.SplitN(entry, "\t", 3)
+		if len(fields) != 3 {
+			continue
+		}
+		if fields[2] != "" {
+			addPath(fields[2])
+			continue
+		}
+		if i+1 < len(parts) {
+			i++
+			addPath(parts[i])
+		}
+		if i+1 < len(parts) {
+			i++
+			addPath(parts[i])
+		}
+	}
+	// git apply --numstat -z omits the source path on rename/copy patches;
+	// extract rename/copy headers directly from the patch as well.
+	for _, line := range strings.Split(patch, "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		for _, prefix := range []string{"rename from ", "rename to ", "copy from ", "copy to "} {
+			if strings.HasPrefix(line, prefix) {
+				addPath(unquoteGitPath(strings.TrimPrefix(line, prefix)))
+			}
 		}
 	}
 	return paths, nil
+}
+
+func unquoteGitPath(s string) string {
+	if len(s) < 2 || s[0] != '"' || s[len(s)-1] != '"' {
+		return s
+	}
+	inner := s[1 : len(s)-1]
+	var out []byte
+	for i := 0; i < len(inner); i++ {
+		if inner[i] != '\\' || i+1 >= len(inner) {
+			out = append(out, inner[i])
+			continue
+		}
+		i++
+		switch inner[i] {
+		case 'a':
+			out = append(out, '\a')
+		case 'b':
+			out = append(out, '\b')
+		case 'f':
+			out = append(out, '\f')
+		case 'n':
+			out = append(out, '\n')
+		case 'r':
+			out = append(out, '\r')
+		case 't':
+			out = append(out, '\t')
+		case 'v':
+			out = append(out, '\v')
+		case '\\', '"':
+			out = append(out, inner[i])
+		default:
+			if inner[i] >= '0' && inner[i] <= '7' && i+2 < len(inner) &&
+				inner[i+1] >= '0' && inner[i+1] <= '7' &&
+				inner[i+2] >= '0' && inner[i+2] <= '7' {
+				val := (inner[i]-'0')*64 + (inner[i+1]-'0')*8 + (inner[i+2] - '0')
+				out = append(out, val)
+				i += 2
+			} else {
+				out = append(out, inner[i])
+			}
+		}
+	}
+	return string(out)
 }
 
 func hasDirtyPaths(repoRoot string, paths []string) bool {
 	if len(paths) == 0 {
 		return false
 	}
-	args := append([]string{"-C", repoRoot, "status", "--porcelain", "--"}, paths...)
+	args := append([]string{"-C", repoRoot, "status", "--porcelain", "-z", "--"}, paths...)
 	out, err := exec.Command("git", args...).Output()
 	if err != nil {
 		return true
 	}
-	return strings.TrimSpace(string(out)) != ""
+	return len(out) > 0
 }
 
 func checkPatchApplies(repoRoot, patch string) bool {
@@ -149,8 +229,12 @@ func commitPatchToBranch(repoRoot, planID, taskID string, upstreamPatches []stri
 	if out, err := exec.Command("git", "-C", repoRoot, "worktree", "add", "-b", branch, wtPath, "HEAD").CombinedOutput(); err != nil {
 		return "", fmt.Errorf("create delivery branch %s: %w (%s)", branch, err, strings.TrimSpace(string(out)))
 	}
+	committed := false
 	defer func() {
 		_ = exec.Command("git", "-C", repoRoot, "worktree", "remove", "--force", wtPath).Run()
+		if !committed {
+			_ = exec.Command("git", "-C", repoRoot, "branch", "-D", branch).Run()
+		}
 	}()
 
 	for _, up := range upstreamPatches {
@@ -178,6 +262,7 @@ func commitPatchToBranch(repoRoot, planID, taskID string, upstreamPatches []stri
 	if out, err := commitCmd.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("commit delivery branch %s: %w (%s)", branch, err, strings.TrimSpace(string(out)))
 	}
+	committed = true
 	return branch, nil
 }
 

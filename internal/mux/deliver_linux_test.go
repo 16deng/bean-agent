@@ -202,3 +202,79 @@ func TestMuxTUIDeliveryLandsCodeAndReportsSummaryToMain(t *testing.T) {
 		t.Fatalf("main session log = %q, %v", string(mainReceived), err)
 	}
 }
+
+func TestDeliverPatchSafelyProtectsRenameSourceAndNonASCIIDirtyFiles(t *testing.T) {
+	repo := initTestGitRepo(t)
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("alpha\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "中文.txt"), []byte("line1\nline2\nline3\nline4\nline5\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"add", "a.txt", "中文.txt"},
+		{"-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "seed files"},
+	} {
+		if out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v (%s)", args, err, string(out))
+		}
+	}
+
+	wtRoot := t.TempDir()
+
+	// Case 1: Worker renames a.txt -> b.txt while user has dirty local edit in a.txt.
+	wtRename, err := CreateTaskWorktree(repo, wtRoot, "rename")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer RemoveTaskWorktree(repo, wtRename)
+	baseRename, _ := WorktreeHead(wtRename)
+	if out, err := exec.Command("git", "-C", wtRename, "mv", "a.txt", "b.txt").CombinedOutput(); err != nil {
+		t.Fatalf("git mv: %v (%s)", err, string(out))
+	}
+	_, renamePatch, err := WorktreeDiffFrom(wtRename, baseRename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("user dirty alpha\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	recRename, err := DeliverPatchSafely(repo, "plan-1", "rename", nil, renamePatch)
+	if err != nil || recRename.Mode != DeliveryBranch {
+		t.Fatalf("DeliverPatchSafely(rename on dirty source) = %+v, %v (want DeliveryBranch)", recRename, err)
+	}
+	gotA, err := os.ReadFile(filepath.Join(repo, "a.txt"))
+	if err != nil || string(gotA) != "user dirty alpha\n" {
+		t.Fatalf("dirty rename source a.txt was modified or deleted: %q %v", string(gotA), err)
+	}
+	if _, err := os.Stat(filepath.Join(repo, "b.txt")); !os.IsNotExist(err) {
+		t.Fatal("b.txt should not have been created in dirty working tree")
+	}
+
+	// Case 2: Worker edits non-overlapping line 5 of 中文.txt while user has dirty edit on line 1.
+	wtUTF8, err := CreateTaskWorktree(repo, wtRoot, "utf8")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer RemoveTaskWorktree(repo, wtUTF8)
+	baseUTF8, _ := WorktreeHead(wtUTF8)
+	if err := os.WriteFile(filepath.Join(wtUTF8, "中文.txt"), []byte("line1\nline2\nline3\nline4\nworker-line5\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, utf8Patch, err := WorktreeDiffFrom(wtUTF8, baseUTF8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "中文.txt"), []byte("user-line1\nline2\nline3\nline4\nline5\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	recUTF8, err := DeliverPatchSafely(repo, "plan-1", "utf8", nil, utf8Patch)
+	if err != nil || recUTF8.Mode != DeliveryBranch {
+		t.Fatalf("DeliverPatchSafely(non-ASCII dirty file) = %+v, %v (want DeliveryBranch)", recUTF8, err)
+	}
+	gotUTF8, err := os.ReadFile(filepath.Join(repo, "中文.txt"))
+	if err != nil || string(gotUTF8) != "user-line1\nline2\nline3\nline4\nline5\n" {
+		t.Fatalf("dirty non-ASCII file 中文.txt was modified: %q %v", string(gotUTF8), err)
+	}
+}
+
