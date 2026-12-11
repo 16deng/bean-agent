@@ -96,7 +96,7 @@ func callAgent(parent context.Context, provider Agent, req request) (reply, erro
 		}
 		return reply{Session: result.Session, Text: result.Text}, nil
 	case "command":
-		raw, err := runAdapter(ctx, scratch, provider.Command, provider.Args, body)
+		raw, err := runAdapter(ctx, scratch, provider.Command, provider.commandArgs(), body)
 		if err != nil {
 			return reply{}, err
 		}

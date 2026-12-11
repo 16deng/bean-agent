@@ -20,6 +20,8 @@ import (
 const usage = `bean workspace [--state DIR] COMMAND
   init REPOSITORY CONFIG.json
   attach | desk | status | run [--watch]
+  set-agent AGENT PROFILE.json
+  models AGENT | use-model AGENT (MODEL | --default)
   use-main AGENT | discuss MESSAGE | plan MESSAGE | approve PLAN_SHA256 | close
   comment ISSUE TASK|- MESSAGE | retry TASK EVIDENCE
   receipt ISSUE [TASK ATTEMPT] | patch ISSUE [TASK ATTEMPT] | accept ISSUE SHA256`
@@ -97,6 +99,35 @@ func Command(args []string, input *os.File, output, diagnostics io.Writer) error
 	case "use-main":
 		if len(args) == 2 {
 			return s.switchMain(args[1])
+		}
+	case "set-agent":
+		if len(args) == 3 {
+			data, err := os.ReadFile(args[2])
+			if err != nil {
+				return err
+			}
+			var agent Agent
+			if err := decode(data, &agent); err != nil {
+				return fmt.Errorf("read Agent profile: %w", err)
+			}
+			return s.setAgent(args[1], agent)
+		}
+	case "models":
+		if len(args) == 2 {
+			catalog, err := s.models(ctx, args[1])
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprintln(output, catalog)
+			return err
+		}
+	case "use-model":
+		if len(args) == 3 {
+			model := args[2]
+			if model == "--default" {
+				model = ""
+			}
+			return s.useModel(args[1], model)
 		}
 	case "discuss", "plan":
 		if len(args) >= 2 {

@@ -51,6 +51,34 @@ bean workspace attach
 
 `attach` 从电脑终端或 SSH 进入工作台，自带调度器。SSH 断开后，在同一账号下再次执行该命令可接回已有 tmux 会话。使用 `bean workspace desk` 可以直接打开前台工作台。`Tab` 切换讨论、任务、Agent、收件箱、知识和终端，方向键选择，`Enter` 打开，`q` 返回。由操作者在 Terminal 中打开的 shell 进入项目原目录。
 
+## 接入外部 harness 与选择模型
+
+用适配器把外部 CLI 接进现有工作台，再由原生 CLI 管理登录和模型。Multica 的自定义 runtime 分别配置可执行文件、参数和兼容协议，并从执行机查询模型。Herdr 在原生终端启动 CLI，通过状态与会话事件跟踪它。BeanAgent 则通过适配器的标准输入与输出交接工单和原生会话编号。[Multica Runtime 配置](https://github.com/multica-ai/multica/blob/main/CLI_AND_DAEMON.md#custom-runtime-compatibility-targets) · [Herdr Agent 集成](https://github.com/herdrdev/herdr/blob/master/docs/next/website/src/content/docs/agents.mdx)
+
+把一个已安装的适配器登记为 Agent。下面的 `reviewer.json` 以 [Antigravity 审查适配器](https://github.com/16deng/bean-agent/pull/63) 为例，将路径换成本机的实际路径。
+
+```json
+{
+  "kind": "command",
+  "command": "/absolute/path/to/bean-antigravity-review",
+  "args": ["--agy", "/absolute/path/to/agy"],
+  "model_flag": "--model",
+  "models_argv": ["/absolute/path/to/agy", "models"]
+}
+```
+
+```sh
+bean workspace set-agent reviewer ./reviewer.json
+bean workspace models reviewer
+bean workspace use-model reviewer MODEL_ID
+```
+
+`set-agent` 创建或替换单个 Agent 的配置。要接到审查环节，名称须与初始化时的 `reviewer` 角色一致。开发 Agent 可在方案的任务中按名称选择。`models_argv` 可选，工作台在临时空目录查询并显示 CLI 返回的模型列表。目录查询使用独立进程。`model_flag` 表示适配器接受的长选项，模型 ID 会作为单独的参数传入。采用 `model_flag` 时，把原先写在 `args` 里的模型选项移出。Codex 和 Claude Code 直接沿用各自原生的模型选项。
+
+把 `MODEL_ID` 换成对应 CLI 支持的模型 ID。用 `bean workspace use-model reviewer --default` 清除工作台选择，交由适配器取默认模型。配置变更后重新拟定未批准的草稿。已批准任务使用方案内保存的 Agent 配置，包括返工时使用的模型。
+
+接入支持多个提供商的 harness 时，可直接将原生查询命令写入 `models_argv`。例如 Pi 支持 `["pi", "--offline", "--no-extensions", "--no-mcp", "--list-models"]`。Pi 从本机配置读取提供商，其模型 ID 与适配器使用的参数格式以各自文档为准。[Pi 模型配置](https://docs.pi.dev/latest/models)
+
 ## 从方案到签收
 
 1. 在 Discussion 里输入需求，和主 Agent 确认范围。用 `/plan 描述` 让主 Agent 拟订任务。
