@@ -585,6 +585,16 @@ func serve(a string) error {
 	}
 	go func() { <-ctx.Done(); _ = srv.Close() }()
 	fmt.Fprintln(os.Stderr, "BeanAgent listening on", ln.Addr().String())
+	lossCtx, cancelLossMonitor := context.WithCancel(ctx)
+	lossDone := make(chan struct{})
+	go func() {
+		defer close(lossDone)
+		runWorkflowLossMonitor(lossCtx, s)
+	}()
+	defer func() {
+		cancelLossMonitor()
+		<-lossDone
+	}()
 	if e = srv.Serve(ln); errors.Is(e, http.ErrServerClosed) {
 		return nil
 	}
