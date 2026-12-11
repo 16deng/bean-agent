@@ -18,7 +18,7 @@ import (
 )
 
 const usage = `bean workspace [--state DIR] COMMAND
-  init REPOSITORY CONFIG.json
+  init REPOSITORY CONFIG.json | --state DIR bind-project
   attach | desk | status | run [--watch]
   set-agent AGENT PROFILE.json
   models AGENT | use-model AGENT (MODEL | --default)
@@ -27,6 +27,14 @@ const usage = `bean workspace [--state DIR] COMMAND
   receipt ISSUE [TASK ATTEMPT] | patch ISSUE [TASK ATTEMPT] | accept ISSUE SHA256`
 
 func Command(args []string, input *os.File, output, diagnostics io.Writer) error {
+	return command(args, input, output, diagnostics, false)
+}
+
+func OpenProject(input *os.File, output, diagnostics io.Writer) error {
+	return command([]string{"desk"}, input, output, diagnostics, true)
+}
+
+func command(args []string, input *os.File, output, diagnostics io.Writer, currentProject bool) error {
 	flags := flag.NewFlagSet("bean workspace", flag.ContinueOnError)
 	flags.SetOutput(diagnostics)
 	dir := flags.String("state", os.Getenv("BEAN_WORKSPACE"), "private workspace state directory")
@@ -50,8 +58,8 @@ func Command(args []string, input *os.File, output, diagnostics io.Writer) error
 		return e.Encode(value)
 	}
 	if args[0] == "init" {
-		if len(args) != 3 || *dir == "" {
-			return errors.New("usage: bean workspace --state DIR init REPOSITORY CONFIG.json")
+		if len(args) != 3 {
+			return errors.New("usage: bean workspace [--state DIR] init REPOSITORY CONFIG.json")
 		}
 		b, err := os.ReadFile(args[2])
 		if err != nil {
@@ -67,11 +75,21 @@ func Command(args []string, input *os.File, output, diagnostics io.Writer) error
 		}
 		return encode(map[string]string{"workspace": s.Dir})
 	}
-	s, err := openStore(*dir)
+	var s Store
+	var err error
+	if currentProject || *dir == "" {
+		s, err = currentProjectStore(ctx, *dir)
+	} else {
+		s, err = openStore(*dir)
+	}
 	if err != nil {
 		return err
 	}
 	switch args[0] {
+	case "bind-project":
+		if len(args) == 1 && *dir != "" {
+			return s.bindProject(ctx)
+		}
 	case "status":
 		if len(args) == 1 {
 			state, err := s.read()

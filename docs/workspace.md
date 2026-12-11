@@ -40,16 +40,19 @@ export PATH="$HOME/.local/bin:$PATH"
 
 项目检查在无网络的 Bubblewrap 内读取工作树。`/tmp` 可写。通过 `read_only_toolchain` 列出系统目录以外必须挂载的工具目录，例如 `/usr/local/go` 或项目依赖缓存，并在相应的检查参数中指定缓存环境变量。检查所需依赖须提前准备。每项检查最长三分钟，记录真实退出码和最多 16 KiB 输出。
 
-初始化时使用尚不存在的私有状态目录。
+在有提交的 Git 项目中，首次使用时指定自己的 Agent 配置。BeanAgent 在 Git 的共享管理目录中登记项目身份，在用户主目录的 `~/.bean-projects` 中保存讨论和任务。初始化时使用的工作树是该项目配置的执行目录。
 
 ```sh
-export BEAN_WORKSPACE="$HOME/.bean/my-project"
-mkdir -p "$(dirname "$BEAN_WORKSPACE")"
-bean workspace init /absolute/path/to/project /absolute/path/to/config.json
-bean workspace attach
+cd /absolute/path/to/project
+bean workspace init . /absolute/path/to/config.json
+bean
 ```
 
-`attach` 从电脑终端或 SSH 进入工作台，自带调度器。SSH 断开后，在同一账号下再次执行该命令可接回已有 tmux 会话。使用 `bean workspace desk` 可以直接打开前台工作台。`Tab` 切换讨论、任务、Agent、收件箱、知识和终端，方向键选择，`Enter` 打开，`q` 返回。由操作者在 Terminal 中打开的 shell 进入项目原目录。
+之后在该仓库的任一分支、关联工作树或子目录运行 `bean`，都能回到同一段讨论。从另一工作树进入时，任务继续使用原先配置的执行目录。若执行目录已移动，须恢复其路径才能继续。重新克隆到同一路径时，首次使用会提示初始化。
+
+已有自定义状态目录的用户可将 `BEAN_WORKSPACE` 设为原目录。若启动提示旧状态缺少项目身份，进入最初配置的执行工作树，确认当前仓库对应这段历史，再执行一次 `bean workspace --state "$BEAN_WORKSPACE" bind-project`。该操作为已有历史登记项目身份。初始化与首次绑定需要对 Git 共享管理目录有写权限。
+
+`bean workspace attach` 从电脑终端或 SSH 进入工作台，自带调度器。SSH 断开后，在同一账号下再次执行该命令可接回已有 tmux 会话。使用 `bean workspace desk` 可以直接打开前台工作台。`Tab` 切换讨论、任务、Agent、收件箱、知识和终端，方向键选择，`Enter` 打开，`q` 返回。由操作者在 Terminal 中打开的 shell 进入项目原目录。
 
 ## 接入外部 harness 与选择模型
 
