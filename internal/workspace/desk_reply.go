@@ -14,13 +14,15 @@ import (
 const maxReplyPreview = 4096
 
 type discussionSendResult struct {
-	sent bool
-	err  error
+	sent      bool
+	planReady bool
+	err       error
 }
 
 type discussionSend struct {
 	received chan struct{}
 	finished chan discussionSendResult
+	plan     bool
 
 	mu     sync.Mutex
 	itemID string
@@ -29,16 +31,20 @@ type discussionSend struct {
 	done   bool
 }
 
-func (s Store) startDiscussionDraft(ctx context.Context, composer *discussionComposer) (*discussionSend, error) {
+func (s Store) startDiscussionDraft(ctx context.Context, composer *discussionComposer, plan bool) (*discussionSend, error) {
 	if err := composer.prepareSend(); err != nil {
 		return nil, err
 	}
-	send := &discussionSend{received: make(chan struct{}), finished: make(chan discussionSendResult, 1)}
+	send := &discussionSend{
+		received: make(chan struct{}),
+		finished: make(chan discussionSendResult, 1),
+		plan:     plan,
+	}
 	message := composer.draft
 	go func() {
-		err := s.submitDiscussionTextWithUpdates(ctx, message.Text, message.MessageID, send)
+		err := s.submitDiscussionTextWithUpdates(ctx, message.Text, message.MessageID, plan, send)
 		if err == nil {
-			send.finished <- discussionSendResult{sent: true}
+			send.finished <- discussionSendResult{sent: true, planReady: plan}
 			return
 		}
 		select {
@@ -101,6 +107,8 @@ func (s *discussionSend) replyLines(columns int, saving bool) []string {
 	switch {
 	case saving:
 		status = "saving message"
+	case s.plan:
+		status = "drafting plan"
 	case tool != "":
 		status = tool
 	case text != "":

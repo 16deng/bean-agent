@@ -33,6 +33,7 @@ var deskMenu = []deskMenuEntry{
 }
 
 const discussionReplyPendingNotice = "Wait for the current reply before sending."
+const deskDraftPlan = -2
 
 type row struct {
 	label, detail  string
@@ -132,6 +133,19 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 		composer = nil
 		return nil
 	}
+	sendMainDraft := func(plan bool) {
+		if send != nil {
+			notice = discussionReplyPendingNotice
+			return
+		}
+		next, err := s.startDiscussionDraft(ctx, composer, plan)
+		if err != nil {
+			notice = err.Error()
+			return
+		}
+		send, notice = next, ""
+		received, finished = send.received, send.finished
+	}
 	openComposer(0)
 	for {
 		columns, height, _ := term.GetSize(int(out.Fd()))
@@ -197,6 +211,9 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 					label = "Show conversations"
 				}
 				menu = append(menu, deskMenuEntry{label: label, page: deskToggleConversations})
+			}
+			if composer != nil && composer.issue == 0 {
+				menu = append(menu, deskMenuEntry{label: "Draft plan from input", page: deskDraftPlan})
 			}
 			items := make([]row, len(menu))
 			for n, option := range menu {
@@ -282,6 +299,8 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 			received, finished, send = nil, nil, nil
 			if result.err != nil {
 				mainNotice = result.err.Error()
+			} else if result.planReady {
+				mainNotice = "Draft plan saved. Review in Inbox."
 			}
 		case <-ticks.C:
 			refreshState = true
@@ -317,29 +336,35 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 					menuSelection = min(len(menu)-1, menuSelection+1)
 				case '\r', '\n':
 					destination := menu[menuSelection].page
-					if destination == deskToggleConversations {
+					switch destination {
+					case deskToggleConversations:
 						conversationsHidden = !conversationsHidden
 						menuSelection = -1
-						break
-					}
-					if destination == 0 && composer != nil && composer.issue == 0 {
+					case deskDraftPlan:
+						sendMainDraft(true)
 						menuSelection = -1
-						break
-					}
-					if composer != nil {
-						if err := closeComposer(); err != nil {
-							menuNotice = err.Error()
+					default:
+						if destination == 0 && composer != nil && composer.issue == 0 {
+							menuSelection = -1
 							break
 						}
-					}
-					discussion, confirmation = nil, nil
-					page, selected, offset, detail, notice = destination, 0, 0, "", ""
-					menuSelection = -1
-					if page == 0 {
-						openComposer(0)
+						if composer != nil {
+							if err := closeComposer(); err != nil {
+								menuNotice = err.Error()
+								break
+							}
+						}
+						discussion, confirmation = nil, nil
+						page, selected, offset, detail, notice = destination, 0, 0, "", ""
+						menuSelection = -1
+						if page == 0 {
+							openComposer(0)
+						}
 					}
 				}
-				keys()
+				if received == nil {
+					keys()
+				}
 				continue
 			}
 			if composer != nil {
@@ -377,17 +402,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 					if event.key.value == '\x13' {
 						break
 					}
-					if send != nil {
-						notice = discussionReplyPendingNotice
-						break
-					}
-					send, err = s.startDiscussionDraft(ctx, composer)
-					notice = ""
-					if err != nil {
-						notice = err.Error()
-					} else {
-						received, finished = send.received, send.finished
-					}
+					sendMainDraft(false)
 				default:
 					notice = composer.edit(event.key)
 				}
@@ -551,10 +566,10 @@ func (s Store) sendIssueDiscussionDraft(ctx context.Context, composer *discussio
 }
 
 func (s Store) submitDiscussionText(ctx context.Context, text, id string) error {
-	return s.submitDiscussionTextWithUpdates(ctx, text, id, nil)
+	return s.submitDiscussionTextWithUpdates(ctx, text, id, false, nil)
 }
 
-func (s Store) submitDiscussionTextWithUpdates(ctx context.Context, text, id string, send *discussionSend) error {
+func (s Store) submitDiscussionTextWithUpdates(ctx context.Context, text, id string, plan bool, send *discussionSend) error {
 	var received func()
 	var observe func(codex.TurnUpdate)
 	if send != nil {
@@ -562,8 +577,8 @@ func (s Store) submitDiscussionTextWithUpdates(ctx context.Context, text, id str
 		observe = send.update
 	}
 	var err error
-	if strings.ContainsRune(text, '\n') {
-		_, err = s.discussMessageWithUpdates(ctx, text, false, id, received, observe)
+	if plan || strings.ContainsRune(text, '\n') {
+		_, err = s.discussMessageWithUpdates(ctx, text, plan, id, received, observe)
 		return err
 	}
 	head, rest, _ := strings.Cut(strings.TrimSpace(text), " ")

@@ -123,6 +123,76 @@ def await_json(path, match):
     raise AssertionError(f"unmatched persisted record: {path.name}")
 
 
+def check_plan_action(frontend, env, repository, state_file, draft_file, plan_reads, plan_gate):
+    bodies = (
+        "请拟一份变更方案 e\u0301\n保留现有接口。",
+        "/approve 这里是要分析的文字",
+    )
+    next_draft = "下一条草稿"
+
+    def recorded_requests():
+        if not plan_reads.exists():
+            return []
+        return json.loads(plan_reads.read_text())
+
+    for index, (columns, rows, body) in enumerate(zip((40, 80), (20, 24), bodies), 1):
+        controls = {}
+        original = state_file.read_bytes()
+        plan_gate.unlink(missing_ok=True)
+        draft_file.unlink(missing_ok=True)
+        with terminal(frontend, env, columns, repository, controls=controls) as (_, expect, send, leave):
+            expect("Talk to lead")
+            if rows != 20:
+                controls["resize"](columns, rows)
+            expect(f"\x1b[{rows - 2};3H")
+
+            def select_plan():
+                send(b"\x10" + b"\x1b[B" * 3)
+                expect("› Draft plan from input")
+
+            select_plan()
+            send(b"\r")
+            expect("Enter a message")
+            assert state_file.read_bytes() == original
+            assert recorded_requests() == list(bodies[:index - 1])
+            send(b"\x1b[200~" + body.encode() + b"\x1b[201~")
+            preview = "> " + body.splitlines()[-1]
+            expect(preview)
+            select_plan()
+            send(b"\x1b")
+            expect(preview)
+            assert state_file.read_bytes() == original
+            assert recorded_requests() == list(bodies[:index - 1])
+
+            select_plan()
+            send(b"\r")
+            expect("Main Agent · drafting plan")
+            await_json(plan_reads, lambda requests: requests == list(bodies[:index]))
+            send(next_draft)
+            expect("> " + next_draft)
+            select_plan()
+            send(b"\r")
+            expect("Wait for the current reply")
+            assert recorded_requests() == list(bodies[:index])
+            plan_gate.touch()
+            expect("Draft plan saved. Review in Inbox.", visible=("> " + next_draft,))
+            send(b"\x10\x1b[B\x1b[B\r")
+            expect(f"Review plan  #{index}")
+            send(b"\r")
+            expect(f"Plan #{index} awaiting approval")
+            send(b"\x10\r")
+            expect("> " + next_draft)
+            leave()
+
+        result = json.loads(state_file.read_text())
+        assert len(result["issues"]) == index and result["issues"][-1]["phase"] == "draft"
+        assert result["discussion"][-1]["text"] == body
+        assert json.loads(draft_file.read_text())["text"] == next_draft
+    print(json.dumps({"plan_action_columns": [40, 80], "exact_planning_requests": 2,
+                      "cancelled_and_empty_requests": 0, "draft_retained_during_plan": True,
+                      "plans_awaiting_approval": 2, "real_models": 0}))
+
+
 def run(binary, root, project_entry):
     env = {**os.environ, "HOME": str(root / "home"), "TERM": "xterm"}
     env.pop("OPENAI_API_KEY", None)
@@ -137,13 +207,31 @@ def run(binary, root, project_entry):
                     "-c", "user.email=fixture@example.test", "commit", "-qm", "fixture"],
                    env=env, check=True)
     reads = root / "received.jsonl"
+    plan_reads = root / "plans.json"
+    plan_gate = root / "allow-plan"
     agent = root / "agent.py"
     agent.write_text(
-        "import json, sys\n"
+        "import json, sys, time\n"
         "from pathlib import Path\n"
         "request = json.load(sys.stdin)\n"
         "assert all('message_id' not in entry for entry in request['discussion'])\n"
         "body = request['discussion'][-1]['text']\n"
+        "if request['role'] == 'planning':\n"
+        "    records = Path(sys.argv[2])\n"
+        "    previous = json.loads(records.read_text()) if records.exists() else []\n"
+        "    staged = records.with_suffix('.tmp')\n"
+        "    staged.write_text(json.dumps([*previous, body], ensure_ascii=False))\n"
+        "    staged.replace(records)\n"
+        "    gate = Path(sys.argv[3])\n"
+        "    deadline = time.monotonic() + 8\n"
+        "    while not gate.exists() and time.monotonic() < deadline:\n"
+        "        time.sleep(0.02)\n"
+        "    assert gate.exists()\n"
+        "    ticket = {'id': 'fixture', 'title': 'Fixture', 'brief': 'Keep the interface',\n"
+        "              'agent': 'lead', 'write': ['README.md'], 'checks': ['fixture']}\n"
+        "    plan = {'goal': 'Keep the interface', 'tickets': [ticket]}\n"
+        "    print(json.dumps({'session': 'fixture-plan', 'text': json.dumps(plan)}))\n"
+        "    sys.exit(0)\n"
         "with Path(sys.argv[1]).open('a') as output:\n"
         "    output.write(json.dumps(body, ensure_ascii=False) + '\\n')\n"
         "if body == 'fixture response fails':\n"
@@ -155,7 +243,7 @@ def run(binary, root, project_entry):
         "main": "lead", "reviewer": "lead", "context": ["README.md"],
         "checks": {"fixture": {"argv": ["true"]}},
         "agents": {"lead": {"kind": "command", "command": sys.executable,
-                            "args": [str(agent), str(reads)]}},
+                            "args": [str(agent), str(reads), str(plan_reads), str(plan_gate)]}},
     }))
     state = root / "state"
     argv = [str(binary), "workspace", "--state", str(state)]
@@ -308,6 +396,7 @@ def run(binary, root, project_entry):
     state_records = json.loads(state_file.read_text())["discussion"]
     assert [m["text"] for m in state_records if m["role"] == "user"] == [draft, "fixture response fails"]
     assert source.read_text() == "pinned original bytes\n"
+    check_plan_action(frontend, env, repository, state_file, draft_file, plan_reads, plan_gate)
     print(json.dumps({"widths": [40, 80], "draft_bytes": len(draft.encode()),
                       "user_messages": 2, "fixed_agent_requests": 2, "terminal_restored": True,
                       "second_editor_rejected": True, "project_entry": project_entry,
