@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -35,9 +36,19 @@ func TestInboxPrioritizesOwnerActionsAndOpensExactReceipts(t *testing.T) {
 		!strings.Contains(detail, "+final C") || !strings.Contains(detail, "C passed") {
 		t.Fatalf("wrong final receipt: %s", detail)
 	}
+	if _, action := s.openDeskDetail(rows[1]); action == nil || action.issue != delivery.Number || action.digest != delivery.Final {
+		t.Fatalf("pending detail did not bind the delivery: %+v", action)
+	}
 	st.Issues[0].Final = "wrong-digest"
-	if detail := s.inboxRows(st)[1].load(); !strings.Contains(detail, "does not match") || strings.Contains(detail, "+final C") {
+	if detail, action := s.openDeskDetail(s.inboxRows(st)[1]); action != nil ||
+		!strings.Contains(detail, "does not match") || strings.Contains(detail, "+final C") {
 		t.Fatalf("displayed an unverified patch: %s", detail)
+	}
+	if err := os.Remove(s.artifactPath(delivery.Number, c.Ticket, c.Attempt, "candidate")); err != nil {
+		t.Fatal(err)
+	}
+	if detail, action := s.openDeskDetail(rows[1]); action != nil || !strings.Contains(detail, "candidate.json") {
+		t.Fatalf("missing candidate left an action: %s, %+v", detail, action)
 	}
 }
 
