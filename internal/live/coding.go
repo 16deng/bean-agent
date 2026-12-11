@@ -147,13 +147,7 @@ func Run(parent context.Context, o Options) (report Report, err error) {
 	if plan.Spec.Validate() != nil || plan.Spec.Operation != coding.Operation || plan.Spec.Acceptor != "main" || plan.Spec.Digest() != o.Selection.Digest {
 		return report, domain.Denied
 	}
-	if ref := plan.KnowledgeSource; ref != nil && (ref.Validate() != nil || ref.Digest != plan.Spec.KnowledgeHash) {
-		return report, domain.BadArtifact
-	}
-	o.knowledgeSource = plan.KnowledgeSource
-	var e error
-	o.knowledge, e = prepareKnowledge(plan.KnowledgeText, plan.Spec.KnowledgeHash, os.Getenv("BEAN_KNOWLEDGE_BUDGET_BYTES"))
-	if e != nil {
+	if e := o.prepareApprovedKnowledge(plan); e != nil {
 		return report, e
 	}
 	plan.KnowledgeText = "" // Keep the owner's reference out of the coordinator's model context.
@@ -320,7 +314,7 @@ func execute(ctx context.Context, o Options, id int, checked *reservation, j *jo
 		return Native{}, domain.BadArtifact
 	}
 	source := o.knowledgeSource
-	if (source == nil) != (work.KnowledgeSource == nil) || (source != nil && *source != *work.KnowledgeSource) {
+	if !sameKnowledgeSource(source, work.KnowledgeSource) {
 		return Native{}, domain.BadArtifact
 	}
 	key := outbox.Key{Run: id, Attempt: work.Attempt}

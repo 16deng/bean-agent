@@ -33,7 +33,7 @@ Use the note digest from the history entry as `NOTE_SHA`. The draft returns the 
 
 The owner can select any exact version saved in this bound project. The main coordinator can explicitly reuse an exact source already shared through an owner-approved plan. Another alias or version requires its own selection, even if it contains the same bytes. The knowledge library and its history are available only to the owner.
 
-After restarting the service, an existing authorized running attempt can read its original note. The separate `resume-code` launcher for a checked replacement attempt currently accepts plain coding plans only.
+After restarting the service, an existing authorized running attempt can read its original note. For a checked replacement, use [`bean resume-code RUN NEXT_ATTEMPT`](ba-06.md#用真实编程会话执行已预约的尝试) after the owner records that the previous worker stopped. The replacement reads the originally approved version on the same Run through the same budgeted tool, even if the owner has saved a newer version. Approval must still be active. The command returns the alias, version, and digest in `knowledge_source` alongside the delivery and leaves review and acceptance to the designated roles.
 
 | HTTP request | Result |
 |---|---|
@@ -42,4 +42,4 @@ After restarting the service, an existing authorized running attempt can read it
 
 For an owner, an unknown version or mismatched digest returns `not_found`. A main request for an unshared selection, a worker request, or a mismatched project binding returns `scope_denied`. A missing project host returns `execution_unavailable`. Markdown that contains control characters disallowed in a task note returns `invalid_request`; failed requests leave the plan version unchanged.
 
-Run `sh scripts/test-postgres.sh go test -count=1 -v -run 'TestProjectMemory|TestColdRestoreFixture' ./cmd/bean` for the T15 project-note workflow, attempt isolation, and cold restore on the original bound project root. [AW development acceptance matrix](references/aw-v1.3/aw-v1-development.md)
+Run `sh scripts/test-postgres.sh go test -count=1 -v -run 'TestProjectMemory|TestResumeCodeWithPinnedProjectNote|TestColdRestoreFixture' ./cmd/bean` for the T15 project-note workflow, attempt isolation, checked replacement, and cold restore on the original bound project root. The replacement test runs on Linux with Python 3 as a fixed worker. It exercises the real Bean CLI and PostgreSQL with synthetic notes and Go source. [AW development acceptance matrix](references/aw-v1.3/aw-v1-development.md)
