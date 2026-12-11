@@ -38,7 +38,7 @@ bean knowledge curate bounds 0 "$ISSUE" "$NOTE_ID" "$WORK_SHA256" < bounds.md
 bean knowledge source bounds 1 "$NOTE_SHA256"
 ```
 
-`curate` saves the editor's exact Markdown bytes and records the verified Issue, Run, Attempt, note ID and original SHA-256 in the same transaction. Use the `sha256` from the resulting receipt as `NOTE_SHA256`. The published version uses the same expected-version rule as `save`. If the response was lost, use `source` with the intended version and the digest of the submitted Markdown to verify its origin before sending another request.
+`curate` saves the editor's exact Markdown bytes and records the verified Issue, Run, Attempt, note ID and original SHA-256 in the same transaction. Use the `sha256` from the resulting receipt as `NOTE_SHA256`. The published version uses the same expected-version rule as `save`. If the response was lost, use `sources` with the intended version and the digest of the submitted Markdown to verify its origins before sending another request.
 
 The owner can retrieve provenance for each curated version. The current main can retrieve provenance for exact versions already shared by owner-approved plans. `source` returns metadata. Use `work-note open` when an authorized reader needs the original work record. To give a worker the curated Markdown, select its published version in a plan and follow the existing approval path.
 
@@ -46,10 +46,10 @@ To cite several work records in one curated version, pass one `ISSUE NOTE_ID WOR
 
 ```sh
 bean knowledge curate bounds 1 "$ISSUE_A" "$NOTE_A" "$SHA_A" "$ISSUE_B" "$NOTE_B" "$SHA_B" < combined.md
-bean knowledge sources bounds 2 "$NOTE_SHA256"
+bean knowledge sources bounds 2 "$COMBINED_SHA256"
 ```
 
-Use `sources` to read the full ordered list for any curated version. The `source` command and its receipt shape continue to serve versions with a single source.
+Use the `sha256` from the multi-source receipt as `COMBINED_SHA256`. The `sources` command reads the full ordered list for any curated version. The `source` command and its receipt shape continue to serve versions with a single source.
 
 Run `sh scripts/test-postgres.sh go test -race -count=1 -v -run '^Test(CuratedProjectMarkdownProvenance|ProjectMarkdownMultipleSources)$' ./cmd/bean` to exercise curation, same-byte versions, independent attempts, restart and the task read grant.
 
