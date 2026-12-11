@@ -22,9 +22,10 @@ import (
 	"github.com/16deng/bean-agent/internal/project"
 	"github.com/16deng/bean-agent/internal/store/postgres"
 	"github.com/16deng/bean-agent/internal/terminal"
+	"github.com/16deng/bean-agent/internal/workbench"
 )
 
-const usage = "bean shell | serve | draft TITLE main|owner [version] | draft-code main|owner [--knowledge-stdin|--review-owner] | show REV | approve REV SHA256 | live-code REV SHA256 [--scripted] | main | handoff EPOCH NAME < NEW_TOKEN | comment TEXT | delegate REV SHA256 [--key KEY] | review-input RUN ATTEMPT SHA | review RUN ATTEMPT SHA VERDICT REASON EVIDENCE | review-status RUN | rework RUN ATTEMPT SHA | review-versions RUN | status | events [AFTER] | desk | comments | native-sessions [LAUNCH_ID] | inbox | delivery RUN | conflicts RUN | conflict RUN ATTEMPT SHA256 | open RUN | knowledge-open REV SHA256 | export RUN ISSUE ATTEMPT REV SHA256 OUTDIR | accept RUN SHA256 | publish RUN | fixture-main REV SHA256 | fixture-worker RUN"
+const usage = "bean shell | tui | serve | draft TITLE main|owner [version] | draft-code main|owner [--knowledge-stdin|--review-owner] | show REV | approve REV SHA256 | live-code REV SHA256 [--scripted] | main | handoff EPOCH NAME < NEW_TOKEN | comment TEXT | delegate REV SHA256 [--key KEY] | review-input RUN ATTEMPT SHA | review RUN ATTEMPT SHA VERDICT REASON EVIDENCE | review-status RUN | rework RUN ATTEMPT SHA | review-versions RUN | status | events [AFTER] | desk | comments | native-sessions [LAUNCH_ID] | inbox | delivery RUN | conflicts RUN | conflict RUN ATTEMPT SHA256 | open RUN | knowledge-open REV SHA256 | export RUN ISSUE ATTEMPT REV SHA256 OUTDIR | accept RUN SHA256 | publish RUN | fixture-main REV SHA256 | fixture-worker RUN"
 
 func main() {
 	if e := run(os.Args[1:]); e != nil {
@@ -68,6 +69,12 @@ func run(args []string) error {
 		return errors.New("set BEAN_TOKEN for this client")
 	}
 	c := client.Client{Addr: a, Token: token}
+	if args[0] == "tui" {
+		if len(args) != 1 {
+			return errors.New("usage: bean tui")
+		}
+		return workbench.TUI(c)
+	}
 	if args[0] == "retry-result" && len(args) == 3 {
 		id, err := postgres.Revision(args[1])
 		if err != nil {
