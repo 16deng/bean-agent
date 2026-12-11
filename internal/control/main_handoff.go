@@ -56,7 +56,11 @@ func (h handler) handoff(w http.ResponseWriter, r *http.Request, actor string) (
 		return nil, domain.Invalid
 	}
 
-	for _, key := range h.keys {
+	for role, key := range h.keys {
+		if role == "main" {
+			// ReplaceMain checks this digest under the thread lock, after exact receipt lookup.
+			continue
+		}
 		if subtle.ConstantTimeCompare([]byte(change.Digest), []byte(hex.EncodeToString(key[:]))) == 1 {
 			return nil, domain.Invalid
 		}

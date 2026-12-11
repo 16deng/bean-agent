@@ -136,13 +136,32 @@ func TestMainHandoffCLI(t *testing.T) {
 		t.Fatal("historical replay changed the active term", current)
 	}
 	f.call(second, "unauthenticated", "main")
+
+	// Restart on the same database with the retired second token configured as main.
+	f.stop()
+	bootstrap := f.main
+	f.main = second
+	f.start()
+	o.Addr = f.addr
+	if replay := handoff(f.owner, "1", "second", second); !bytes.Equal(one, replay) {
+		t.Fatal("replay after configuration rotation did not return the original receipt")
+	}
+	if _, err = o.Call(t.Context(), "POST", endpoint, req(3, "collision", second)); err != domain.Invalid {
+		t.Fatal("fresh handoff accepted the configured main credential or returned the wrong fault")
+	}
+	if current := f.call(third, "", "main"); current["epoch"] != 3.0 || current["name"] != "third" {
+		t.Fatal("configuration rotation changed the active term")
+	}
+	f.call(second, "unauthenticated", "main")
+	f.call(bootstrap, "unauthenticated", "main")
+
 	// This request was authenticated while second was current. Check the write transaction fence independently of HTTP routing.
 	st, err := postgres.Open(t.Context(), f.dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	stale := postgres.WithMainCredential(t.Context(), domain.Hash([]byte(second)), domain.Hash([]byte(f.main)))
+	stale := postgres.WithMainCredential(t.Context(), domain.Hash([]byte(second)), domain.Hash([]byte(bootstrap)))
 	if err = st.Comment(stale, "main", "stale in-flight request"); err != domain.Denied {
 		t.Fatal(err)
 	}
