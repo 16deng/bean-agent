@@ -52,6 +52,15 @@ def check_entry(binary, root):
     legacy = root / "legacy-state"
     bean(root, "workspace", "--state", legacy, "init", main, cfg)
     assert "requires a terminal" in bean(sub, ok=False, BEAN_WORKSPACE=str(legacy))
+    legacy_file = legacy / "workspace.json"
+    old_record = json.loads(legacy_file.read_text())
+    del old_record["project_id"]  # The original schema recorded the execution path only.
+    legacy_file.write_text(json.dumps(old_record))
+    assert "bind-project" in bean(sub, ok=False, BEAN_WORKSPACE=str(legacy))
+    assert "original execution worktree" in bean(other, "workspace", "--state", legacy, "bind-project", ok=False)
+    assert json.loads(legacy_file.read_text()) == old_record
+    bean(sub, "workspace", "--state", legacy, "bind-project")
+    assert "requires a terminal" in bean(sub, ok=False, BEAN_WORKSPACE=str(legacy))
     bean(sub, "workspace", "discuss", "hello")
     assert json.loads(bean(other, "workspace", "status")).get("discussion", []) == []
 
@@ -96,6 +105,8 @@ def check_entry(binary, root):
     replacement = Path(json.loads(bean(main, "workspace", "init", ".", cfg))["workspace"])
     assert replacement != state
     assert "different Git repository" in bean(main, ok=False, BEAN_WORKSPACE=str(state))
+    assert "different Git repository" in bean(main, ok=False, BEAN_WORKSPACE=str(legacy))
+    assert "already belongs" in bean(main, "workspace", "--state", legacy, "bind-project", ok=False)
     assert not json.loads(bean(main, "workspace", "status")).get("discussion")
     assert (state / "workspace.json").read_bytes() == saved
 

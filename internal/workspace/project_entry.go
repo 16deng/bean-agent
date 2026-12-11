@@ -130,6 +130,9 @@ func currentProjectStore(ctx context.Context, dir string) (Store, error) {
 	if err != nil {
 		return Store{}, err
 	}
+	if state.ProjectID == "" {
+		return Store{}, errors.New("legacy workspace has no project identity: from its original execution worktree run bean workspace --state DIR bind-project")
+	}
 	if state.Repository != root {
 		// The discussion is shared. Jobs keep using the configured worktree,
 		// so also check that it still belongs to this repository.
@@ -142,7 +145,7 @@ func currentProjectStore(ctx context.Context, dir string) (Store, error) {
 			return Store{}, errors.New("workspace belongs to a different Git repository; check BEAN_WORKSPACE and the current directory")
 		}
 	}
-	if explicit && state.ProjectID != "" {
+	if explicit {
 		id, err = projectID(common, false)
 		if err != nil {
 			return Store{}, fmt.Errorf("verify workspace project identity: %w", err)
@@ -152,4 +155,31 @@ func currentProjectStore(ctx context.Context, dir string) (Store, error) {
 		return Store{}, errors.New("workspace belongs to a different Git repository")
 	}
 	return s, nil
+}
+
+// Old stores recorded only an execution path. Selecting the original checkout
+// here explicitly authorizes the one-time binding; navigation never makes it.
+func (s Store) bindProject(ctx context.Context) error {
+	root, err := repository(ctx, ".")
+	if err != nil {
+		return err
+	}
+	return s.update(func(state *State) error {
+		if state.Repository != root || !outsideRepository(root, s.Dir) {
+			return errors.New("run bind-project from the workspace's original execution worktree with its private state directory")
+		}
+		common, err := commonGitDir(ctx, root)
+		if err != nil {
+			return err
+		}
+		id, err := projectID(common, state.ProjectID == "")
+		if err != nil {
+			return err
+		}
+		if state.ProjectID != "" && state.ProjectID != id {
+			return errors.New("workspace already belongs to a different Git repository")
+		}
+		state.ProjectID = id
+		return nil
+	})
 }

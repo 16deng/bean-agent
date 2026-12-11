@@ -35,16 +35,15 @@ func initStore(ctx context.Context, repo, dir string, c Config) (Store, error) {
 			return Store{}, err
 		}
 	}
-	var id string
+	common, err := commonGitDir(ctx, root)
+	if err != nil {
+		return Store{}, err
+	}
+	id, err := projectID(common, true)
+	if err != nil {
+		return Store{}, err
+	}
 	if dir == "" {
-		common, err := commonGitDir(ctx, root)
-		if err != nil {
-			return Store{}, err
-		}
-		id, err = projectID(common, true)
-		if err != nil {
-			return Store{}, err
-		}
 		dir, err = defaultProjectDir(root, id, true)
 		if err != nil {
 			return Store{}, err

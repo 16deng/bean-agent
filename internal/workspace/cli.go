@@ -18,7 +18,7 @@ import (
 )
 
 const usage = `bean workspace [--state DIR] COMMAND
-  init REPOSITORY CONFIG.json
+  init REPOSITORY CONFIG.json | --state DIR bind-project
   attach | desk | status | run [--watch]
   set-agent AGENT PROFILE.json
   models AGENT | use-model AGENT (MODEL | --default)
@@ -86,6 +86,10 @@ func command(args []string, input *os.File, output, diagnostics io.Writer, curre
 		return err
 	}
 	switch args[0] {
+	case "bind-project":
+		if len(args) == 1 && *dir != "" {
+			return s.bindProject(ctx)
+		}
 	case "status":
 		if len(args) == 1 {
 			state, err := s.read()
