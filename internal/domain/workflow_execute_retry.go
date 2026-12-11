@@ -14,8 +14,8 @@ const MaxWorkflowStoppedEvidenceBytes = 512
 type WorkflowExecuteRetryRequest struct {
 	WorkflowRunRequest
 	BaseCommit      string `json:"base_commit"`
-	PreviousRunID   string `json:"previous_run_id"`
-	PreviousAttempt int    `json:"previous_attempt"`
+	PreviousRunID   string `json:"-"`
+	PreviousAttempt int    `json:"-"`
 	WorkerStopped   bool   `json:"worker_stopped"`
 	StoppedEvidence string `json:"stopped_evidence"`
 }
