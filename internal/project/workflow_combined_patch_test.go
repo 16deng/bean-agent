@@ -21,6 +21,9 @@ func TestWithWorkflowCombinedCheckoutKeepsTheSourceUntouched(t *testing.T) {
 	registrationGit(t, root, "init", "--template=", "-q")
 	writeWorkflowAssemblyFile(t, root, "README.md", []byte("approved base\n"))
 	writeWorkflowAssemblyFile(t, root, "deleted.txt", []byte("delete in patch\n"))
+	writeWorkflowAssemblyFile(t, root, ".gitattributes", []byte("*.txt text eol=crlf\nidentity.txt ident\n"))
+	writeWorkflowAssemblyFile(t, root, "nested/exact.txt", []byte("approved LF\n"))
+	writeWorkflowAssemblyFile(t, root, "identity.txt", []byte("$Id$\n"))
 	registrationGit(t, root, "add", "--", ".")
 	registrationCommit(t, root)
 	base := strings.TrimSpace(registrationGit(t, root, "rev-parse", "HEAD"))
@@ -37,7 +40,10 @@ func TestWithWorkflowCombinedCheckoutKeepsTheSourceUntouched(t *testing.T) {
 	var checkout string
 	use := func(dir string) error {
 		checkout = dir
-		for name, expected := range map[string][]byte{".git": {}, "README.md": []byte("approved base\n"), "files/composed.bin": finalBytes} {
+		for name, expected := range map[string][]byte{
+			".git": {}, "README.md": []byte("approved base\n"), "files/composed.bin": finalBytes,
+			"nested/exact.txt": []byte("approved LF\n"), "identity.txt": []byte("$Id$\n"),
+		} {
 			if got, err := os.ReadFile(filepath.Join(dir, name)); err != nil || !bytes.Equal(got, expected) {
 				t.Fatalf("materialized %s: %q (%v)", name, got, err)
 			}

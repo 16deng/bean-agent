@@ -106,6 +106,16 @@ func materializeWorkflowCheckout(ctx context.Context, scratch, parent string) (s
 	if err := os.Mkdir(checkout, 0700); err != nil {
 		return "", domain.Unavailable
 	}
+	// The private repository's info attributes take precedence over the
+	// approved tree's attributes. Preserve the index's blob bytes even when a
+	// project normally uses line endings, encodings, identifiers, or filters.
+	info := filepath.Join(scratch, "info")
+	if err := os.MkdirAll(info, 0700); err != nil {
+		return "", domain.Unavailable
+	}
+	if err := os.WriteFile(filepath.Join(info, "attributes"), []byte("* -text -crlf -ident !eol !working-tree-encoding !filter\n"), 0600); err != nil {
+		return "", domain.Unavailable
+	}
 	if _, err := gitWTRunContext(ctx, scratch, parent, nil, "-c", "core.protectHFS=true", "-c", "core.protectNTFS=true",
 		"--work-tree="+checkout, "checkout-index", "--all", "--prefix="+checkout+string(filepath.Separator)); err != nil {
 		return "", workflowAssemblyArtifact(ctx)
