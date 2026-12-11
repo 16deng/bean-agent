@@ -444,6 +444,33 @@ def run_startup_guard(binary, root):
                       "turns_after_confirmation": 1, "real_models": 0}))
 
 
+def run_startup_cancel(binary, root):
+    env, repo, state = setup(binary, root, "unused first", "unused second", reuse=True)
+    log = root / "wire.jsonl"
+    history, draft = state / "workspace.json", state / "discussion-draft.json"
+    (root / "hold-start").touch()
+    before = history.read_bytes()
+    with terminal([binary], env, 80, repo, controlling=True) as (_, expect, send, leave):
+        expect("Ctrl+J Newline")
+        send("cancel during startup\r")
+        await_json(root / "held-start.json", lambda value: value["waiting"])
+        retained = draft.read_bytes()
+        send(b"\x7f")
+        expect("Saving message · Ctrl+C cancels")
+        leave()
+    assert history.read_bytes() == before and draft.read_bytes() == retained
+    packets = [json.loads(line) for line in log.read_text().splitlines()]
+    assert [row["packet"]["method"] for row in packets] == ["initialize", "initialized", "thread/start"]
+    try:
+        os.kill(packets[-1]["pid"], 0)
+    except ProcessLookupError:
+        pass
+    else:
+        raise AssertionError("canceled App Server survived workbench exit")
+    print(json.dumps({"canceled_during_startup": "kept draft", "native_server_exited": True,
+                      "turn_starts": 0, "real_models": 0}))
+
+
 if __name__ == "__main__":
     for columns in (40, 80):
         with tempfile.TemporaryDirectory(prefix="bean-native-stream-") as temp:
@@ -452,4 +479,6 @@ if __name__ == "__main__":
             run_reuse(Path(sys.argv[1]).resolve(), Path(temp), columns)
     with tempfile.TemporaryDirectory(prefix="bean-native-startup-") as temp:
         run_startup_guard(Path(sys.argv[1]).resolve(), Path(temp))
+    with tempfile.TemporaryDirectory(prefix="bean-native-cancel-") as temp:
+        run_startup_cancel(Path(sys.argv[1]).resolve(), Path(temp))
     print("PASS: native delta, responsive editor, multiline history, failed turn, and frontend cleanup at 40 and 80 columns")

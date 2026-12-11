@@ -33,6 +33,7 @@ var deskMenu = []deskMenuEntry{
 }
 
 const discussionReplyPendingNotice = "Wait for the current reply before sending."
+const discussionSavePendingNotice = "Saving message · Ctrl+C cancels"
 
 type row struct {
 	label, detail  string
@@ -277,20 +278,19 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 		case <-received:
 			received = nil
 			refreshState = true
+			if notice == discussionSavePendingNotice {
+				notice = ""
+			}
 			if err := clearSentDraft(); err != nil {
 				notice = err.Error()
 			}
-			keys()
 		case result := <-finished:
 			refreshState = true
-			if notice == discussionReplyPendingNotice {
+			if notice == discussionReplyPendingNotice || notice == discussionSavePendingNotice {
 				notice = ""
 			}
-			if received != nil {
-				if result.sent {
-					result.err = errors.Join(result.err, clearSentDraft())
-				}
-				keys()
+			if received != nil && result.sent {
+				result.err = errors.Join(result.err, clearSentDraft())
 			}
 			received, finished, send = nil, nil, nil
 			if result.err != nil {
@@ -305,10 +305,18 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 			}
 		case event := <-key:
 			if errors.Is(event.err, io.EOF) || event.key.value == 3 || event.key.value == 4 {
+				cancel()
 				return nil
 			}
 			if event.err != nil {
 				return event.err
+			}
+			if received != nil {
+				// The in-flight draft still belongs to the sender. Keep
+				// reading keys so exit can cancel native startup immediately.
+				notice = discussionSavePendingNotice
+				keys()
+				continue
 			}
 			if event.key.value == '\x10' && (confirmation == nil || confirmation.command == "") {
 				if menuSelection < 0 {
@@ -404,9 +412,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 				default:
 					notice = composer.edit(event.key)
 				}
-				if received == nil {
-					keys()
-				}
+				keys()
 				continue
 			}
 			if discussion != nil {

@@ -120,6 +120,9 @@ func (s Store) discussMainChat(parent context.Context, main *mainChat, state Sta
 			!main.session.CanContinue(profile.Command) {
 			return errMainChatChanged
 		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		entry.MessageID, entry.ReplyPending = id, true
 		current.Discussion = append(current.Discussion, entry)
 		history = digest(current.Discussion)
