@@ -16,7 +16,7 @@ import (
 	"github.com/16deng/bean-agent/internal/store/postgres"
 )
 
-func TestReadHandoffDigest(t *testing.T) {
+func TestMainHandoffReadDigest(t *testing.T) {
 	maxToken := strings.Repeat("x", 1024)
 	minToken := strings.Repeat("x", 32)
 	for _, tc := range []struct {
@@ -86,8 +86,8 @@ func TestMainHandoffCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, reserved := range []string{f.owner, f.worker, f.main} {
-		if _, err = o.Call(t.Context(), "POST", endpoint, req(1, "second", reserved)); err == nil {
-			t.Fatal("accepted reserved credential")
+		if _, err = o.Call(t.Context(), "POST", endpoint, req(1, "second", reserved)); err != domain.Invalid {
+			t.Fatal("expected invalid for a configured credential", err)
 		}
 	}
 	one := handoff(f.owner, "1", "second", second)
@@ -154,6 +154,34 @@ func TestMainHandoffCLI(t *testing.T) {
 	}
 	f.call(second, "unauthenticated", "main")
 	f.call(bootstrap, "unauthenticated", "main")
+
+	// Keep the same database, but restore bootstrap so it cannot mask the
+	// owner and worker collision cases.
+	owner, worker := f.owner, f.worker
+	for _, role := range []string{"owner", "worker"} {
+		f.stop()
+		f.main, f.owner, f.worker = bootstrap, owner, worker
+		if role == "owner" {
+			f.owner = second
+		} else {
+			f.worker = second
+		}
+		f.start()
+		if replay := handoff(f.owner, "1", "second", second); !bytes.Equal(one, replay) {
+			t.Fatalf("replay with the historical credential configured as %s did not return the original receipt", role)
+		}
+		authorized := client.Client{Addr: f.addr, Token: f.owner}
+		if _, err = authorized.Call(t.Context(), "POST", endpoint, req(3, "collision", second)); err != domain.Invalid {
+			t.Fatalf("fresh handoff with the configured %s credential: want invalid, got %v", role, err)
+		}
+		// With no exact receipt, the configured collision takes precedence over a stale epoch.
+		if _, err = authorized.Call(t.Context(), "POST", endpoint, req(1, "collision", second)); err != domain.Invalid {
+			t.Fatalf("non-exact handoff with the configured %s credential: want invalid, got %v", role, err)
+		}
+		if current := f.call(third, "", "main"); current["epoch"] != 3.0 || current["name"] != "third" {
+			t.Fatalf("%s configuration rotation changed the active term: %v", role, current)
+		}
+	}
 
 	// This request was authenticated while second was current. Check the write transaction fence independently of HTTP routing.
 	st, err := postgres.Open(t.Context(), f.dsn)
