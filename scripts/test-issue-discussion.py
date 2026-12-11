@@ -13,6 +13,7 @@ import time
 composer_fixture = runpy.run_path(str(Path(__file__).with_name("test-discussion-composer.py")))
 terminal = composer_fixture["terminal"]
 await_json = composer_fixture["await_json"]
+painted_rows = composer_fixture["painted_rows"]
 
 
 def browse_issue(expect, send, number):
@@ -228,6 +229,82 @@ def check_messages(frontend, env, repo, state, second_digest):
                       "recorded_receipts": len(receipts), "terminal_restored": True}))
 
 
+def check_reflow(frontend, env, repo, ledger, digests):
+    original = ledger.read_bytes()
+    transcript, controls = bytearray(), {}
+    down = b"\x1b[B"
+    # A 40-column terminal reserves column 40. The two tab cells fall on
+    # either side of that wrap, and the combined letter occupies cell 79.
+    wide_comments = {1: "甲" * 19 + "  " + "乙" * 19 + "e\u0301",
+                     2: "丁" * 19 + "  " + "戊" * 19 + "a\u0308"}
+    narrow_comments = {1: "e\u0301" + "丙" * 19, 2: " " + "戊" * 19}
+    narrow_plans = {1: digests[1][32:], 2: '  "number": 2,'}
+    wide_plans = {1: "SHA256 " + digests[1], 2: narrow_plans[2]}
+
+    with terminal(frontend, env, 40, repo, transcript=transcript, controls=controls) as (_, expect, send, leave):
+        expect("Talk to lead")
+
+        def open_issue(number):
+            send(b"\t")
+            expect("#2  draft")
+            if number == 1:
+                send(down * 2)
+            send(b"\r")
+            browse_issue(expect, send, number)
+            expect("i Write")
+
+        def top(row, view):
+            actual = painted_rows(transcript).get(4, b"").decode()
+            assert actual == row, f"{view} top row was {actual!r}, expected {row!r}"
+
+        for number, history_scroll, plan_scroll in ((1, 6, 1), (2, 7, 4)):
+            open_issue(number)
+            send(down * history_scroll)
+            expect("\x1b[4;1H" + narrow_comments[number])
+            send("p")
+            expect(f"#{number} Plan")
+            send(down * plan_scroll)
+            expect("\x1b[4;1H" + narrow_plans[number])
+            send("m")
+            expect("Talk to lead")
+
+        controls["resize"](80, 24)
+        expect("\x1b[22;3H")
+        for number in (1, 2):
+            open_issue(number)
+            top(wide_comments[number], f"issue {number} discussion after 40 to 80 columns")
+            send("p")
+            expect(f"#{number} Plan")
+            expect("q Discussion")
+            top(wide_plans[number], f"issue {number} plan after 40 to 80 columns")
+            if number == 1:
+                send("m")
+                expect("Talk to lead")
+
+        controls["resize"](40, 20)
+        expect("\x1b[H\x1b[2J")
+        expect("q Discussion")
+        top(narrow_plans[2], "issue 2 plan after 80 to 40 columns")
+        send("q")
+        expect("#2 Issue discussion")
+        expect("i Write")
+        top(narrow_comments[2], "issue 2 discussion after 80 to 40 columns")
+        send("m")
+        expect("Talk to lead")
+
+        open_issue(1)
+        top(narrow_comments[1], "issue 1 discussion reopened at 40 columns")
+        send("p")
+        expect("#1 Plan")
+        expect("q Discussion")
+        top(narrow_plans[1], "issue 1 plan reopened at 40 columns")
+        leave()
+    assert ledger.read_bytes() == original
+    print(json.dumps({"reflow_sizes": [[40, 20], [80, 24], [40, 20]], "issues": [1, 2],
+                      "combined_grapheme_cell_at_80_columns": 79, "tab_cells_across_40_column_wrap": [1, 1],
+                      "discussion_and_plan_anchors_restored": True, "ledger_unchanged": True}))
+
+
 def run(binary, root):
     env = {**os.environ, "HOME": str(root / "home"), "TERM": "xterm"}
     env.pop("OPENAI_API_KEY", None)
@@ -359,6 +436,9 @@ def run(binary, root):
                       "terminal_sizes": sizes, "issue_number_pinned_after_scroll": True,
                       "per_issue_discussion_and_plan_offsets_restored": True, "main_input_restored": True,
                       "read_only": True, "real_models": False}))
+    bean("comment", "1", "-", "甲" * 19 + "\t" + "乙" * 19 + "e\u0301" + "丙" * 45)
+    bean("comment", "2", "-", "第二条定位段落\n" + "丁" * 19 + "\t" + "戊" * 19 + "a\u0308" + "己" * 45)
+    check_reflow([*argv, "desk"], env, repo, home / "workspace.json", {1: first["digest"], 2: second["digest"]})
     check_messages([*argv, "desk"], env, repo, home, second["digest"])
     assert agent_calls.read_text().splitlines() == ["planning", "planning"]
     assert src.read_text() == "original tracked file\n"

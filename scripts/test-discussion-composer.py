@@ -18,7 +18,7 @@ import termios
 import time
 
 
-def painted_text(screen):
+def painted_rows(screen):
     # Replay the workbench's row writes from the latest full clear.
     frame = screen.rsplit(b"\x1b[H\x1b[2J", 1)[-1]
     initial = frame.split(b"\x1b", 1)[0]
@@ -26,6 +26,11 @@ def painted_text(screen):
     for row, text, erase in re.findall(rb"\x1b\[(\d+);1H([^\x1b]*)(\x1b\[K)?", frame):
         if text or erase:
             rows[int(row)] = text
+    return rows
+
+
+def painted_text(screen):
+    rows = painted_rows(screen)
     return b"\n".join(rows[row] for row in sorted(rows))
 
 
