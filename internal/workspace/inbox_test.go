@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -66,6 +67,15 @@ func TestInboxOnlyShowsOutstandingDecisions(t *testing.T) {
 	if _, action := s.openDeskDetail(rows[0]); action == nil || !action.approvePlan || action.issue != i.Number || action.digest != i.Digest {
 		t.Fatalf("pending detail did not bind the plan: %+v", action)
 	}
+	st.Issues[1].Number = 0
+	if detail, action := s.openDeskDetail(s.inboxRows(st)[0]); action != nil || !strings.Contains(detail, "Plan changed") {
+		t.Fatalf("displayed an unnumbered plan: %s, %+v", detail, action)
+	}
+	zero := 0
+	if err := s.recordPlanApproval(t.Context(), &zero, i.Digest, "fixture-command"); !errors.Is(err, errApprovalDigest) {
+		t.Fatalf("expected an invalid Issue error, got %v", err)
+	}
+	st.Issues[1].Number = i.Number
 	st.Issues[1].Digest = "changed"
 	if detail, action := s.openDeskDetail(s.inboxRows(st)[0]); action != nil || !strings.Contains(detail, "Plan changed") {
 		t.Fatalf("displayed an unverified plan: %s, %+v", detail, action)

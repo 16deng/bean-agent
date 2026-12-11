@@ -78,7 +78,7 @@ func stableConfirmationViewport(ctx context.Context, resize <-chan os.Signal, fd
 
 func (s Store) openDeskDetail(item row) (string, *deskConfirmation) {
 	if i := item.reviewPlan; i != nil {
-		if i.Digest != digest(i.Plan) {
+		if i.Number < 1 || i.Digest != digest(i.Plan) {
 			return "Plan changed. Reopen Inbox.", nil
 		}
 		return item.load(), &deskConfirmation{issue: i.Number, digest: i.Digest, approvePlan: true}
@@ -98,7 +98,7 @@ func (s Store) openDeskDetail(item row) (string, *deskConfirmation) {
 
 func (s Store) recordDeskConfirmation(ctx context.Context, action deskConfirmation) (string, bool) {
 	if action.approvePlan {
-		err := s.recordPlanApproval(ctx, action.issue, action.digest, action.command)
+		err := s.recordPlanApproval(ctx, &action.issue, action.digest, action.command)
 		switch {
 		case err == nil || errors.Is(err, errDiscussionAlreadyReceived):
 			return fmt.Sprintf("Approved plan #%d", action.issue), true

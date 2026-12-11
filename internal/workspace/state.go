@@ -230,23 +230,32 @@ var (
 )
 
 func (s Store) approveDiscussionCommand(ctx context.Context, sha, id string) error {
-	return s.recordPlanApproval(ctx, 0, sha, id)
+	return s.recordPlanApproval(ctx, nil, sha, id)
 }
 
-func (s Store) recordPlanApproval(ctx context.Context, number int, sha, id string) error {
+func (s Store) recordPlanApproval(ctx context.Context, number *int, sha, id string) error {
+	if number != nil && *number < 1 {
+		return errApprovalDigest
+	}
 	return s.updateDiscussionCommand(id, func(state *State) error {
 		issue, err := state.current()
 		if err != nil {
-			if number != 0 {
+			if number != nil {
 				return errApprovalDigest
 			}
 			return err
 		}
-		if number != 0 && number != issue.Number || sha != issue.Digest || digest(issue.Plan) != sha {
+		if number != nil {
+			pinned, lookupErr := state.issue(*number)
+			if lookupErr != nil || issue != pinned {
+				return errApprovalDigest
+			}
+		}
+		if sha != issue.Digest || digest(issue.Plan) != sha {
 			return errApprovalDigest
 		}
 		if issue.Approved && issue.Phase != "closed" {
-			if number != 0 {
+			if number != nil {
 				return errApprovalRecorded
 			}
 			return nil
