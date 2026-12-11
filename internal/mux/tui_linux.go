@@ -46,7 +46,7 @@ func Command(args []string, input *os.File, output, diagnostics io.Writer) error
 	return CommandWithControl(args, input, output, diagnostics, nil)
 }
 
-// CommandWithControl also allows `bean mux --plan-revision REV` to read a control plan.
+// CommandWithControl can read a plan and its exact delivery from the control service.
 func CommandWithControl(args []string, input *os.File, output, diagnostics io.Writer, workflowClient func() (client.Client, error)) error {
 	if len(args) > 0 {
 		switch args[0] {
@@ -62,10 +62,11 @@ func CommandWithControl(args []string, input *os.File, output, diagnostics io.Wr
 	var mainCmd, dirOverride string
 	var workers []workerSpec
 	var planRevision int
+	var deliveryID string
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "-h", "--help":
-			fmt.Fprintln(output, "usage: bean mux [--dir PATH] [--main COMMAND] [--worker NAME:COMMAND]... | [--dir PATH] --plan-revision REV | skill | dispatch | comment")
+			fmt.Fprintln(output, "usage: bean mux [--dir PATH] [--main COMMAND] [--worker NAME:COMMAND]... | [--dir PATH] --plan-revision REV [--delivery-id ID] | skill | dispatch | comment")
 			return nil
 		case "--dir":
 			if i+1 >= len(args) {
@@ -89,6 +90,12 @@ func CommandWithControl(args []string, input *os.File, output, diagnostics io.Wr
 				return errors.New("--plan-revision requires one positive revision number")
 			}
 			planRevision = revision
+		case "--delivery-id":
+			if i+1 >= len(args) || deliveryID != "" || !domain.ValidRequestKey(args[i+1]) {
+				return errors.New("--delivery-id requires one valid delivery ID")
+			}
+			i++
+			deliveryID = args[i]
 		case "--worker":
 			if i+1 >= len(args) {
 				return errors.New("--worker requires NAME:COMMAND")
@@ -103,6 +110,9 @@ func CommandWithControl(args []string, input *os.File, output, diagnostics io.Wr
 			return fmt.Errorf("unknown bean mux argument %q", args[i])
 		}
 	}
+	if deliveryID != "" && planRevision == 0 {
+		return errors.New("--delivery-id requires --plan-revision")
+	}
 
 	dir := dirOverride
 	if dir == "" {
@@ -116,7 +126,7 @@ func CommandWithControl(args []string, input *os.File, output, diagnostics io.Wr
 		if mainCmd != "" || len(workers) != 0 {
 			return errors.New("--plan-revision is a read-only control view")
 		}
-		return showWorkflowPlan(context.Background(), dir, planRevision, output, workflowClient)
+		return showWorkflow(context.Background(), dir, planRevision, deliveryID, output, workflowClient)
 	}
 
 	outFile, ok := output.(*os.File)
@@ -125,8 +135,8 @@ func CommandWithControl(args []string, input *os.File, output, diagnostics io.Wr
 	}
 	projectName := filepath.Base(dir)
 	var projectID string
-	binding, bound, bindingErr := project.RepositoryBinding(context.Background(), dir)
-	if bound {
+	binding, bindingErr := project.ReadRepositoryBinding(context.Background(), dir)
+	if bindingErr == nil {
 		projectID = binding.ProjectID
 		if strings.TrimSpace(binding.Name) != "" {
 			projectName = binding.Name
@@ -152,11 +162,11 @@ func CommandWithControl(args []string, input *os.File, output, diagnostics io.Wr
 		branch:        gitBranch(dir),
 		discovered:    discovered,
 		backend:       NewMemoryDispatchBackend(),
-		localDispatch: !bound && bindingErr == nil,
+		localDispatch: errors.Is(bindingErr, project.ErrUnregisteredProject),
 		focus:         focusTerminal,
 		redrawCh:      make(chan struct{}, 1),
 	}
-	if bindingErr != nil {
+	if bindingErr != nil && !app.localDispatch {
 		app.statusMsg = "project binding unavailable: " + bindingErr.Error()
 	}
 	return app.run(mainLabel, mainArgv, workers)

@@ -2,11 +2,15 @@ package project
 
 import (
 	"context"
+	"errors"
 
 	"github.com/16deng/bean-agent/internal/domain"
 )
 
 const BindingFile = "bean-project.json"
+
+// ErrUnregisteredProject reports a readable Git common directory with no project marker.
+var ErrUnregisteredProject = errors.New("git project is not registered; run bean init first")
 
 // Registry supplies the owner control operations for repository registration.
 type Registry interface {

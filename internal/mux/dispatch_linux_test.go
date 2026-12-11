@@ -50,9 +50,9 @@ func TestBridgeDispatchAndRD01BindingAndWorktree(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(strings.TrimSpace(string(commonOut)), project.BindingFile), rawBinding, 0600); err != nil {
 		t.Fatal(err)
 	}
-	gotBinding, ok, err := project.RepositoryBinding(t.Context(), repo)
-	if err != nil || !ok || gotBinding.ProjectID != "demo-proj" || gotBinding.Name != "Demo Project" {
-		t.Fatalf("RepositoryBinding = %+v, %v, %v", gotBinding, ok, err)
+	gotBinding, err := project.ReadRepositoryBinding(t.Context(), repo)
+	if err != nil || gotBinding.ProjectID != "demo-proj" || gotBinding.Name != "Demo Project" {
+		t.Fatalf("ReadRepositoryBinding = %+v, %v", gotBinding, err)
 	}
 
 	// Start Unix socket bridge and submit a plan via dispatchCommand.
