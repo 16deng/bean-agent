@@ -178,7 +178,7 @@ func (state *State) issue(number int) (*Issue, error) {
 	if number == 0 {
 		return state.current()
 	}
-	if number < 1 || number > len(state.Issues) {
+	if number < 1 || number > len(state.Issues) || state.Issues[number-1].Number != number {
 		return nil, errors.New("issue not found")
 	}
 	return &state.Issues[number-1], nil

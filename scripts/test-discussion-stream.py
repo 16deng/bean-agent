@@ -161,18 +161,24 @@ def run(binary, root, columns):
         resized = expect(preview) + expect("\x1b[22;3H", visible=(preview, "\n> \n", "Ctrl+J Newline"))
         assert resized.startswith(CLEAR) and resized.count(CLEAR) == 1, resized
         send(b"\t\r")
+        expect("#1 Issue message", absent=("Command running", "首段e"))
+        expect("\x1b[22;3H", visible=("#1 Issue message", "No comments yet", "\n> \n"),
+               hidden=("Command running", "首段e"))
+        send(b"\x07")
         expect("#1 Issue discussion", absent=("Command running", "首段e"))
         expect("\x1b[7;36H", visible=("#1 Issue discussion", "i Write"), hidden=("Command running", "首段e"))
         send("i")
         expect("#1 Issue message", absent=("Command running", "首段e"))
         send("任务内追加")
         expect("> 任务内追加")
-        expect("\x1b[3;13H", visible=("#1 Issue message", "> 任务内追加"), hidden=("Command running", "首段e"))
+        expect("\x1b[22;13H", visible=("#1 Issue message", "> 任务内追加"), hidden=("Command running", "首段e"))
         send("\r")
         expect("Message saved to issue #1", absent=("Command running", "首段e"))
+        expect("\x1b[22;3H", visible=("#1 Issue message", "任务内追加", "\n> \n"),
+               hidden=("Command running", "首段e", "> 任务内追加"))
         assert json.loads(history.read_text())["issues"][0]["comments"][0]["text"] == "任务内追加"
         assert replies() == [first]
-        send("m")
+        send(b"\x07m")
         expect(preview)
         expect("Ctrl+J Newline")
         expect("\x1b[22;3H", visible=(preview, "\n> \n"))
@@ -235,7 +241,7 @@ def run(binary, root, columns):
                       "preview_ms": preview_ms, "paste_ms": paste_ms, "completed_reply_ms": completed_ms,
                       "full_clears": transcript.count(CLEAR), "completed_reply_rows": final_rows,
                       "resident_cursor_rows": [18, 22, final_rows - 2],
-                      "issue_cursor": [3, 13], "real_models": 0}))
+                      "issue_cursor": [22, 13], "real_models": 0}))
 
 
 if __name__ == "__main__":
