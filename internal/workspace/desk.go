@@ -68,6 +68,8 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 	defer ticks.Stop()
 	replyTicks := time.NewTicker(125 * time.Millisecond)
 	defer replyTicks.Stop()
+	resize, stopResize := watchDeskResize()
+	defer stopResize()
 	type reading struct {
 		key deskKey
 		err error
@@ -100,6 +102,10 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 	menuSelection, menuNotice := -1, ""
 	var display deskRenderer
 	var mainHistory discussionHistoryView
+	requireDeliveryReview := func() {
+		acceptance.reviewRequired = true
+		display = deskRenderer{}
+	}
 	detail, notice := "", ""
 	var mainNotice string
 	var state State
@@ -124,6 +130,19 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 	openComposer(0)
 	for {
 		columns, height, _ := term.GetSize(int(out.Fd()))
+		var confirmationResize <-chan os.Signal
+		signaledResize := false
+		select {
+		case <-resize:
+			signaledResize = true
+		default:
+		}
+		if acceptance != nil && acceptance.command != "" {
+			confirmationResize = resize
+			if signaledResize || display.rows != nil && (columns != display.columns || height != display.height) {
+				requireDeliveryReview()
+			}
+		}
 		if composer == nil || refreshState {
 			latest, readErr := s.read()
 			if readErr == nil {
@@ -154,6 +173,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 			reply = send.replyLines(columns, received != nil)
 		}
 		var screen, viewDetail string
+		var confirmationAction rune
 		if menuSelection >= 0 {
 			items := make([]row, len(deskMenu))
 			for n, option := range deskMenu {
@@ -167,6 +187,8 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 		} else if composer != nil {
 			history := mainHistory.recentLines(state.Discussion, max(12, columns)-1, max(8, height))
 			screen = renderDiscussionComposer(composer.draft, state.Config.Main, history, columns, height, notice, reply)
+		} else if acceptance != nil && acceptance.command != "" {
+			screen, confirmationAction = acceptance.confirmationScreen(columns, height, notice)
 		} else {
 			viewDetail = detail
 			viewOffset, heading, footer := offset, "", ""
@@ -183,11 +205,6 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 			if acceptance != nil {
 				heading = fmt.Sprintf("#%d Delivery", acceptance.issue)
 				footer = "↑↓ Read  a Accept  q Back"
-				if acceptance.command != "" {
-					heading = fmt.Sprintf("Accept delivery #%d?", acceptance.issue)
-					viewDetail, viewOffset = acceptance.digest+"\n\nRecord acceptance for this tested delivery.", 0
-					footer = "y Confirm  n Cancel"
-				}
 			}
 			if footer == "" {
 				screen = renderDesk(state, issue, items, columns, height, page, selected, viewOffset, viewDetail, notice, reply)
@@ -201,6 +218,8 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-confirmationResize:
+			requireDeliveryReview()
 		case err := <-runner:
 			if err != nil {
 				notice = err.Error()
@@ -375,7 +394,23 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 			}
 			if acceptance != nil && acceptance.command != "" {
 				switch event.key.value {
+				case 'a':
+					if confirmationAction != 'a' {
+						break
+					}
+					if deliveryViewportChanged(confirmationResize, int(out.Fd()), columns, height) {
+						requireDeliveryReview()
+					} else {
+						acceptance.reviewRequired, notice = false, ""
+					}
 				case 'y':
+					if confirmationAction != 'y' {
+						break
+					}
+					if !stableDeliveryViewport(ctx, confirmationResize, int(out.Fd()), columns, height) {
+						requireDeliveryReview()
+						break
+					}
 					err := s.recordDeliveryAcceptance(acceptance.issue, acceptance.digest, acceptance.command, true)
 					switch {
 					case err == nil || errors.Is(err, errDiscussionAlreadyReceived):
@@ -399,7 +434,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 			switch event.key.value {
 			case 'a':
 				if acceptance != nil {
-					acceptance.command, notice = rand.Text(), ""
+					acceptance.command, acceptance.reviewRequired, notice = rand.Text(), false, ""
 				}
 			case deskUp, deskDown:
 				delta := -1

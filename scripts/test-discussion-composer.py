@@ -30,7 +30,7 @@ def painted_text(screen):
 
 
 @contextmanager
-def terminal(argv, env, columns, cwd, transcript=None, controls=None):
+def terminal(argv, env, columns, cwd, transcript=None, controls=None, controlling=False):
     master, slave = pty.openpty()
 
     def resize(columns, rows):
@@ -40,7 +40,14 @@ def terminal(argv, env, columns, cwd, transcript=None, controls=None):
     if controls is not None:
         controls["resize"] = resize
     original = termios.tcgetattr(slave)
-    proc = subprocess.Popen(argv, cwd=cwd, stdin=slave, stdout=slave, stderr=slave, env=env)
+
+    def claim_terminal():
+        os.setsid()
+        fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+        assert os.tcgetpgrp(0) == os.getpgrp()
+
+    proc = subprocess.Popen(argv, cwd=cwd, stdin=slave, stdout=slave, stderr=slave, env=env,
+                            preexec_fn=claim_terminal if controlling else None)
     screen = bytearray() if transcript is None else transcript
     offset = 0
 
@@ -192,6 +199,21 @@ def run(binary, root, project_entry):
         expect("> 待保存")
         expect("\x1b[18;9H", hidden=("Go to",))
         menu_cancel_ms = round(1000 * (time.monotonic() - cancelled_at), 1)
+        send(b"\x10\x1b[B")
+        expect("› Issues")
+        send(b"\x1b\r")
+        expect("> 待保存")
+        expect("\x1b[18;9H", hidden=("Go to",))
+        assert state_file.read_bytes() == original_ledger and not reads.exists()
+        send(b"\x10")
+        expect("Go to")
+        send(b"\x1b")
+        time.sleep(0.08)
+        send(b"[B")
+        expect("› Issues", visible=("Go to",), hidden=("[B",))
+        send(b"\x1b[\x1b")
+        expect("> 待保存")
+        expect("\x1b[18;9H", hidden=("Go to",))
         send(b"\x10\x1b[B\x1b[B\r")
         expect("Inbox  (4/6)")
         send(b"\x10\r")
@@ -270,6 +292,7 @@ def run(binary, root, project_entry):
                       "user_messages": 2, "fixed_agent_requests": 2, "terminal_restored": True,
                       "second_editor_rejected": True, "project_entry": project_entry,
                       "input_initially_focused": True, "tab_restored_draft": True, "menu_cancel_ms": menu_cancel_ms,
+                      "menu_escape_with_queued_keys": True,
                       "resize": [[40, 20], [80, 24], [40, 20]]}))
 
 

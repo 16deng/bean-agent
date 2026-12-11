@@ -6,8 +6,6 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
-
-	"golang.org/x/sys/unix"
 )
 
 const (
@@ -45,37 +43,30 @@ func readDeskKey(in *bufio.Reader, fd int) (deskKey, error) {
 	if r != '\x1b' {
 		return deskKey{value: r}, nil
 	}
-	if in.Buffered() == 0 {
-		// Give a terminal sequence time to arrive after its Escape prefix.
-		poll := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
-		for {
-			n, err := unix.Poll(poll, 35)
-			if err == unix.EINTR {
-				continue
-			}
-			if err != nil {
-				return deskKey{}, err
-			}
-			if n == 0 {
-				return deskKey{value: r}, nil
-			}
-			break
-		}
-	}
-	prefix, err := in.ReadByte()
+	prefix, ready, err := readDeskEscapeByte(in, fd)
 	if err != nil {
 		return deskKey{}, err
 	}
+	if !ready || prefix == '\r' || prefix == '\n' {
+		// Some terminals encode a modified Enter with an Escape prefix.
+		return deskKey{value: r}, nil
+	}
 	if prefix != '[' && prefix != 'O' {
-		return deskKey{}, in.UnreadByte()
+		return deskKey{value: r}, in.UnreadByte()
 	}
 	// Consume a complete control sequence; keep only the prefixes used here.
 	var seq [4]byte
 	size := 0
 	for {
-		b, err := in.ReadByte()
+		b, ready, err := readDeskEscapeByte(in, fd)
 		if err != nil {
 			return deskKey{}, err
+		}
+		if !ready {
+			return deskKey{}, nil
+		}
+		if b == '\x1b' {
+			return deskKey{value: r}, nil
 		}
 		if size < len(seq) {
 			seq[size] = b
@@ -108,6 +99,17 @@ func readDeskKey(in *bufio.Reader, fd int) (deskKey, error) {
 		return readDeskPaste(in)
 	}
 	return deskKey{value: key}, nil
+}
+
+func readDeskEscapeByte(in *bufio.Reader, fd int) (byte, bool, error) {
+	if in.Buffered() == 0 {
+		ready, err := waitForDeskEscapeByte(fd)
+		if err != nil || !ready {
+			return 0, false, err
+		}
+	}
+	b, err := in.ReadByte()
+	return b, err == nil, err
 }
 
 func readDeskPaste(in *bufio.Reader) (deskKey, error) {
