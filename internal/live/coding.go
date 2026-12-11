@@ -20,6 +20,7 @@ import (
 	"github.com/16deng/bean-agent/internal/client"
 	"github.com/16deng/bean-agent/internal/coding"
 	"github.com/16deng/bean-agent/internal/domain"
+	"github.com/16deng/bean-agent/internal/outbox"
 )
 
 type Event struct {
@@ -296,6 +297,12 @@ func execute(ctx context.Context, o Options, id int, j *journal, started chan<- 
 	if work.Run != id || !domain.ValidRequestKey(work.Attempt) || work.Spec.Digest() != o.Selection.Digest || !bytes.Equal(work.Input, coding.Baseline) || domain.Hash(work.Input) != work.InputHash {
 		return Native{}, domain.BadArtifact
 	}
+	box, e := outbox.OpenWorker()
+	if e != nil {
+		return Native{}, e
+	}
+	defer box.Close()
+	key := outbox.Key{Run: id, Attempt: work.Attempt}
 	if e := o.Worker.Value(ctx, "POST", base+"start", map[string]string{"sha256": work.InputHash}, &d); e != nil {
 		return Native{}, e
 	}
@@ -317,7 +324,12 @@ func execute(ctx context.Context, o Options, id int, j *journal, started chan<- 
 	readSource, readSuite := false, false
 	green := ""
 	submitted := false
+	var sent outbox.Returned
+	var submissionErr error
 	_, e = s.Turn(ctx, task, func(c context.Context, name string, raw json.RawMessage) (any, error) {
+		if submissionErr != nil {
+			return nil, submissionErr
+		}
 		switch name {
 		case "bean_read_knowledge":
 			var a struct {
@@ -410,7 +422,7 @@ func execute(ctx context.Context, o Options, id int, j *journal, started chan<- 
 			return map[string]string{"sha256": domain.Hash(next)}, nil
 		case "bean_submit":
 			if submitted {
-				return d, nil
+				return sent, nil
 			}
 			b, e := os.ReadFile(path)
 			if e != nil {
@@ -425,19 +437,30 @@ func execute(ctx context.Context, o Options, id int, j *journal, started chan<- 
 			case <-c.Done():
 				return nil, c.Err()
 			}
-			if e = o.Worker.Value(c, "POST", base+"complete", map[string][]byte{"candidate": b}, &d); e != nil {
+			if _, e = box.Save(key, b); e != nil {
 				return nil, e
 			}
-			if e = o.Worker.Value(c, "POST", base+"publish", nil, &d); e != nil {
-				return nil, e
+			j.record("worker", "saved_tested_code", coding.Path, green)
+			result, e := box.Resend(c, o.Worker, key)
+			if errors.Is(e, client.ErrNoReply) && c.Err() == nil {
+				j.record("worker", "retry_saved_code_after_missing_reply", coding.Path, green)
+				result, e = box.Resend(c, o.Worker, key)
 			}
+			if e != nil {
+				submissionErr = fmt.Errorf("worker result pending; reconnect with bean retry-result %d %s: %w", id, work.Attempt, e)
+				return nil, submissionErr
+			}
+			sent = result
+			j.record("worker", "result_"+result.Receipt.State, coding.Path, green)
 			submitted = true
 			j.add("worker", "published_tested_file")
-			return d, nil
+			return sent, nil
 		}
 		return nil, domain.Denied
 	})
-	if e == nil && !submitted {
+	if submissionErr != nil {
+		e = submissionErr
+	} else if e == nil && !submitted {
 		e = errors.New("real worker finished without submitting a tested patch")
 	}
 	return nat(s), e

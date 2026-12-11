@@ -48,17 +48,25 @@ func New(s *postgres.Store, owner, main, worker string, host *project.Host) (htt
 	mux.HandleFunc("GET /v1/threads/ledger/pending-deliveries", h.auth(200, h.pendingDesk))
 	mux.HandleFunc("GET /v1/threads/ledger/deliveries", h.auth(200, h.inbox))
 	mux.HandleFunc("GET /v1/threads/ledger/deliveries/{run}", h.auth(200, h.inspect))
+	mux.HandleFunc("GET /v1/threads/ledger/deliveries/{run}/review-input/{attempt}/{sha}", h.auth(200, h.reviewInput))
+	mux.HandleFunc("POST /v1/threads/ledger/deliveries/{run}/review", h.auth(200, h.review))
+	mux.HandleFunc("GET /v1/threads/ledger/deliveries/{run}/review", h.auth(200, h.reviewStatus))
+	mux.HandleFunc("POST /v1/threads/ledger/deliveries/{run}/rework", h.auth(200, h.rework))
+	mux.HandleFunc("GET /v1/threads/ledger/deliveries/{run}/versions", h.auth(200, h.reviewVersions))
 	mux.HandleFunc("GET /v1/threads/ledger/deliveries/{run}/conflicts", h.auth(200, h.conflicts))
 	mux.HandleFunc("GET /v1/threads/ledger/deliveries/{run}/conflicts/{attempt}/{sha}", h.auth(200, h.conflict))
 	mux.HandleFunc("POST /v1/runs/{run}/accept", h.auth(200, h.accept))
 	mux.HandleFunc("POST /v1/runs/{run}/claim", h.route(200, true, h.claim))
 	mux.HandleFunc("GET /v1/runs/{run}/attempts/{attempt}/knowledge/{hash}", h.route(200, true, h.knowledge))
 	mux.HandleFunc("GET /v1/runs/{run}/attempts/{attempt}/knowledge/{hash}/layers/{level}", h.route(200, true, h.knowledgeLayer))
+	mux.HandleFunc("GET /v1/runs/{run}/attempts/{attempt}/inputs", h.route(200, true, h.codingInputs))
+	mux.HandleFunc("GET /v1/runs/{run}/attempts/{attempt}/inputs/manifest", h.route(200, true, h.codingInputManifest))
 	mux.HandleFunc("POST /v1/runs/{run}/start", h.route(200, true, h.start))
 	mux.HandleFunc("POST /v1/runs/{run}/complete", h.route(200, true, h.complete))
 	mux.HandleFunc("PUT /v1/runs/{run}/attempts/{attempt}/complete", h.route(200, true, h.result))
 	mux.HandleFunc("POST /v1/runs/{run}/publish", h.route(200, true, h.publish))
 	mux.HandleFunc("PUT /v1/runs/{run}/attempts/{attempt}/publish", h.route(200, true, h.publishResult))
+	mux.HandleFunc("PUT /v1/runs/{run}/attempts/{attempt}/lost", h.auth(200, h.lost))
 	return mux, nil
 }
 func jsonReply(w http.ResponseWriter, code int, v any) {
@@ -103,7 +111,7 @@ func (h handler) route(success int, worker bool, fn action) http.HandlerFunc {
 					code = 403
 				case domain.Missing:
 					code = 404
-				case domain.Unapproved, domain.Stale, domain.Pending, domain.Changed, domain.WrongState, domain.BadArtifact, domain.KeyConflict, domain.WrongAttempt, domain.KnowledgeBudget:
+				case domain.ReviewRequired, domain.Unapproved, domain.Stale, domain.Pending, domain.Changed, domain.WrongState, domain.BadArtifact, domain.KeyConflict, domain.WrongAttempt, domain.KnowledgeBudget:
 					code = 409
 				case domain.Unavailable:
 					code = 501
