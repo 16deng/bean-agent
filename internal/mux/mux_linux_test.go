@@ -9,6 +9,21 @@ import (
 	"time"
 )
 
+func TestNativeSessionsKeepControlCredentialsOutOfTheirEnvironment(t *testing.T) {
+	controlKeys := []string{"BEAN_TOKEN", "BEAN_OWNER_TOKEN", "BEAN_MAIN_TOKEN", "BEAN_WORKER_TOKEN", "BEAN_DEVICE_TICKET", "BEAN_DATABASE_URL"}
+	for _, key := range controlKeys {
+		t.Setenv(key, "synthetic-control-fixture")
+	}
+	for _, entry := range sessionEnv("worker", "fixture worker", "worker") {
+		key, _, _ := strings.Cut(entry, "=")
+		for _, controlKey := range controlKeys {
+			if key == controlKey {
+				t.Fatalf("native session inherited %s", key)
+			}
+		}
+	}
+}
+
 func TestSessionPTYRunInputAndOSC7501(t *testing.T) {
 	changed := make(chan struct{}, 32)
 	s, err := StartSession("main", "main (sh)", "main", t.TempDir(), []string{"/bin/sh"}, 12, 60, func() {

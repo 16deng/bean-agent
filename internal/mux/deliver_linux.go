@@ -73,7 +73,7 @@ func DeliverPatchSafely(repoDir, planID, taskID string, upstreamPatches []string
 	if err != nil {
 		return DeliveryReceipt{}, fmt.Errorf("delivery requires a Git repository: %w", err)
 	}
-	repoRoot := strings.TrimSpace(string(topOut))
+	repoRoot := strings.TrimSuffix(string(topOut), "\n")
 
 	touched, err := patchTouchedPaths(repoRoot, patch)
 	if err != nil {
@@ -110,7 +110,6 @@ func patchTouchedPaths(repoRoot, patch string) ([]string, error) {
 	var paths []string
 	seen := make(map[string]struct{})
 	addPath := func(p string) {
-		p = strings.TrimSpace(p)
 		if p == "" {
 			return
 		}
@@ -203,7 +202,7 @@ func hasDirtyPaths(repoRoot string, paths []string) bool {
 	if len(paths) == 0 {
 		return false
 	}
-	args := append([]string{"-C", repoRoot, "status", "--porcelain", "-z", "--"}, paths...)
+	args := append([]string{"--literal-pathspecs", "-C", repoRoot, "status", "--porcelain", "-z", "--untracked-files=all", "--"}, paths...)
 	out, err := exec.Command("git", args...).Output()
 	if err != nil {
 		return true

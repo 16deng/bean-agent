@@ -216,7 +216,7 @@ func TestMuxDeliveryRequiresReopeningAfterWorkerChangesPatch(t *testing.T) {
 	}
 	backend := NewMemoryDispatchBackend()
 	plan, err := backend.SubmitPlan(DispatchPlan{
-		Goal: "Deliver file", Tasks: []DispatchTask{{ID: "api", Title: "Create file", Brief: "write file", Worker: "/bin/sh"}},
+		Goal: "Deliver file", Tasks: []DispatchTask{{ID: "api", Title: "Create file", Brief: "write file", Worker: "/bin/sh", RequireReview: true}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -242,6 +242,10 @@ func TestMuxDeliveryRequiresReopeningAfterWorkerChangesPatch(t *testing.T) {
 	if !strings.Contains(app.inspectPatch, "visible A") {
 		t.Fatal("expected the first patch to appear on the inspection page")
 	}
+	app.handleInspectTaskInputLocked([]byte("v"))
+	if !strings.Contains(app.statusMsg, "marked reviewed") {
+		t.Fatalf("expected review of the first patch, got %q", app.statusMsg)
+	}
 	if err := os.WriteFile(path, []byte("unseen B\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -253,6 +257,17 @@ func TestMuxDeliveryRequiresReopeningAfterWorkerChangesPatch(t *testing.T) {
 		t.Fatalf("the rejected patch changed the target worktree: %v", err)
 	}
 	app.openTaskInspectLocked(worker)
+	app.handleInspectTaskInputLocked([]byte("y"))
+	if task, _ := backend.TaskRecord("api"); task.Phase != TaskRunning || !strings.Contains(app.statusMsg, "requires review") {
+		t.Fatalf("the old review authorized the replacement: phase=%s status=%q", task.Phase, app.statusMsg)
+	}
+	app.handleInspectTaskInputLocked([]byte("v"))
+	app.dir = t.TempDir()
+	app.handleInspectTaskInputLocked([]byte("y"))
+	if task, _ := backend.TaskRecord("api"); task.Phase != TaskRunning || len(backend.Deliveries()) != 0 || !strings.Contains(app.statusMsg, "delivery error") {
+		t.Fatalf("failed landing consumed the confirmation: phase=%s status=%q", task.Phase, app.statusMsg)
+	}
+	app.dir = repo
 	app.handleInspectTaskInputLocked([]byte("y"))
 	if got, err := os.ReadFile(filepath.Join(repo, "deliver.txt")); err != nil || string(got) != "unseen B\n" {
 		t.Fatalf("checking the replacement did not deliver it: %q, %v", got, err)
@@ -334,5 +349,68 @@ func TestDeliverPatchSafelyProtectsRenameSourceAndNonASCIIDirtyFiles(t *testing.
 	gotUTF8, err := os.ReadFile(filepath.Join(repo, "中文.txt"))
 	if err != nil || string(gotUTF8) != "user-line1\nline2\nline3\nline4\nline5\n" {
 		t.Fatalf("dirty non-ASCII file 中文.txt was modified: %q %v", string(gotUTF8), err)
+	}
+}
+
+func TestDeliverPatchSafelyChecksDirtyNamesLiterally(t *testing.T) {
+	for _, source := range []string{"draft notes ", ":(literal)draft-notes"} {
+		t.Run(source, func(t *testing.T) {
+			verifyDirtyRenameIsolated(t, source)
+		})
+	}
+}
+
+func verifyDirtyRenameIsolated(t *testing.T, source string) {
+	t.Helper()
+	initial := initTestGitRepo(t)
+	repo := filepath.Join(t.TempDir(), "project with trailing space ")
+	if err := os.Rename(initial, repo); err != nil {
+		t.Fatal(err)
+	}
+	const target = "delivered notes"
+	runGit := func(dir string, args ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"--literal-pathspecs", "-C", dir}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v (%s)", args, err, out)
+		}
+		return string(out)
+	}
+	sourcePath := filepath.Join(repo, source)
+	if err := os.WriteFile(sourcePath, []byte("original\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(repo, "add", "--", source)
+	runGit(repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "add notes")
+	worker, err := CreateTaskWorktree(repo, t.TempDir(), "notes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { RemoveTaskWorktree(repo, worker) })
+	base, err := WorktreeHead(worker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runGit(worker, "mv", "--", source, target)
+	_, patch, err := WorktreeDiffFrom(worker, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sourcePath, []byte("user notes\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	before := runGit(repo, "status", "--porcelain", "-z")
+	receipt, err := DeliverPatchSafely(repo, "plan-1", "notes", nil, patch)
+	if err != nil || receipt.Mode != DeliveryBranch {
+		t.Fatalf("delivery = %+v, %v; want a separate branch", receipt, err)
+	}
+	if got, err := os.ReadFile(sourcePath); err != nil || string(got) != "user notes\n" {
+		t.Fatalf("the target worktree changed the user's notes: %q, %v", got, err)
+	}
+	if got := runGit(repo, "status", "--porcelain", "-z"); got != before {
+		t.Fatalf("the target worktree status changed: %q, want %q", got, before)
+	}
+	if got := runGit(repo, "show", receipt.Branch+":"+target); got != "original\n" {
+		t.Fatalf("branch result = %q, want the worker's renamed file", got)
 	}
 }

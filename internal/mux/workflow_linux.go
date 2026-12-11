@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"strings"
 
 	"github.com/16deng/bean-agent/internal/client"
@@ -23,6 +24,10 @@ func showWorkflowPlan(ctx context.Context, dir string, revision int, output io.W
 	control, err := openClient()
 	if err != nil {
 		return err
+	}
+	addr, err := netip.ParseAddrPort(control.Addr)
+	if err != nil || addr.Port() == 0 || addr.Addr().Zone() != "" || !addr.Addr().IsLoopback() {
+		return errors.New("the control view requires a numeric loopback address and port")
 	}
 	// The Git marker selects the project. Credentials can only go to the
 	// separately configured control address, which must match the binding.

@@ -20,6 +20,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/16deng/bean-agent/internal/client"
+	"github.com/16deng/bean-agent/internal/domain"
 )
 
 type focusMode uint8
@@ -593,55 +594,46 @@ func (a *muxApp) handleInspectTaskInputLocked(data []byte) {
 			a.statusMsg = rec.Task.ID + ": review-free"
 		}
 	case "v":
-		if err := a.backend.MarkReviewed(rec.Task.ID, "operator reviewed"); err != nil {
+		if err := a.verifyInspectedPatchLocked(); err != nil {
+			a.statusMsg = err.Error()
+			return
+		}
+		if err := a.backend.MarkReviewed(rec.PlanID, rec.Task.ID, a.inspectPatch, "operator reviewed"); err != nil {
 			a.statusMsg = err.Error()
 		} else {
 			a.statusMsg = rec.Task.ID + ": marked reviewed"
 		}
 	case "y", "a":
-		if !a.inspectReady {
-			a.statusMsg = "no inspected patch; reopen the delivery"
+		if err := a.verifyInspectedPatchLocked(); err != nil {
+			a.statusMsg = err.Error()
 			return
 		}
-		sess := a.inspectSession
-		_, patch, err := WorktreeDiffFrom(sess.Worktree, sess.BaseCommit)
-		if err != nil {
-			a.statusMsg = "verify inspected patch: " + err.Error()
-			return
-		}
-		if patch != a.inspectPatch {
-			a.statusMsg = "delivery changed; reopen and inspect the new patch"
-			return
-		}
-		downstream, err := a.backend.AcceptTask(rec.Task.ID, a.inspectDiffStat, a.inspectPatch)
+		var receipt DeliveryReceipt
+		downstream, err := a.backend.AcceptTask(rec.PlanID, rec.Task.ID, a.inspectDiffStat, a.inspectPatch, func(upstreamPatches []string) error {
+			landed, err := DeliverPatchSafely(a.dir, rec.PlanID, rec.Task.ID, upstreamPatches, a.inspectPatch)
+			if err != nil {
+				return fmt.Errorf("delivery error: %w", err)
+			}
+			receipt = landed
+			return nil
+		})
 		if err != nil {
 			a.statusMsg = err.Error()
 			return
 		}
 
-		// Deliver accepted patch safely: direct working tree when clean, or fallback branch on conflict.
-		upstreamPatches := a.backend.UpstreamPatchesFor(rec.Task.ID)
-		receipt, deliverErr := DeliverPatchSafely(a.dir, rec.PlanID, rec.Task.ID, upstreamPatches, a.inspectPatch)
-		deliveryNote := ""
-		if deliverErr != nil {
-			deliveryNote = fmt.Sprintf("delivery error: %v", deliverErr)
-		} else {
-			receipt.DiffStat = a.inspectDiffStat
-			if len(a.sessions) > 0 {
-				summary := FormatMainDeliverySummary(receipt)
-				if a.sessions[0].WriteInput([]byte(summary)) == nil {
-					receipt.SummarySent = true
-				}
-			}
-			_ = a.backend.RecordDelivery(receipt)
-			switch receipt.Mode {
-			case DeliveryWorkingTree:
-				deliveryNote = "applied to working tree"
-			case DeliveryBranch:
-				deliveryNote = "saved to branch " + receipt.Branch
-			default:
-				deliveryNote = "no file changes"
-			}
+		receipt.DiffStat = a.inspectDiffStat
+		if len(a.sessions) > 0 {
+			summary := FormatMainDeliverySummary(receipt)
+			receipt.SummarySent = a.sessions[0].WriteInput([]byte(summary)) == nil
+		}
+		_ = a.backend.RecordDelivery(receipt)
+		deliveryNote := "no file changes"
+		switch receipt.Mode {
+		case DeliveryWorkingTree:
+			deliveryNote = "applied to working tree"
+		case DeliveryBranch:
+			deliveryNote = "saved to branch " + receipt.Branch
 		}
 
 		if len(downstream) > 0 {
@@ -657,6 +649,21 @@ func (a *muxApp) handleInspectTaskInputLocked(data []byte) {
 		a.focus = focusTerminal
 		a.resizeAllLocked()
 	}
+}
+
+func (a *muxApp) verifyInspectedPatchLocked() error {
+	if !a.inspectReady {
+		return errors.New("reopen the delivery to load an inspected patch")
+	}
+	sess := a.inspectSession
+	_, patch, err := WorktreeDiffFrom(sess.Worktree, sess.BaseCommit)
+	if err != nil {
+		return fmt.Errorf("verify inspected patch: %w", err)
+	}
+	if patch != a.inspectPatch {
+		return errors.New("delivery changed; reopen and inspect the new patch")
+	}
+	return nil
 }
 
 func (a *muxApp) handleConfirmPlanInputLocked(data []byte) {
@@ -1010,7 +1017,7 @@ func renderInspectTaskLines(rec TaskRuntime, diffStat, patch string, rows, cols 
 	}
 	reviewLabel := "review:off"
 	if rec.Task.RequireReview {
-		if rec.Reviewed {
+		if rec.Reviewed && rec.reviewedPatchDigest == domain.Hash([]byte(patch)) {
 			reviewLabel = "review:done"
 		} else {
 			reviewLabel = "review:required"

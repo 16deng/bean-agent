@@ -246,7 +246,7 @@ func LoadProjectBinding(repoDir string) (domain.ProjectBinding, bool) {
 	if err != nil {
 		return domain.ProjectBinding{}, false
 	}
-	commonDir := strings.TrimSpace(string(out))
+	commonDir := strings.TrimSuffix(string(out), "\n")
 	if commonDir == "" {
 		return domain.ProjectBinding{}, false
 	}
@@ -271,7 +271,7 @@ func CreateTaskWorktree(repoDir, parentDir, taskID string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("task worktree requires a Git repository: %w", err)
 	}
-	repoRoot := strings.TrimSpace(string(topOut))
+	repoRoot := strings.TrimSuffix(string(topOut), "\n")
 	if err := exec.Command("git", "-C", repoRoot, "rev-parse", "--verify", "HEAD^{commit}").Run(); err != nil {
 		return "", errors.New("task worktree requires an existing Git commit")
 	}
@@ -416,4 +416,3 @@ func CommitUpstreamPatches(wtPath string, patches []string) error {
 	}
 	return nil
 }
-

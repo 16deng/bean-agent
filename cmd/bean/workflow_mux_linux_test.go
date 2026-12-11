@@ -65,6 +65,16 @@ func TestMuxControlViewReadsOnlyCurrentApprovedProjectPlan(t *testing.T) {
 	if out, stderr, err := view(repo, "", approved.Revision); err == nil || out != "" || !strings.Contains(stderr, "BEAN_TOKEN") {
 		t.Fatalf("missing credential: out=%q, stderr=%q, err=%v", out, stderr, err)
 	}
+	for _, mismatch := range []struct{ addr, message string }{
+		{"127.0.0.1:1", "configured control addresses differ"},
+		{"127.0.0.1:invalid", "numeric loopback address and port"},
+	} {
+		wrong := &fixture{addr: mismatch.addr}
+		out, stderr, err := runBeanCLI(t, wrong, repo, f.main, "mux", "--plan-revision", strconv.Itoa(approved.Revision))
+		if err == nil || out != "" || !strings.Contains(stderr, mismatch.message) {
+			t.Fatalf("mismatched control view: out=%q, stderr=%q, err=%v", out, stderr, err)
+		}
+	}
 	spec.Issues[0].Title = "Replacement title"
 	next, err := main.DraftWorkflowPlan(ctx, project.ID, spec)
 	if err != nil {

@@ -229,7 +229,7 @@ func TestCollabThreeHopChainAndUnrelatedParallelIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := b.AcceptTask("p", statP, patchP); err != nil {
+	if _, err := b.AcceptTask(sub.ID, "p", statP, patchP, fixtureLanding); err != nil {
 		t.Fatal(err)
 	}
 
@@ -247,7 +247,7 @@ func TestCollabThreeHopChainAndUnrelatedParallelIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	next, err := b.AcceptTask("a", statA, patchA)
+	next, err := b.AcceptTask(sub.ID, "a", statA, patchA, fixtureLanding)
 	if err != nil || len(next) != 1 || next[0].ID != "b" {
 		t.Fatalf("AcceptTask(a) = %+v, %v", next, err)
 	}
@@ -275,7 +275,7 @@ func TestCollabThreeHopChainAndUnrelatedParallelIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	next, err = b.AcceptTask("b", statB, patchB)
+	next, err = b.AcceptTask(sub.ID, "b", statB, patchB, fixtureLanding)
 	if err != nil || len(next) != 1 || next[0].ID != "c" {
 		t.Fatalf("AcceptTask(b) = %+v, %v", next, err)
 	}
@@ -336,4 +336,3 @@ func TestCollabBridgeRejectsCommentBeforeDelivery(t *testing.T) {
 		t.Fatalf("onComment was invoked %d time(s) for invalid requests, want 0", deliveredCount)
 	}
 }
-

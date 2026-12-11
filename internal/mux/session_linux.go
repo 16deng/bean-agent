@@ -219,7 +219,9 @@ func sessionEnv(id, name, role string) []string {
 	env := os.Environ()
 	filtered := make([]string, 0, len(env)+4)
 	for _, kv := range env {
-		if strings.HasPrefix(kv, "TERM=") {
+		key, _, _ := strings.Cut(kv, "=")
+		switch key {
+		case "TERM", "BEAN_TOKEN", "BEAN_OWNER_TOKEN", "BEAN_MAIN_TOKEN", "BEAN_WORKER_TOKEN", "BEAN_DEVICE_TICKET", "BEAN_DATABASE_URL":
 			continue
 		}
 		filtered = append(filtered, kv)
