@@ -23,6 +23,85 @@ def browse_issue(expect, send, number):
     expect(f"#{number} Issue discussion")
 
 
+def check_wide_conversations(frontend, env, repo, state):
+    controls = {}
+    ledger = state / "workspace.json"
+    saved = ledger.read_bytes()
+    main = "甲a\u0308\n乙e\u0301"
+    first = "第一项"
+    second = "任务二 e\u0301"
+    sidebar = ("Conversations", " │ ", "#1  First issue", "#2  Second issue")
+    with terminal(frontend, env, 112, repo, controls=controls, controlling=True) as (_, expect, send, leave):
+        expect("\x1b[18;31H", visible=(*sidebar, "› Main conversation", "Talk to lead"))
+        controls["resize"](112, 24)
+        expect("\x1b[22;31H", visible=sidebar)
+        send(b"\x1b[200~" + main.encode() + b"\x1b[201~")
+        expect("> 乙e\u0301")
+        send(b"\x1b[D")
+        expect("\x1b[22;33H", visible=("> 甲a\u0308", "> 乙e\u0301"))
+
+        send(b"\x10\x1b[B\x1b[B\x1b[B")
+        expect("› Hide conversations")
+        controls["resize"](80, 24)
+        expect("› Hide conversations")
+        send(b"\r")
+        expect("\x1b[22;5H", visible=("> 乙e\u0301",), hidden=sidebar)
+        controls["resize"](112, 24)
+        expect("\x1b[22;5H", visible=("> 乙e\u0301",), hidden=sidebar)
+        send(b"\x10\x1b[B\x1b[B\x1b[B")
+        expect("› Show conversations")
+        send(b"\r")
+        expect("\x1b[22;33H", visible=(*sidebar, "> 乙e\u0301"))
+
+        send(b"\x10\x1b[B\r")
+        expect("› #2  draft")
+        send(b"\r")
+        expect("\x1b[22;31H", visible=("› #2  Second issue", "#2 Issue message", "Second discussion only"),
+               hidden=("First discussion only", "> 乙e\u0301"))
+        send(second)
+        expect("> " + second)
+        expect("\x1b[22;39H", visible=("> " + second,))
+        controls["resize"](40, 20)
+        expect("\x1b[18;11H", visible=("> " + second, "#2 Issue message"), hidden=sidebar)
+        controls["resize"](112, 24)
+        expect("\x1b[22;39H", visible=(*sidebar, "> " + second))
+
+        send(b"\x10\x1b[B\x1b[B\r")
+        expect("Review plan  #2")
+        expect("q Back", visible=("› Inbox", " │ "))
+        send(b"\r")
+        expect("a Approve  q Back", visible=("Plan #2 awaiting approval",), hidden=sidebar)
+        send(b"q")
+        expect("q Back", visible=("› Inbox", "Review plan  #2"))
+
+        send(b"\x10\x1b[B\r")
+        expect("› #2  draft")
+        send(b"\x1b[B\x1b[B\r")
+        expect("\x1b[22;31H", visible=("› #1  First issue", "First discussion only"),
+               hidden=("Second discussion only", second))
+        send(first)
+        expect("\x1b[22;37H", visible=("> " + first,))
+        send(b"\x10\r")
+        expect("\x1b[22;33H", visible=("› Main conversation", "> 乙e\u0301"), hidden=(first, second))
+        send("新")
+        expect("\x1b[22;35H", visible=("> 乙新e\u0301",))
+        leave()
+
+    drafts = {
+        "discussion-draft.json": main.replace("乙", "乙新"),
+        "issue-1-draft.json": first,
+        "issue-2-draft.json": second,
+    }
+    for name, text in drafts.items():
+        path = state / name
+        assert json.loads(path.read_text())["text"] == text
+        path.unlink()
+    assert ledger.read_bytes() == saved
+    print(json.dumps({"sidebar": True, "sizes": [[112, 24], [80, 24], [40, 20]],
+                      "menu_toggle_preserves_drafts": True, "inbox_review_full_width": True,
+                      "two_issue_composers": True, "real_models": False}))
+
+
 def check_messages(frontend, env, repo, state, second_digest):
     ledger = state / "workspace.json"
     original_bytes = ledger.read_bytes()
@@ -361,6 +440,7 @@ def run(binary, root):
     bean("comment", "1", "-", "First discussion only")
     bean("comment", "2", "fixture", "Second discussion only")
     state_bytes = (home / "workspace.json").read_bytes()
+    check_wide_conversations([*argv, "desk"], env, repo, home)
 
     sizes = ((40, 20), (80, 24))
     for columns, height in sizes:
