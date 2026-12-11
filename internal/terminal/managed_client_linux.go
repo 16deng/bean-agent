@@ -20,7 +20,7 @@ import (
 	"golang.org/x/term"
 )
 
-const managedUsage = "usage: bean terminal start | attach SESSION_ID | status [SESSION_ID]"
+const managedUsage = "usage: bean terminal start | attach [SESSION_ID] | status [SESSION_ID]"
 const managedExitReadTimeout = 3 * time.Second
 
 func ManagedTerminal(args []string) (int, error) {
@@ -31,10 +31,11 @@ func ManagedTerminal(args []string) (int, error) {
 	if len(args) == 2 {
 		req.ID = args[1]
 	}
+	attachCurrent := req.Action == "attach" && len(args) == 1
 	switch req.Action {
 	case "status":
 	case "start", "attach":
-		if (req.Action == "start" && len(args) != 1) || (req.Action == "attach" && !validManagedID(req.ID)) {
+		if len(args) == 2 && (req.Action == "start" || !validManagedID(req.ID)) {
 			return 0, errors.New(managedUsage)
 		}
 		if err := requireForegroundTTY(); err != nil {
@@ -51,7 +52,7 @@ func ManagedTerminal(args []string) (int, error) {
 	default:
 		return 0, errors.New(managedUsage)
 	}
-	if !req.valid() {
+	if !attachCurrent && !req.valid() {
 		return 0, errors.New(managedUsage)
 	}
 	addr, err := managedAddress(os.Getenv("BEAN_TERMINAL_SOCKET"))
@@ -63,6 +64,15 @@ func ManagedTerminal(args []string) (int, error) {
 		return 0, errors.New("set BEAN_TOKEN to the project's owner credential")
 	}
 	key := newManagedKey(owner)
+	if attachCurrent {
+		statusConn, _, current, err := callManaged(addr, key, managedRequest{Action: "status"})
+		if err != nil {
+			return 0, err
+		}
+		_ = statusConn.Close()
+		// Bind the second, authenticated request to the session we looked up.
+		req.ID = current.ID
+	}
 	conn, reader, reply, err := callManaged(addr, key, req)
 	if err != nil {
 		return 0, err

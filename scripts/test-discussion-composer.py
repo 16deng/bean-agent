@@ -2,13 +2,13 @@
 
 import argparse
 from contextlib import contextmanager
-import argparse
 import errno
 import fcntl
 import json
 import os
 from pathlib import Path
 import pty
+import re
 import select
 import struct
 import subprocess
@@ -18,16 +18,33 @@ import termios
 import time
 
 
+def painted_text(screen):
+    # Replay the workbench's row writes from the latest full clear.
+    frame = screen.rsplit(b"\x1b[H\x1b[2J", 1)[-1]
+    initial = frame.split(b"\x1b", 1)[0]
+    rows = dict(enumerate(initial.split(b"\r\n"), 1))
+    for row, text, erase in re.findall(rb"\x1b\[(\d+);1H([^\x1b]*)(\x1b\[K)?", frame):
+        if text or erase:
+            rows[int(row)] = text
+    return b"\n".join(rows[row] for row in sorted(rows))
+
+
 @contextmanager
-def terminal(argv, env, columns, cwd):
+def terminal(argv, env, columns, cwd, transcript=None, controls=None):
     master, slave = pty.openpty()
-    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 20, columns, 0, 0))
+
+    def resize(columns, rows):
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
+
+    resize(columns, 20)
+    if controls is not None:
+        controls["resize"] = resize
     original = termios.tcgetattr(slave)
     proc = subprocess.Popen(argv, cwd=cwd, stdin=slave, stdout=slave, stderr=slave, env=env)
-    screen = bytearray()
+    screen = bytearray() if transcript is None else transcript
     offset = 0
 
-    def expect(text, *, absent=()):
+    def expect(text, *, absent=(), visible=(), hidden=()):
         nonlocal offset
         wanted = text.encode()
         deadline = time.monotonic() + 8
@@ -37,7 +54,11 @@ def terminal(argv, env, columns, cwd):
                 section = screen[offset:found + len(wanted)]
                 assert all(value.encode() not in section for value in absent), section
                 offset = found + len(wanted)
-                return
+                if visible or hidden:
+                    painted = painted_text(screen[:offset])
+                    assert all(value.encode() in painted for value in visible), painted
+                    assert all(value.encode() not in painted for value in hidden), painted
+                return bytes(section)
             left = deadline - time.monotonic()
             if left <= 0 or not select.select([master], [], [], left)[0]:
                 raise AssertionError(f"missing {text!r} in {screen[-2400:]!r}")
@@ -140,15 +161,26 @@ def run(binary, root, project_entry):
     original = "  /approve literal specimen\n" + "长中文" * 120 + "\n```go\n\treturn 安好\n```\n结尾e\u0301❌"
     draft = original.removesuffix("e\u0301❌") + "好了\n待保存"
 
-    with terminal(frontend, env, 40, repository) as (_, expect, send, leave):
+    controls = {}
+    with terminal(frontend, env, 40, repository, controls=controls) as (_, expect, send, leave):
         expect("Talk to lead")
-        send(b"\r")
         expect("Ctrl+J Newline")
         send(b"\x1b[200~" + original.encode() + b"\x1b[201~")
         expect("结尾e\u0301❌")
         send(b"\x1b[D\x7f\x1b[3~" + "好了\n待保存".encode())
         expect("> 待保存")
+        expect("\x1b[18;9H")
+        controls["resize"](80, 24)
+        expect("> 待保存")
+        expect("\x1b[22;9H")
+        controls["resize"](40, 20)
+        expect("\x1b[18;9H")
         await_json(draft_file, lambda value: value["text"] == draft)
+        send(b"\t")
+        expect("↑↓ Navigate")
+        send(b"\t" * 5)
+        expect("> 待保存")
+        expect("\x1b[18;9H")
         send(b"\x1b[200~" + b"a" * 20000 + b"\x1b[201~")
         expect("Paste exceeds the message limit")
         send(b"\x1b[200~\x1b[31m\x1b[201~")
@@ -170,11 +202,9 @@ def run(binary, root, project_entry):
 
     with terminal(frontend, env, 80, repository) as (proc, expect, send, _):
         expect("Talk to lead")
-        send(b"\r")
         expect("> 待保存")
-        with terminal(frontend, env, 80, repository) as (_, second_expect, second_send, second_leave):
+        with terminal(frontend, env, 80, repository) as (_, second_expect, _, second_leave):
             second_expect("Talk to lead")
-            second_send(b"\r")
             second_expect("open discussion draft: workspace operation is already running")
             second_leave()
         send("后缀")
@@ -188,7 +218,6 @@ def run(binary, root, project_entry):
 
     with terminal(frontend, env, 40, repository) as (_, expect, send, leave):
         expect("Talk to lead")
-        send(b"\r")
         expect("> 待保存后缀")
         send(b"\r")
         expect("fixture reply")
@@ -197,8 +226,7 @@ def run(binary, root, project_entry):
         assert len(reads.read_text().splitlines()) == 1
         assert json.loads(reads.read_text()) == draft
         assert not json.loads(draft_file.read_text())["text"]
-        send(b"\r")
-        expect("Ctrl+J Newline")
+        expect("\x1b[18;3H", visible=("Ctrl+J Newline",))
         send("fixture response fails\r")
         expect("Message saved; follow-up failed")
         assert not json.loads(draft_file.read_text())["text"]
@@ -208,7 +236,9 @@ def run(binary, root, project_entry):
     assert source.read_text() == "pinned original bytes\n"
     print(json.dumps({"widths": [40, 80], "draft_bytes": len(draft.encode()),
                       "user_messages": 2, "fixed_agent_requests": 2, "terminal_restored": True,
-                      "second_editor_rejected": True, "project_entry": project_entry}))
+                      "second_editor_rejected": True, "project_entry": project_entry,
+                      "input_initially_focused": True, "tab_restored_draft": True,
+                      "resize": [[40, 20], [80, 24], [40, 20]]}))
 
 
 if __name__ == "__main__":

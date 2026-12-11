@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -93,6 +94,16 @@ func (c *discussionComposer) close() error {
 	return c.checkpoint()
 }
 
+func (c *discussionComposer) prepareSend() error {
+	if strings.TrimSpace(c.draft.Text) == "" {
+		return errors.New("Enter a message")
+	}
+	if c.draft.MessageID == "" {
+		c.draft.MessageID = rand.Text()
+	}
+	return c.checkpoint()
+}
+
 func draftBoundary(text string, pos int) int {
 	if pos <= 0 {
 		return 0
@@ -172,16 +183,41 @@ func (c *discussionComposer) edit(key deskKey) string {
 	return ""
 }
 
-func (c *discussionComposer) render(width, height int, notice string) string {
+func renderDiscussionComposer(d discussionDraft, main string, history []Discussion, width, height int, notice string, reply []string) string {
+	width, height = max(12, width), max(8, height)
+	lines, row, col := layoutDiscussionDraft(d, width-3)
+	visible := min(4, max(1, (height-4-len(reply))/2))
+	start := max(0, row-visible+1)
+	input := lines[start:min(len(lines), start+visible)]
+	screen := []string{"Discussion", deskLine("Talk to "+main, width)}
+	historySize := max(0, height-len(screen)-len(input)-len(reply)-3)
+	for _, message := range history[max(0, len(history)-historySize):] {
+		firstLine, _, _ := strings.Cut(message.Text, "\n")
+		screen = append(screen, deskLine(message.Role+"  "+firstLine, width))
+	}
+	for _, line := range reply {
+		screen = append(screen, deskLine(line, width))
+	}
+	if notice != "" {
+		screen = append(screen, deskLine(notice, width))
+	}
+	for len(screen) < height-len(input)-2 {
+		screen = append(screen, "")
+	}
+	cursorRow := len(screen) + row - start + 1
+	for _, line := range input {
+		screen = append(screen, "> "+line)
+	}
+	screen = append(screen, deskLine("Enter Send  Ctrl+J Newline", width), deskLine("Tab Switch  Ctrl+G Browse", width))
+	return strings.Join(screen, "\n") + fmt.Sprintf("\x1b[%d;%dH", cursorRow, 3+col)
+}
+
+func (c *discussionComposer) renderIssue(width, height int, notice string) string {
 	width, height = max(12, width), max(8, height)
 	lines, row, col := layoutDiscussionDraft(c.draft, width-3)
 	visible := height - 4
 	start := max(0, row-visible+1)
-	heading := "Discussion"
-	if c.issue != 0 {
-		heading = fmt.Sprintf("#%d Issue message", c.issue)
-	}
-	screen := []string{heading, detailLines("Enter Send  Ctrl+J Newline  Ctrl+G Back", width-1)[0]}
+	screen := []string{fmt.Sprintf("#%d Issue message", c.issue), detailLines("Enter Send  Ctrl+J Newline  Ctrl+G Back", width-1)[0]}
 	for _, line := range lines[start:min(len(lines), start+visible)] {
 		screen = append(screen, "> "+line)
 	}
@@ -221,7 +257,7 @@ func layoutDiscussionDraft(d discussionDraft, columns int) ([]string, int, int) 
 				return r
 			}, cluster)
 		}
-		cells := uniseg.StringWidth(cluster)
+		cells := viewerClusterWidth(cluster, uniseg.StringWidth(cluster))
 		if used+cells > columns {
 			advance()
 		}

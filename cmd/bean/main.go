@@ -586,4 +586,4 @@ func serve(a string) error {
 }
 
 const clientUsage = usage + " | mcp | follow-presence | resume-code RUN NEXT_ATTEMPT | open-late RUN OLD_ATTEMPT SHA256 | list-late RUN OLD_ATTEMPT [AFTER_SHA256] | retry-result RUN ATTEMPT [--wait] | retry-checked RUN ATTEMPT INPUT_SHA --stopped EVIDENCE | send-inputs RUN ATTEMPT | receive-inputs RUN ATTEMPT | checkpoint show|retry SEQ | " + projectMarkdownUsage + " | " + knowledgePairUsage + " | " + deviceUsage + " | " + workNoteUsage +
-	" | terminal start | terminal attach SESSION_ID | terminal status [SESSION_ID]"
+	" | terminal start | terminal attach [SESSION_ID] | terminal status [SESSION_ID]"

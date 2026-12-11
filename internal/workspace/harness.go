@@ -21,7 +21,7 @@ import (
 // A harness exchanges one scoped request for a reply and native session ID.
 // Model discovery is local to the same configured harness.
 type harness interface {
-	Run(context.Context, request) (reply, error)
+	Run(context.Context, request, func(codex.TurnUpdate)) (reply, error)
 	ListModels(context.Context) (string, error)
 }
 
@@ -30,7 +30,7 @@ type reply struct {
 	Text    string `json:"text"`
 }
 
-type harnessTurn func(ctx context.Context, profile Agent, dir string, req request, body []byte) (reply, error)
+type harnessTurn func(ctx context.Context, profile Agent, dir string, req request, body []byte, observe func(codex.TurnUpdate)) (reply, error)
 
 type localHarness struct {
 	profile Agent
@@ -53,14 +53,18 @@ func newHarness(profile Agent) (harness, error) {
 }
 
 func callAgent(ctx context.Context, profile Agent, req request) (reply, error) {
+	return callAgentWithUpdates(ctx, profile, req, nil)
+}
+
+func callAgentWithUpdates(ctx context.Context, profile Agent, req request, observe func(codex.TurnUpdate)) (reply, error) {
 	h, err := newHarness(profile)
 	if err != nil {
 		return reply{}, err
 	}
-	return h.Run(ctx, req)
+	return h.Run(ctx, req, observe)
 }
 
-func (h localHarness) Run(parent context.Context, req request) (reply, error) {
+func (h localHarness) Run(parent context.Context, req request, observe func(codex.TurnUpdate)) (reply, error) {
 	ctx, cancel := context.WithTimeout(parent, 8*time.Minute)
 	defer cancel()
 	body, err := json.Marshal(req)
@@ -75,7 +79,7 @@ func (h localHarness) Run(parent context.Context, req request) (reply, error) {
 		return reply{}, err
 	}
 	defer os.RemoveAll(dir)
-	return h.turn(ctx, h.profile, dir, req, body)
+	return h.turn(ctx, h.profile, dir, req, body, observe)
 }
 
 func (h localHarness) ListModels(parent context.Context) (string, error) {
@@ -109,7 +113,7 @@ func (h localHarness) ListModels(parent context.Context) (string, error) {
 	return strings.TrimRight(catalog, "\n"), nil
 }
 
-func runCodex(ctx context.Context, profile Agent, dir string, req request, body []byte) (reply, error) {
+func runCodex(ctx context.Context, profile Agent, dir string, req request, body []byte, observe func(codex.TurnUpdate)) (reply, error) {
 	canary := filepath.Join(dir, "unselected")
 	if err := os.WriteFile(canary, []byte("outside selection\n"), fileMode); err != nil {
 		return reply{}, err
@@ -120,13 +124,13 @@ func runCodex(ctx context.Context, profile Agent, dir string, req request, body 
 		return reply{}, err
 	}
 	defer s.Close()
-	answer, err := s.Turn(ctx, string(body), func(context.Context, string, json.RawMessage) (any, error) {
+	answer, err := s.TurnWithUpdates(ctx, string(body), func(context.Context, string, json.RawMessage) (any, error) {
 		return nil, errors.New("tool is outside this session's grant")
-	})
+	}, observe)
 	return reply{Session: s.ID, Text: answer}, err
 }
 
-func runClaude(ctx context.Context, profile Agent, dir string, req request, body []byte) (reply, error) {
+func runClaude(ctx context.Context, profile Agent, dir string, req request, body []byte, _ func(codex.TurnUpdate)) (reply, error) {
 	cli := profile.Command
 	if cli == "" {
 		cli = "claude"
@@ -151,7 +155,7 @@ func runClaude(ctx context.Context, profile Agent, dir string, req request, body
 	return reply{Session: result.Session, Text: result.Text}, nil
 }
 
-func runCommandHarness(ctx context.Context, profile Agent, dir string, _ request, body []byte) (reply, error) {
+func runCommandHarness(ctx context.Context, profile Agent, dir string, _ request, body []byte, _ func(codex.TurnUpdate)) (reply, error) {
 	raw, err := runAdapter(ctx, dir, profile.Command, profile.commandArgs(), body)
 	if err != nil {
 		return reply{}, err
