@@ -102,17 +102,8 @@ func confirmWorkspaceSetup(ctx context.Context, input *os.File) (bool, error) {
 func discoverWorkspaceConfig(ctx context.Context, root, base string) (Config, error) {
 	var agents []Agent
 	for _, kind := range []string{"codex", "claude"} {
-		executable, err := exec.LookPath(kind)
-		if err != nil || !filepath.IsAbs(executable) {
-			continue
-		}
-		resolved, err := filepath.EvalSymlinks(executable)
-		if err != nil || !outsideRepository(root, resolved) {
-			continue
-		}
-		info, err := os.Stat(resolved)
-		if err == nil && info.Mode().IsRegular() {
-			agents = append(agents, Agent{Kind: kind, Command: resolved})
+		if executable := findBootstrapAgent(root, kind); executable != "" {
+			agents = append(agents, Agent{Kind: kind, Command: executable})
 		}
 	}
 	if len(agents) == 0 {
@@ -141,4 +132,25 @@ func discoverWorkspaceConfig(ctx context.Context, root, base string) (Config, er
 		}
 	}
 	return c, ctx.Err()
+}
+
+func findBootstrapAgent(root, kind string) string {
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		if !filepath.IsAbs(dir) || !outsideRepository(root, dir) {
+			continue
+		}
+		executable, err := exec.LookPath(filepath.Join(dir, kind))
+		if err != nil {
+			continue
+		}
+		resolved, err := filepath.EvalSymlinks(executable)
+		if err != nil || !outsideRepository(root, resolved) {
+			continue
+		}
+		info, err := os.Stat(resolved)
+		if err == nil && info.Mode().IsRegular() {
+			return resolved
+		}
+	}
+	return ""
 }

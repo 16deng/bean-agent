@@ -2,6 +2,7 @@
 
 import json
 import os
+import os
 from pathlib import Path
 import runpy
 import shlex
@@ -84,6 +85,11 @@ def run(binary, root):
     })
     (go.repo / "README.md").write_text("changed uncommitted description\n")
     (go.repo / "package.json").write_text('{"scripts":{"test":"uncommitted command"}}')
+    go.fake_agent(go.repo / "codex")
+    shadow = go.root / "shadow"
+    shadow.mkdir()
+    (shadow / "codex").symlink_to(go.repo / "codex")
+    go.env["PATH"] = os.pathsep.join(map(str, (".", go.repo, shadow, go.bin)))
     before = go.git("status", "--porcelain=v1")
     original_git = go.git_metadata()
     for args in ((), ("workspace", "init", ".")):
@@ -180,6 +186,7 @@ def run(binary, root):
     print(json.dumps({"confirmed_go_and_npm": True, "unknown_checks_empty": True, "rejected_noninteractive": True,
                       "rejected_non_git_and_unborn_head": True, "cancelled_without_writes": ["n", "Ctrl+C"],
                       "rejected_changed_head": True, "rejected_project_cli": True,
+                      "safe_path_fallback": True,
                       "explicit_init_preserved": True, "actual_agent_launches": 0}))
 
 
