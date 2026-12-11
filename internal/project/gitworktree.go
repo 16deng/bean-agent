@@ -177,6 +177,19 @@ func gitWTRun(dir, ceiling string, input []byte, args ...string) ([]byte, error)
 }
 
 func gitWTRunContext(ctx context.Context, dir, ceiling string, input []byte, args ...string) ([]byte, error) {
+	cmd, err := gitWTCommandContext(ctx, dir, ceiling, args...)
+	if err != nil {
+		return nil, err
+	}
+	cmd.Stdin = bytes.NewReader(input)
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("git %s: %w", args[0], err)
+	}
+	return out, nil
+}
+
+func gitWTCommandContext(ctx context.Context, dir, ceiling string, args ...string) (*exec.Cmd, error) {
 	flags := []string{"--no-replace-objects",
 		"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
 		"-c", "core.untrackedCache=false", "-c", "gc.auto=0",
@@ -198,12 +211,7 @@ func gitWTRunContext(ctx context.Context, dir, ceiling string, input []byte, arg
 	}
 	cmd.Dir = dir
 	cmd.Env = env
-	cmd.Stdin = bytes.NewReader(input)
-	out, err := cmd.Output()
-	if err != nil {
-		return nil, fmt.Errorf("git %s: %w", args[0], err)
-	}
-	return out, nil
+	return cmd, nil
 }
 
 func gitWTLowerHex(s string, n int) bool {

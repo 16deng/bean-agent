@@ -175,7 +175,10 @@ func validWorkflowManifest(manifest *KnowledgeManifest) bool {
 }
 
 func validWorkflowGraph(issues []WorkflowIssueSpec, keys map[string]int) bool {
-	dependencies := make([][]int, len(issues))
+	dependencies, valid := workflowDependencyEdges(issues, keys)
+	if !valid {
+		return false
+	}
 	parents := make([][]int, len(issues))
 	for i, issue := range issues {
 		if issue.ParentIssueKey != "" {
@@ -184,15 +187,6 @@ func validWorkflowGraph(issues []WorkflowIssueSpec, keys map[string]int) bool {
 				return false
 			}
 			parents[i] = []int{parent}
-		}
-		seen := make(map[int]bool, len(issue.DependsOn))
-		for _, key := range issue.DependsOn {
-			dependency, exists := keys[key]
-			if !exists || seen[dependency] {
-				return false
-			}
-			seen[dependency] = true
-			dependencies[i] = append(dependencies[i], dependency)
 		}
 	}
 	ranks, valid := workflowGraphRanks(dependencies)
@@ -203,6 +197,47 @@ func validWorkflowGraph(issues []WorkflowIssueSpec, keys map[string]int) bool {
 		return false
 	}
 	return validWorkflowWriteScopes(issues, dependencies, ranks)
+}
+
+func workflowDependencyEdges(issues []WorkflowIssueSpec, keys map[string]int) ([][]int, bool) {
+	edges := make([][]int, len(issues))
+	for i, issue := range issues {
+		seen := make(map[int]bool, len(issue.DependsOn))
+		for _, key := range issue.DependsOn {
+			dependency, exists := keys[key]
+			if !exists || seen[dependency] {
+				return nil, false
+			}
+			seen[dependency] = true
+			edges[i] = append(edges[i], dependency)
+		}
+	}
+	return edges, true
+}
+
+// ExecutionOrder orders a frozen plan by dependency, using the authored order
+// to visit independent issues. Parent relationships only affect presentation.
+func (s WorkflowPlanSpec) ExecutionOrder() ([]WorkflowIssueSpec, error) {
+	keys := make(map[string]int, len(s.Issues))
+	for i, issue := range s.Issues {
+		keys[issue.IssueKey] = i
+	}
+	if len(keys) != len(s.Issues) {
+		return nil, Invalid
+	}
+	edges, valid := workflowDependencyEdges(s.Issues, keys)
+	if !valid {
+		return nil, Invalid
+	}
+	ranks, valid := workflowGraphRanks(edges)
+	if !valid {
+		return nil, Invalid
+	}
+	ordered := make([]WorkflowIssueSpec, len(ranks))
+	for i, rank := range ranks {
+		ordered[rank-1] = s.Issues[i]
+	}
+	return ordered, nil
 }
 
 // workflowGraphRanks gives each dependency a lower rank than its dependents.
