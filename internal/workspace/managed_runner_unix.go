@@ -31,7 +31,6 @@ func (s Store) startManagedRunner() (<-chan error, error) {
 		return nil, err
 	}
 	cmd := exec.Command(binary, "workspace", "--state", s.Dir, "run", "--managed")
-	cmd.Dir = s.Dir
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.ExtraFiles = []*os.File{lock}
 	if err := cmd.Start(); err != nil {

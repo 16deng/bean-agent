@@ -14,7 +14,7 @@ import time
 
 
 fixture = runpy.run_path(str(Path(__file__).with_name("test-discussion-composer.py")))
-terminal, await_json = fixture["terminal"], fixture["await_json"]
+terminal = fixture["terminal"]
 CLEAR = "\x1b[H\x1b[2J"
 
 

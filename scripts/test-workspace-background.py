@@ -60,6 +60,7 @@ def exercise(binary, sandbox, root, crash):
     env.pop("BEAN_WORKSPACE", None)
     repo = root / "project"
     subprocess.run(["git", "init", "-q", repo], check=True, env=env)
+    (repo / ".git" / "fixture-bwrap").symlink_to(sandbox)
     # The dependent ticket pins committed versions; its request then receives the reviewed updates.
     for name in ("alpha.txt", "beta.txt"):
         (repo / name).write_text("initial\n")
@@ -69,7 +70,7 @@ def exercise(binary, sandbox, root, crash):
     cfg = root / "config.json"
     profile = {"kind": "command", "command": sys.executable, "args": [str(Path(__file__).resolve()), "--fixture", str(root)]}
     cfg.write_text(json.dumps({"main": "lead", "reviewer": "lead", "parallelism": 2,
-                               "sandbox": str(sandbox), "agents": {"lead": profile},
+                               "sandbox": "./.git/fixture-bwrap", "agents": {"lead": profile},
                                "checks": {"contents": {"argv": ["/bin/sh", "-c",
                                    "test -s alpha.txt && test -s beta.txt"]}}}))
 
