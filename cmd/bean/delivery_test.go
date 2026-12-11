@@ -109,6 +109,15 @@ func TestVersionedReportApprovalBeforeDispatch(t *testing.T) {
 func TestTwoFixturePrograms(t *testing.T) {
 	f := titleProject(t)
 	h := plan(t, f, true)
+	approval := f.call(f.owner, "", "show", "1")
+	if approval["sha256"] != h || approval["active"] != true || approval["approved_by"] != "owner" || approval["approved_at"] == nil {
+		t.Fatalf("missing owner approval for the fixture plan: %v", approval)
+	}
+	f.stop()
+	f.start()
+	if reopened := f.call(f.main, "", "show", "1"); !reflect.DeepEqual(reopened, approval) {
+		t.Fatalf("expected the same approved plan after restarting: %v", reopened)
+	}
 	prog, e := os.Executable()
 	if e != nil {
 		t.Fatal(e)
@@ -165,8 +174,8 @@ func TestTwoFixturePrograms(t *testing.T) {
 	if v := inbox["run_ids"].([]any); len(v) != 1 || v[0] != float64(queued.Run) {
 		t.Fatal(inbox)
 	}
-	if f.call(f.main, "", "status")["approval_count"] != 1.0 {
-		t.Fatal("duplicate approval")
+	if status := f.call(f.main, "", "status"); status["approval_count"] != 1.0 || status["run_count"] != 1.0 {
+		t.Fatalf("expected one approval and one run: %v", status)
 	}
 	f.stop()
 	f.start()
@@ -180,7 +189,7 @@ func TestTwoFixturePrograms(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		record, e := json.MarshalIndent(map[string]any{"evidence": "fixture", "plan_sha256": h, "receipt": accepted}, "", "  ")
+		record, e := json.MarshalIndent(map[string]any{"evidence": "fixture", "plan_sha256": h, "approval": approval, "receipt": accepted}, "", "  ")
 		if e != nil {
 			t.Fatal(e)
 		}

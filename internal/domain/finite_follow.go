@@ -24,6 +24,7 @@ type FollowSelection struct {
 type FollowClaimInput struct {
 	Revision      int `json:"revision"`
 	ExpectedEpoch int `json:"expected_epoch"`
+	ExpectedRun   int `json:"expected_run_id,omitempty"`
 }
 
 type FollowReceipt struct {
@@ -37,6 +38,11 @@ type FollowReceipt struct {
 	ObservationSource string    `json:"observation_source"`
 	CheckedAt         time.Time `json:"checked_at"`
 	Phase             string    `json:"phase"`
+}
+
+type FollowResult struct {
+	FollowReceipt
+	Replayed bool `json:"replayed"`
 }
 
 // FollowTruth deliberately makes a zero-value observation incomplete.

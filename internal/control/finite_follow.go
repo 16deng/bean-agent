@@ -34,8 +34,5 @@ func (h handler) claimFollow(w http.ResponseWriter, r *http.Request, actor strin
 	if err != nil {
 		return nil, err
 	}
-	return struct {
-		domain.FollowReceipt
-		Replayed bool `json:"replayed"`
-	}{receipt, replayed}, nil
+	return domain.FollowResult{FollowReceipt: receipt, Replayed: replayed}, nil
 }

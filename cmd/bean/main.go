@@ -34,7 +34,7 @@ func main() {
 			os.Exit(int(status))
 		}
 		if e.Error() == clientUsage {
-			e = errors.New(clientUsage + " | lost RUN ATTEMPT")
+			e = errors.New(clientUsage + " | lost RUN ATTEMPT | " + followUsage)
 		}
 		fmt.Fprintln(os.Stderr, e)
 		os.Exit(1)
@@ -102,6 +102,9 @@ func run(args []string) error {
 	}
 	if args[0] == "mcp" && len(args) == 1 {
 		return mcp.Serve(context.Background(), c, os.Stdin, os.Stdout)
+	}
+	if args[0] == "follow-watch" {
+		return followWatch(c, args[1:], os.Stdout)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()

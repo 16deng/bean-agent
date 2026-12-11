@@ -7,8 +7,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -38,8 +41,9 @@ func TestMCPStdioHandshake(t *testing.T) {
 		}
 	}
 	if err := json.Unmarshal(replies[3].Result, &list); err != nil ||
-		string(replies[3].ID) != `"list"` || len(list.Tools) != 3 ||
-		list.Tools[0].Name != "bean_delegate" || list.Tools[1].Name != "bean_inbox" || list.Tools[2].Name != "bean_get_run" {
+		string(replies[3].ID) != `"list"` || len(list.Tools) != 4 ||
+		list.Tools[0].Name != "bean_delegate" || list.Tools[1].Name != "bean_inbox" ||
+		list.Tools[2].Name != "bean_get_run" || list.Tools[3].Name != "bean_events" {
 		t.Fatalf("unexpected tool list: %s", replies[3].Result)
 	}
 	if replies[4].Error.Code != -32602 {
@@ -91,6 +95,110 @@ func TestMCPDispatchesOnlyApprovedPlan(t *testing.T) {
 		delivered["write_state"] != "written" || delivered["candidate_sha256"] != domain.Hash(fix) ||
 		delivered["actual_file"] != base64.StdEncoding.EncodeToString(fix) {
 		t.Fatalf("unexpected delivery: %+v", delivered)
+	}
+}
+
+func TestMCPEventsResumeAfterRestart(t *testing.T) {
+	f := titleProject(t)
+	const privateComment = "synthetic comment text excluded from the event feed"
+	eventFrame := func(cursor string) string {
+		return `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"bean_events","arguments":{"after":` + strconv.Quote(cursor) + `}}}`
+	}
+	type wirePage struct {
+		Thread    string `json:"thread_id"`
+		NextAfter int64  `json:"next_after,string"`
+		More      bool   `json:"more_events"`
+		Events    []struct {
+			Seq  int64  `json:"seq,string"`
+			Kind string `json:"kind"`
+			Run  int64  `json:"run_id"`
+		} `json:"events"`
+	}
+	pageAfter := func(cursor string) wirePage {
+		t.Helper()
+		reply := runMCP(t, f.addr, f.main, mcpInitialize, eventFrame(cursor))[1]
+		if bytes.Contains(reply.Result, []byte(privateComment)) {
+			t.Fatal("event read disclosed comment text")
+		}
+		raw, err := json.Marshal(reply.check(t, ""))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var page wirePage
+		if err := json.Unmarshal(raw, &page); err != nil {
+			t.Fatal(err)
+		}
+		return page
+	}
+	f.call(f.owner, "", "comment", privateComment)
+	first := pageAfter("0")
+	if first.Thread != domain.Thread || len(first.Events) != 1 || first.Events[0].Kind != "comment" ||
+		first.Events[0].Seq != first.NextAfter || first.More {
+		t.Fatalf("unexpected first page: %+v", first)
+	}
+	f.stop()
+	f.start()
+	f.call(f.owner, "", "comment", privateComment)
+	second := pageAfter(strconv.FormatInt(first.NextAfter, 10))
+	if len(second.Events) != 1 || second.Events[0].Kind != "comment" || second.Events[0].Seq != first.NextAfter+1 ||
+		second.NextAfter != second.Events[0].Seq || second.More {
+		t.Fatalf("unexpected resumed page: %+v", second)
+	}
+	cursor := strconv.FormatInt(second.NextAfter, 10)
+	end := pageAfter(cursor)
+	if end.Events == nil || len(end.Events) != 0 || end.NextAfter != second.NextAfter || end.More {
+		t.Fatalf("unexpected final page: %+v", end)
+	}
+	runMCP(t, f.addr, f.worker, mcpInitialize, eventFrame(cursor))[1].check(t, string(domain.Denied))
+	for _, bad := range []string{"", "-1", "9223372036854775808"} {
+		runMCP(t, f.addr, f.main, mcpInitialize, eventFrame(bad))[1].check(t, string(domain.Invalid))
+	}
+	hash := plan(t, f, true)
+	f.call(f.main, "", "delegate", "1", hash)
+	f.call(f.worker, "", "fixture-worker", "1")
+	page := pageAfter(cursor)
+	for _, event := range page.Events {
+		if event.Kind == "delivered" && event.Run == 1 {
+			return
+		}
+	}
+	t.Fatalf("missing delivered event for Run 1: %+v", page)
+}
+
+func TestMCPEventsPreservesLargeCursor(t *testing.T) {
+	const large = "9007199254740993"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/threads/ledger/events" {
+			t.Errorf("unexpected event request: %s", r.RequestURI)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		switch r.URL.Query().Get("after") {
+		case "9007199254740992":
+			_, _ = io.WriteString(w, `{"thread_id":"ledger","watermark":`+large+`,"next_after":`+large+
+				`,"more_events":false,"events":[{"seq":`+large+`,"kind":"delivered","run_id":1}]}`)
+		case large:
+			_, _ = io.WriteString(w, `{"thread_id":"ledger","watermark":`+large+`,"next_after":`+large+`,"more_events":false,"events":[]}`)
+		default:
+			t.Errorf("unexpected event cursor: %s", r.RequestURI)
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer server.Close()
+	read := func(after string) map[string]any {
+		t.Helper()
+		eventFrame := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"bean_events","arguments":{"after":` + strconv.Quote(after) + `}}}`
+		return runMCP(t, server.Listener.Addr().String(), "synthetic", mcpInitialize, eventFrame)[1].check(t, "")
+	}
+	page := read("9007199254740992")
+	events, ok := page["events"].([]any)
+	if page["next_after"] != large || page["watermark"] != large || !ok || len(events) != 1 ||
+		events[0].(map[string]any)["seq"] != large {
+		t.Fatalf("lost precision in event positions: %+v", page)
+	}
+	tail := read(page["next_after"].(string))
+	if tail["next_after"] != large || len(tail["events"].([]any)) != 0 {
+		t.Fatalf("unexpected events after exact continuation: %+v", tail)
 	}
 }
 
