@@ -113,6 +113,10 @@ func TestReworkPreservesIssueAndExactVersions(t *testing.T) {
 	planSHA := draft["sha256"].(string)
 	f.call(f.owner, "", "approve", "1", planSHA)
 	first := f.call(f.main, "", "delegate", "1", planSHA)
+	pending := func(token string) []any {
+		t.Helper()
+		return f.call(token, "", "desk")["pending"].([]any)
+	}
 	attemptA, hashA, candidateA := publishReviewVersion(t, f, "1", "!(day < start || day >= next)", false)
 	f.call(f.main, "invalid_state", "rework", "1", attemptA, hashA)
 	input := f.call(f.owner, "", "review-input", "1", attemptA, hashA)
@@ -144,6 +148,9 @@ func TestReworkPreservesIssueAndExactVersions(t *testing.T) {
 	data, err := base64.StdEncoding.DecodeString(written["actual_file"].(string))
 	if err != nil || written["write_state"] != "written" || written["actual_path"] != domain.CodingFile(1) || !bytes.Equal(data, candidateA) {
 		t.Fatalf("writeback does not match reviewed A: %v", err)
+	}
+	if got := pending(f.main); len(got) != 0 {
+		t.Fatalf("returned A is awaiting acceptance: %v", got)
 	}
 
 	actualPath := filepath.Join(f.root, domain.CodingFile(1))
@@ -210,7 +217,18 @@ func TestReworkPreservesIssueAndExactVersions(t *testing.T) {
 	}
 	f.call(f.main, "review_required", "accept", "2", hashB)
 	f.call(f.owner, "stale_revision", "review", "2", attemptA, hashA, "approved", "old review", "old evidence")
+	if got := pending(f.main); len(got) != 0 {
+		t.Fatalf("unreviewed B is awaiting acceptance: %v", got)
+	}
 	f.call(f.owner, "", "review", "2", attemptB, hashB, "approved", "direct bounds verified", "source B and real Go tests")
+	got := pending(f.main)
+	if len(got) != 1 || len(pending(f.owner)) != 0 {
+		t.Fatalf("only the designated acceptor should see B: %v", got)
+	}
+	item := got[0].(map[string]any)
+	if item["issue_id"] != first["issue_id"] || item["run_id"] != float64(2) || item["revision"] != float64(1) || item["candidate_sha256"] != hashB || item["actual_path"] != domain.CodingFile(2) {
+		t.Fatalf("pending delivery is not the reviewed B: %v", item)
+	}
 
 	pathB := filepath.Join(f.root, domain.CodingFile(2))
 	if err := os.Remove(pathB); err != nil {
@@ -280,6 +298,9 @@ func TestReworkPreservesIssueAndExactVersions(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.call(f.main, "", "accept", "2", hashB)
+	if got := pending(f.main); len(got) != 0 {
+		t.Fatalf("signed B is still awaiting acceptance: %v", got)
+	}
 	expected := []struct {
 		id        string
 		sha256    string
