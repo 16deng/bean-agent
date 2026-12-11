@@ -47,7 +47,7 @@ func TestWorkspaceViewerKeepsDiffReadable(t *testing.T) {
 	for _, size := range [][2]int{{80, 24}, {40, 20}} {
 		width, height := size[0], size[1]
 		t.Run(fmt.Sprintf("%dx%d", width, height), func(t *testing.T) {
-			rendered := renderDesk(st, nil, nil, width, height, inboxPage, 0, 0, detail, "")
+			rendered := renderDesk(st, nil, nil, width, height, inboxPage, 0, 0, detail, "", nil)
 			rows := strings.Split(rendered, "\n")
 			if len(rows) > height {
 				t.Fatalf("frame has %d rows for %d-line terminal", len(rows), height)
@@ -63,7 +63,7 @@ func TestWorkspaceViewerKeepsDiffReadable(t *testing.T) {
 					t.Fatalf("frame lost %q", text)
 				}
 			}
-			scrolled := renderDesk(st, nil, nil, width, height, inboxPage, 0, 3, detail, "")
+			scrolled := renderDesk(st, nil, nil, width, height, inboxPage, 0, 3, detail, "", nil)
 			if strings.Contains(scrolled, "# 审查结果") || !strings.Contains(scrolled, "@@ -1 +1 @@") {
 				t.Fatalf("scroll offset did not open the requested display row: %q", scrolled)
 			}

@@ -167,14 +167,17 @@ func (c *discussionComposer) edit(key deskKey) string {
 	return ""
 }
 
-func renderDiscussionComposer(d discussionDraft, width, height int, notice string) string {
+func renderDiscussionComposer(d discussionDraft, width, height int, notice string, reply []string) string {
 	width, height = max(12, width), max(8, height)
 	lines, row, col := layoutDiscussionDraft(d, width-3)
-	visible := height - 4
+	visible := height - 4 - len(reply)
 	start := max(0, row-visible+1)
 	screen := []string{"Discussion", detailLines("Enter Send  Ctrl+J Newline  Ctrl+G Back", width-1)[0]}
 	for _, line := range lines[start:min(len(lines), start+visible)] {
 		screen = append(screen, "> "+line)
+	}
+	for _, line := range reply {
+		screen = append(screen, detailLines(line, width-1)[0])
 	}
 	if notice != "" {
 		screen = append(screen, detailLines(notice, width-1)[0])

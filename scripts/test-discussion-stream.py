@@ -1,0 +1,155 @@
+"""Exercise the native app-server protocol through a Linux BeanAgent PTY."""
+
+import json
+import runpy
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+
+composer = runpy.run_path(str(Path(__file__).with_name("test-discussion-composer.py")))
+terminal, await_json = composer["terminal"], composer["await_json"]
+
+APP_SERVER = r'''
+import json
+import sys
+import time
+from pathlib import Path
+
+if sys.argv[1] == "--version":
+    print("codex synthetic-app-server")
+    sys.exit()
+if sys.argv[1] == "sandbox":
+    # Only the selected fixture is read. The denial result is synthetic.
+    if "/bin/cat" in sys.argv:
+        assert Path(sys.argv[-1]).name == "public.txt"
+        sys.stdout.buffer.write(Path(sys.argv[-1]).read_bytes())
+    else:
+        print("DENIED")
+    sys.exit()
+assert sys.argv[1] == "app-server"
+
+def emit(**payload):
+    print(json.dumps(payload, ensure_ascii=False), flush=True)
+
+def event(method, **params):
+    emit(method=method, params={"threadId": "fixture-thread", "turnId": "fixture-turn", **params})
+
+def wait(marker):
+    deadline = time.monotonic() + 15
+    while not marker.exists():
+        if time.monotonic() > deadline:
+            raise RuntimeError("timed out waiting for the PTY fixture")
+        time.sleep(0.02)
+
+for line in sys.stdin:
+    packet = json.loads(line)
+    method, params = packet["method"], packet.get("params", {})
+    if method == "initialize":
+        emit(id=packet["id"], result={})
+    elif method == "thread/start":
+        emit(id=packet["id"], result={"thread": {"id": "fixture-thread"}, "model": "fixture-model"})
+    elif method == "turn/start":
+        assert params["threadId"] == "fixture-thread"
+        request = json.loads(params["input"][0]["text"])
+        body = request["discussion"][-1]["text"]
+        success = body == FIRST
+        assert success or body == SECOND
+        with (ROOT / "requests.jsonl").open("a", encoding="utf-8") as log:
+            log.write(json.dumps(body, ensure_ascii=False) + "\n")
+        emit(id=packet["id"], result={"turn": {"id": "fixture-turn"}})
+        event("item/agentMessage/delta", threadId="unrelated", itemId="message", delta="unrelated text")
+        if success:
+            for index in range(160):
+                event("item/started", item={"id": str(index), "type": "commandExecution",
+                      "status": "inProgress", "command": "hidden fixture command"})
+            event("item/agentMessage/delta", itemId="message", delta="首段e")
+            event("item/agentMessage/delta", itemId="message", delta="\u0301\x1b[31m片段")
+            wait(ROOT / "finish")
+            event("item/completed", item={"id": "message", "type": "agentMessage", "text": FINAL})
+            event("turn/completed", turn={"id": "fixture-turn", "status": "completed"})
+        else:
+            event("item/agentMessage/delta", itemId="message", delta="中断片段")
+            wait(ROOT / "fail")
+            event("turn/completed", turn={"id": "fixture-turn", "status": "failed"})
+'''
+
+
+def run(binary, root, columns):
+    first = "请打开增量"
+    second = "并发草稿e\u0301\n下一行"
+    final = "完整回复\n首段e\u0301和后续正文。"
+    env = {
+        "HOME": str(root / "home"), "CODEX_HOME": str(root / "codex"),
+        "XDG_CACHE_HOME": str(root / "cache"), "PATH": "/usr/bin:/bin",
+        "LANG": "C.UTF-8", "TERM": "xterm",
+    }
+    for key in ("HOME", "CODEX_HOME", "XDG_CACHE_HOME"):
+        Path(env[key]).mkdir()
+    (Path(env["CODEX_HOME"]) / "auth.json").write_text("{}")
+    peer = root / "codex-fixture"
+    peer.write_text(
+        "#!/usr/bin/python3\nfrom pathlib import Path\n"
+        + f"ROOT = Path({str(root)!r})\nFIRST = {first!r}\nSECOND = {second!r}\nFINAL = {final!r}\n"
+        + APP_SERVER
+    )
+    peer.chmod(0o700)
+    repo = root / "repo"
+    subprocess.run(["git", "init", "-q", repo], check=True, env=env)
+    subprocess.run(["git", "-C", repo, "-c", "user.name=Fixture", "-c",
+                    "user.email=fixture@example.test", "commit", "--allow-empty", "-qm", "fixture"],
+                   check=True, env=env)
+    config = root / "config.json"
+    config.write_text(json.dumps({
+        "main": "lead", "reviewer": "lead", "checks": {"fixture": {"argv": ["true"]}},
+        "agents": {"lead": {"kind": "codex", "command": str(peer)}},
+    }))
+    initialized = subprocess.check_output([binary, "workspace", "init", ".", config], env=env, cwd=repo)
+    state = Path(json.loads(initialized)["workspace"])
+    history, draft = state / "workspace.json", state / "discussion-draft.json"
+    transcript = bytearray()
+    with terminal([binary], env, columns, repo, transcript) as (_, expect, send, leave):
+        expect("Talk to lead")
+        send(b"\r")
+        expect("Ctrl+J Newline")
+        send(first + "\r")
+        expect("Main Agent · Command running")
+        expect("首段e\u0301 [31m片段")
+        assert transcript.count("Main Agent · Command running".encode()) <= 5
+        assert [row["text"] for row in json.loads(history.read_text())["discussion"]] == [first]
+        send(b"\r")
+        expect("Ctrl+J Newline")
+        send(b"\x1b[200~" + second.encode() + b"\x1b[201~")
+        expect("> 下一行")
+        send(b"\r")
+        expect("Wait for the current reply")
+        saved = await_json(draft, lambda value: value["text"] == second)
+        assert saved["cursor"] == len(second.encode())
+        assert len((root / "requests.jsonl").read_text().splitlines()) == 1
+        (root / "finish").touch()
+        current = await_json(history, lambda value: len(value["discussion"]) == 2)
+        assert [row["text"] for row in current["discussion"]] == [first, final]
+        send(b"\x07")
+        expect("完整回复")
+        send(b"\r")
+        expect("> 下一行")
+        send(b"\r")
+        expect("中断片段")
+        send(b"\x1b[B\x1b[B\r")
+        expect("首段e\u0301和后续正文。")
+        (root / "fail").touch()
+        expect("Message saved; follow-up failed")
+        leave()
+    current = json.loads(history.read_text())["discussion"]
+    assert [row["text"] for row in current] == [first, final, second]
+    assert [json.loads(line) for line in (root / "requests.jsonl").read_text().splitlines()] == [first, second]
+    for suppressed in (b"hidden fixture command", b"unrelated text", b"\x1b[31m"):
+        assert suppressed not in transcript
+
+
+if __name__ == "__main__":
+    for columns in (40, 80):
+        with tempfile.TemporaryDirectory(prefix="bean-native-stream-") as temp:
+            run(Path(sys.argv[1]).resolve(), Path(temp), columns)
+    print("PASS: native delta before completion, responsive editor, sanitized preview, exact history and failed turn at 40 and 80 columns")

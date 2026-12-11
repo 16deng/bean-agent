@@ -5,7 +5,11 @@ package workspace
 import (
 	"crypto/rand"
 	"errors"
+	"strings"
 	"testing"
+	"unicode/utf8"
+
+	"github.com/16deng/bean-agent/internal/adapter/codex"
 )
 
 func TestDiscussionComposerRecoversAlreadyAppliedCommand(t *testing.T) {
@@ -50,5 +54,22 @@ func TestDiscussionComposerRecoversAlreadyAppliedCommand(t *testing.T) {
 	comments := got.Issues[0].Comments
 	if len(comments) != 1 || comments[0].Text != comment || len(got.DiscussionCommands) != 1 {
 		t.Fatalf("expected exactly one applied comment and its receipt: %+v", got)
+	}
+}
+
+func TestDiscussionReplyPreviewRetainsOnlyBoundedLiveText(t *testing.T) {
+	send := &discussionSend{}
+	send.update(codex.TurnUpdate{ItemID: "first", Delta: strings.Repeat("界", maxReplyPreview) + "尾部"})
+	if len(send.text) > maxReplyPreview || !utf8.ValidString(send.text) || !strings.HasSuffix(send.text, "尾部") {
+		t.Fatalf("oversized delta did not retain a bounded UTF-8 tail: %d bytes", len(send.text))
+	}
+	send.update(codex.TurnUpdate{ItemID: "next", Delta: "另一轮e"})
+	send.update(codex.TurnUpdate{ItemID: "next", Delta: "\u0301\n"})
+	if got := send.replyLines(40, false); len(got) != 2 || got[1] != "另一轮e\u0301" {
+		t.Fatalf("preview of the current item: %q", got)
+	}
+	send.update(codex.TurnUpdate{TurnDone: true})
+	if got := send.replyLines(40, false); got != nil {
+		t.Fatalf("terminal event left a live preview: %q", got)
 	}
 }
