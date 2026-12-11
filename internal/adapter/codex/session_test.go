@@ -1,16 +1,54 @@
 package codex
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestTurnUpdatesAreScopedAndKeepTheFinalItem(t *testing.T) {
+	var input bytes.Buffer
+	s := &Session{ID: "thread", enc: json.NewEncoder(&input), rx: make(chan packet, 12)}
+	s.rx <- packet{ID: json.RawMessage("1"), Result: json.RawMessage(`{"turn":{"id":"turn"}}`)}
+	for _, fixture := range []struct{ method, params string }{
+		{"item/agentMessage/delta", `{"threadId":"other","turnId":"turn","itemId":"message","delta":"foreign"}`},
+		{"item/agentMessage/delta", `{"threadId":"thread","turnId":"other","itemId":"message","delta":"foreign"}`},
+		{"item/agentMessage/delta", `{"threadId":"thread","turnId":"turn","delta":"missing item"}`},
+		{"item/agentMessage/delta", `{"threadId":"thread","turnId":"turn","itemId":"message","delta":"首段"}`},
+		{"item/started", `{"threadId":"thread","turnId":"turn","item":{"id":"tool","type":"commandExecution","status":"inProgress","aggregatedOutput":"hidden"}}`},
+		{"item/agentMessage/delta", `{"threadId":"thread","turnId":"turn","itemId":"message","delta":" 后段"}`},
+		{"item/completed", `{"threadId":"thread","turnId":"turn","item":{"id":"tool","type":"commandExecution","status":"failed"}}`},
+		{"item/completed", `{"threadId":"thread","turnId":"turn","item":{"id":"message","type":"agentMessage","text":"完整回复\n"}}`},
+		{"turn/completed", `{"threadId":"other","turn":{"id":"turn","status":"failed"}}`},
+		{"turn/completed", `{"threadId":"thread","turn":{"id":"turn","status":"completed"}}`},
+	} {
+		s.rx <- packet{Method: fixture.method, Params: json.RawMessage(fixture.params)}
+	}
+	close(s.rx)
+	var got []TurnUpdate
+	text, err := s.TurnWithUpdates(t.Context(), "fixture", nil, func(update TurnUpdate) { got = append(got, update) })
+	if err != nil || text != "完整回复\n" {
+		t.Fatalf("final item: %q, %v", text, err)
+	}
+	want := []TurnUpdate{
+		{ItemID: "message", Delta: "首段"},
+		{ItemID: "tool", Tool: "Command", Status: "running"},
+		{ItemID: "message", Delta: " 后段"},
+		{ItemID: "tool", Tool: "Command", Status: "failed"},
+		{TurnDone: true},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("native updates: got %+v, want %+v", got, want)
+	}
+}
 
 func TestNativeReadOnlyTool(t *testing.T) {
 	if os.Getenv("BEAN_TEST_CODEX") != "1" {

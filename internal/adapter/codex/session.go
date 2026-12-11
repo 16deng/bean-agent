@@ -29,6 +29,16 @@ type Tool struct {
 	Schema      any    `json:"inputSchema"`
 }
 type Handler func(context.Context, string, json.RawMessage) (any, error)
+
+// TurnUpdate carries a text fragment, tool state, or terminal event for the turn.
+type TurnUpdate struct {
+	ItemID   string
+	Delta    string
+	Tool     string
+	Status   string
+	TurnDone bool
+}
+
 type packet struct {
 	ID     json.RawMessage `json:"id"`
 	Method string          `json:"method"`
@@ -293,6 +303,12 @@ func (s *Session) call(ctx context.Context, method string, params any) (json.Raw
 	}
 }
 func (s *Session) Turn(ctx context.Context, text string, handle Handler) (string, error) {
+	return s.TurnWithUpdates(ctx, text, handle, nil)
+}
+
+// TurnWithUpdates invokes observe on the receive loop. The callback must return
+// promptly so that tool calls, completion and cancellation can still be handled.
+func (s *Session) TurnWithUpdates(ctx context.Context, text string, handle Handler, observe func(TurnUpdate)) (string, error) {
 	result, e := s.call(ctx, "turn/start", map[string]any{"threadId": s.ID, "input": []any{map[string]string{"type": "text", "text": text}}, "environments": []any{}})
 	if e != nil {
 		return "", e
@@ -339,14 +355,32 @@ func (s *Session) Turn(ctx context.Context, text string, handle Handler) (string
 			if e = s.enc.Encode(map[string]any{"id": p.ID, "result": map[string]any{"success": err == nil, "contentItems": []any{map[string]string{"type": "inputText", "text": string(payload)}}}}); e != nil {
 				return "", e
 			}
-		case "item/completed":
+		case "item/agentMessage/delta":
+			if observe != nil {
+				var d struct{ ThreadID, TurnID, ItemID, Delta string }
+				if json.Unmarshal(p.Params, &d) == nil && d.ThreadID == s.ID && d.TurnID == t.Turn.ID && d.ItemID != "" && d.Delta != "" {
+					observe(TurnUpdate{ItemID: d.ItemID, Delta: d.Delta})
+				}
+			}
+		case "item/started", "item/completed":
+			completed := p.Method == "item/completed"
+			if !completed && observe == nil {
+				continue
+			}
 			var i struct {
 				ThreadID, TurnID string
-				Item             struct{ Type, Text string }
+				Item             struct{ ID, Type, Text, Status string }
 			}
-			_ = json.Unmarshal(p.Params, &i)
-			if i.ThreadID == s.ID && i.TurnID == t.Turn.ID && i.Item.Type == "agentMessage" {
+			if json.Unmarshal(p.Params, &i) != nil || i.ThreadID != s.ID || i.TurnID != t.Turn.ID {
+				continue
+			}
+			if completed && i.Item.Type == "agentMessage" {
 				answer = i.Item.Text
+			}
+			if observe != nil && i.Item.ID != "" {
+				if tool, status := toolUpdate(i.Item.Type, i.Item.Status); tool != "" {
+					observe(TurnUpdate{ItemID: i.Item.ID, Tool: tool, Status: status})
+				}
 			}
 		case "turn/completed":
 			var v struct {
@@ -356,6 +390,9 @@ func (s *Session) Turn(ctx context.Context, text string, handle Handler) (string
 			_ = json.Unmarshal(p.Params, &v)
 			if v.ThreadID != s.ID || v.Turn.ID != t.Turn.ID {
 				continue
+			}
+			if observe != nil {
+				observe(TurnUpdate{TurnDone: true})
 			}
 			if v.Turn.Status != "completed" {
 				return "", fmt.Errorf("Codex turn %s", v.Turn.Status)
@@ -369,4 +406,28 @@ func (s *Session) Turn(ctx context.Context, text string, handle Handler) (string
 			}
 		}
 	}
+}
+
+func toolUpdate(item, status string) (string, string) {
+	var label string
+	switch item {
+	case "commandExecution":
+		label = "Command"
+	case "fileChange":
+		label = "File change"
+	case "mcpToolCall", "dynamicToolCall":
+		label = "Tool call"
+	case "collabAgentToolCall":
+		label = "Agent tool"
+	default:
+		return "", ""
+	}
+	switch status {
+	case "inProgress":
+		status = "running"
+	case "completed", "failed", "declined", "interrupted":
+	default:
+		status = "unknown"
+	}
+	return label, status
 }

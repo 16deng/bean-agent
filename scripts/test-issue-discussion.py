@@ -79,7 +79,6 @@ def check_messages(frontend, env, repo, state, second_digest):
     for columns, number, preview in ((80, 1, "记录尾部"), (40, 2, bodies[2][:25])):
         with terminal(frontend, env, columns, repo) as (_, expect, send, leave):
             expect("Talk to lead")
-            send(b"\r")
             expect("> " + main_draft)
             send(b"\x07")
             expect("Talk to lead")
@@ -95,6 +94,7 @@ def check_messages(frontend, env, repo, state, second_digest):
                 assert issue_files[2].read_bytes() == second_bytes
             send("m")
             expect("Talk to lead")
+            expect("> " + main_draft)
             leave()
         assert main_file.read_bytes() == main_bytes
 

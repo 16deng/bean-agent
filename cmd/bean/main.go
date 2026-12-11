@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
@@ -27,7 +28,7 @@ import (
 	"github.com/16deng/bean-agent/internal/workspace"
 )
 
-const usage = "bean workspace | shell | tui | serve | draft TITLE main|owner [version] | draft-code main|owner [--knowledge-stdin|--review-owner|--knowledge-version NAME VERSION SHA256 [--review-owner]] | show REV | approve REV SHA256 | live-code REV SHA256 [--scripted] | main | handoff EPOCH NAME < NEW_TOKEN | comment TEXT | delegate REV SHA256 [--key KEY] | review-input RUN ATTEMPT SHA | review RUN ATTEMPT SHA VERDICT REASON EVIDENCE | review-status RUN | rework RUN ATTEMPT SHA | review-versions RUN | status | events [AFTER] | desk | comments | native-sessions [LAUNCH_ID] | native-run --cli LABEL -- /absolute/program [args...] | native-handshake | inbox | delivery RUN | conflicts RUN | conflict RUN ATTEMPT SHA256 | open RUN | diff RUN | knowledge-open REV SHA256 | export RUN ISSUE ATTEMPT REV SHA256 OUTDIR | rehearse RUN ISSUE ATTEMPT REV SHA256 REPO COMMIT PARENT | accept RUN SHA256 | publish RUN | fixture-main REV SHA256 | fixture-worker RUN"
+const usage = "bean workspace | version | shell | tui | serve | draft TITLE main|owner [version] | draft-code main|owner [--knowledge-stdin|--review-owner|--knowledge-version NAME VERSION SHA256 [--review-owner]] | show REV | approve REV SHA256 | live-code REV SHA256 [--scripted] | main | handoff EPOCH NAME < NEW_TOKEN | comment TEXT | delegate REV SHA256 [--key KEY] | review-input RUN ATTEMPT SHA | review RUN ATTEMPT SHA VERDICT REASON EVIDENCE | review-status RUN | rework RUN ATTEMPT SHA | review-versions RUN | status | events [AFTER] | desk | comments | native-sessions [LAUNCH_ID] | native-run --cli LABEL -- /absolute/program [args...] | native-handshake | inbox | delivery RUN | conflicts RUN | conflict RUN ATTEMPT SHA256 | open RUN | diff RUN | knowledge-open REV SHA256 | export RUN ISSUE ATTEMPT REV SHA256 OUTDIR | rehearse RUN ISSUE ATTEMPT REV SHA256 REPO COMMIT PARENT | accept RUN SHA256 | publish RUN | fixture-main REV SHA256 | fixture-worker RUN"
 
 func main() {
 	if e := run(os.Args[1:]); e != nil {
@@ -70,6 +71,12 @@ func run(args []string) error {
 		return pairWorker(context.Background(), args[1:], os.Stdin, os.Stdout)
 	}
 	switch args[0] {
+	case "version", "--version":
+		if len(args) != 1 {
+			return errors.New("usage: bean version")
+		}
+		info, _ := debug.ReadBuildInfo()
+		return printVersion(os.Stdout, info)
 	case "native-handshake":
 		if len(args) != 1 {
 			return errors.New("usage: bean native-handshake")
@@ -579,4 +586,4 @@ func serve(a string) error {
 }
 
 const clientUsage = usage + " | mcp | follow-presence | resume-code RUN NEXT_ATTEMPT | open-late RUN OLD_ATTEMPT SHA256 | list-late RUN OLD_ATTEMPT [AFTER_SHA256] | retry-result RUN ATTEMPT [--wait] | retry-checked RUN ATTEMPT INPUT_SHA --stopped EVIDENCE | send-inputs RUN ATTEMPT | receive-inputs RUN ATTEMPT | checkpoint show|retry SEQ | " + projectMarkdownUsage + " | " + knowledgePairUsage + " | " + deviceUsage + " | " + workNoteUsage +
-	" | terminal start | terminal attach SESSION_ID | terminal status [SESSION_ID]"
+	" | terminal start | terminal attach [SESSION_ID] | terminal status [SESSION_ID]"

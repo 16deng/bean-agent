@@ -4,15 +4,38 @@
 
 ## 安装和项目配置
 
-工作机需要 Linux 或 WSL2、Go 1.25 或更新版本、Git、允许用户命名空间的 Bubblewrap。使用 SSH 重连时，主机还需装好 tmux，并已有可登录的 SSH 服务。Codex 使用 Linux 原生 CLI 的既有登录。Claude Code 需配置其脚本模式支持的认证。配置文件里保存 CLI 名称和模型选项，凭据由各 CLI 的认证环境提供。[Claude Code CLI 参考](https://code.claude.com/docs/en/cli-reference)
-
-从 BeanAgent 源码目录安装。
+使用 Go 1.25 或更新版本，在 BeanAgent 源码目录将 `bean` 安装到用户目录。
 
 ```sh
 mkdir -p "$HOME/.local/bin"
-go build -o "$HOME/.local/bin/bean" ./cmd/bean
+GOBIN="$HOME/.local/bin" go install ./cmd/bean
 export PATH="$HOME/.local/bin:$PATH"
+bean version
 ```
+
+这会让当前 shell 优先从安装目录查找 `bean`。用 `command -v bean` 核对实际找到的路径。`bean version` 或 `bean --version` 显示该二进制的模块版本、构建时的完整修订号和工作树状态。`dirty` 表示构建时源码有未提交改动。Go 可能将本地开发构建的版本记为 `(devel)`。从源码包安装或构建时省略版本控制信息，修订号和工作树状态会显示 `unavailable`。
+
+更新时从目标源码版本重复安装，再运行 `bean version` 对照目标修订号。版本查询不需要项目初始化、Agent、数据库或网络。下文使用 `bean` 指代安装的程序，也可以用绝对路径 `"$HOME/.local/bin/bean"` 运行。
+
+在 Git 源码目录运行以下命令，可用独立的 HOME 和安装目录试装并替换二进制。第一次查询可与 `git rev-parse HEAD` 对照，替换后修订号和工作树状态应为 `unavailable`。
+
+```sh
+(
+  set -e
+  check_dir=$(mktemp -d)
+  trap 'rm -rf -- "$check_dir"' EXIT
+  export HOME="$check_dir/home"
+  export GOBIN="$HOME/.local/bin"
+  mkdir -p "$GOBIN"
+  go install ./cmd/bean
+  git rev-parse HEAD
+  (cd "$HOME" && "$GOBIN/bean" version)
+  go install -buildvcs=false ./cmd/bean
+  (cd "$HOME" && "$GOBIN/bean" version)
+)
+```
+
+工作机需要 Linux 或 WSL2、Git、允许用户命名空间的 Bubblewrap。使用 SSH 重连时，主机还需装好 tmux，并已有可登录的 SSH 服务。Codex 使用 Linux 原生 CLI 的既有登录。Claude Code 需配置其脚本模式支持的认证。配置文件里保存 CLI 名称和模型选项，凭据由各 CLI 的认证环境提供。[Claude Code CLI 参考](https://code.claude.com/docs/en/cli-reference)
 
 在项目仓库之外准备一份配置。例如，这个 Go 项目准备让 Codex 担任主 Agent、Claude Code 担任一个工作角色，另开独立审查会话。`context` 是主 Agent 在讨论中能看见的文件。`knowledge` 登记可以按任务选入的 Markdown 文件。选择仓库中已提交的实际路径。
 
@@ -95,9 +118,11 @@ bean workspace use-model reviewer MODEL_ID
 3. Inbox 顶部列出需要你处理的事项。选中 `Review plan` 可查看当前待批方案，`Check attempt` 可查看需要核对的尝试编号和原因，`Check integration` 可核对组合交付的问题，`Accept delivery` 可查看待签收版本的补丁和检查。按回车只打开详情。下方仍可查阅历次候选，等待上游依赖的任务可在 Issues 查看。退回理由保存在相应尝试，调度器在获准的返工次数内把原候选和核对意见送回工作角色。每个新候选都需要自己的审查。
 4. 所有任务经审查后，工作台组合候选并重跑项目检查。主 Agent 汇总结果。在 Inbox 查看组合补丁的摘要，确认后输入 `/accept 任务号 交付SHA256`。
 
-在主对话选中 `Talk to …` 后按 Enter 打开输入区。按 Enter 发送，Ctrl+J 换行，Ctrl+G 保存草稿并返回。方向键左右移动，Home 和 End 移到当前行首尾。终端支持括号粘贴时，多行代码整段进入同一草稿。需要执行 `/plan` 等命令时，单独提交一行。每条消息最多 8,192 个 UTF-8 字节。
+打开主对话后可直接输入，最近消息显示在输入区上方。按 Enter 发送，Ctrl+J 换行。Tab 保存草稿并切换工作台页面，Ctrl+G 保存草稿并浏览对话历史。浏览时选中 `Talk to …` 后按 Enter 可回到输入区。方向键左右移动，Home 和 End 移到当前行首尾。终端支持括号粘贴时，多行代码整段进入同一草稿。需要执行 `/plan` 等命令时，单独提交一行。每条消息最多 8,192 个 UTF-8 字节。
 
 输入中的草稿定期保存在私有项目状态目录，正常返回或退出时再保存一次。重开主对话输入区即可恢复最后落盘的草稿。应用收到后会将消息写入讨论历史，再等待 Agent 的回应。若回应失败，工作台会提示消息已保存，历史中可查到这条消息。
+
+Codex 担任主 Agent 时，Discussion 在完整回复前显示原生文本增量和最近的工具状态。回复期间输入区保持可用，可以编辑下一条草稿，当前回复结束后即可发送。讨论历史保存完整回复。Claude Code 和外部命令按当前适配器返回整段答复，期间显示等待状态。
 
 在 Issue 讨论中按 `i` 打开该任务的输入区。用同样的编辑键和粘贴方式输入，按 Enter 保存到当前 Issue，或按 Ctrl+G 保存草稿并返回。每个 Issue 与主对话各用自己的草稿。形如 `/approve` 的文本在 Issue 里原样记录为评论，`@` 提及沿用评论规则。看到 `Message saved to issue #N` 表示消息已记入该 Issue 的工作台历史。审批仍由主对话的显式命令提交。
 

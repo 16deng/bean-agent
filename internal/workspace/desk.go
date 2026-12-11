@@ -3,7 +3,6 @@ package workspace
 import (
 	"bufio"
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/16deng/bean-agent/internal/adapter/codex"
 	"golang.org/x/term"
 )
 
@@ -34,9 +34,15 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 		return err
 	}
 	ctx, cancel := context.WithCancel(parent)
+	var send *discussionSend
 	runner := make(chan error, 1)
 	go func() { runner <- s.run(ctx, false) }()
-	defer cancel()
+	defer func() {
+		cancel()
+		if send != nil {
+			<-send.finished
+		}
+	}()
 	fd := int(input.Fd())
 	mode, err := term.MakeRaw(fd)
 	if err != nil {
@@ -47,6 +53,8 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 	defer fmt.Fprint(out, "\x1b[?2004l\x1b[?1049l")
 	ticks := time.NewTicker(500 * time.Millisecond)
 	defer ticks.Stop()
+	replyTicks := time.NewTicker(125 * time.Millisecond)
+	defer replyTicks.Stop()
 	type reading struct {
 		key deskKey
 		err error
@@ -60,6 +68,12 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 		}()
 	}
 	var composer *discussionComposer
+	var received <-chan struct{}
+	var finished <-chan discussionSendResult
+	clearSentDraft := func() error {
+		composer.draft = discussionDraft{}
+		return composer.checkpoint()
+	}
 	var discussion *issueDiscussionView
 	defer func() {
 		if composer != nil {
@@ -70,23 +84,52 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 	page, selected, offset := 0, 0, 0
 	var display deskRenderer
 	detail, notice := "", ""
+	var mainNotice string
+	var state State
+	refreshState := true
+	openComposer := func() {
+		var err error
+		composer, err = s.openDiscussionComposer(0)
+		notice = ""
+		if err != nil {
+			notice = err.Error()
+		}
+		refreshState = true
+	}
+	openComposer()
 	for {
 		columns, height, _ := term.GetSize(int(out.Fd()))
-		var state State
-		var items []row
-		var screen, viewDetail string
-		if composer != nil {
-			screen = composer.render(columns, height, notice)
-		} else {
+		if composer == nil || composer.issue == 0 && refreshState {
 			state, err = s.read()
 			if err != nil {
 				return err
 			}
-			issue, _ := state.current()
+			refreshState = false
+		}
+		issue, _ := state.current()
+		var items []row
+		if composer == nil {
 			items = s.rows(state, issue, page)
 			if selected >= len(items) && len(items) != 0 {
 				selected = len(items) - 1
 			}
+		}
+		var reply []string
+		var refresh <-chan time.Time
+		inMain := page == 0 && discussion == nil
+		if inMain && mainNotice != "" {
+			notice, mainNotice = mainNotice, ""
+		}
+		if send != nil && inMain && detail == "" {
+			refresh = replyTicks.C
+			reply = send.replyLines(columns, received != nil)
+		}
+		var screen, viewDetail string
+		if composer != nil && composer.issue != 0 {
+			screen = composer.renderIssue(columns, height, notice)
+		} else if composer != nil {
+			screen = renderDiscussionComposer(composer.draft, state.Config.Main, state.Discussion, columns, height, notice, reply)
+		} else {
 			viewDetail = detail
 			viewOffset, heading, footer := offset, "", ""
 			if discussion != nil {
@@ -100,9 +143,9 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 				}
 			}
 			if footer == "" {
-				screen = renderDesk(state, issue, items, columns, height, page, selected, viewOffset, viewDetail, notice)
+				screen = renderDesk(state, issue, items, columns, height, page, selected, viewOffset, viewDetail, notice, reply)
 			} else {
-				screen = renderDeskPage(state, issue, items, columns, height, page, selected, viewOffset, viewDetail, notice, heading, footer)
+				screen = renderDeskPage(state, issue, items, columns, height, page, selected, viewOffset, viewDetail, notice, heading, footer, nil)
 			}
 		}
 		if err := display.paint(out, screen, columns, height); err != nil {
@@ -115,7 +158,28 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 			if err != nil {
 				notice = err.Error()
 			}
+		case <-refresh:
+		case <-received:
+			received = nil
+			refreshState = true
+			if err := clearSentDraft(); err != nil {
+				notice = err.Error()
+			}
+			keys()
+		case result := <-finished:
+			refreshState = true
+			if received != nil {
+				if result.sent {
+					result.err = errors.Join(result.err, clearSentDraft())
+				}
+				keys()
+			}
+			received, finished, send = nil, nil, nil
+			if result.err != nil {
+				mainNotice = result.err.Error()
+			}
 		case <-ticks.C:
+			refreshState = true
 			if composer != nil {
 				if err := composer.checkpoint(); err != nil {
 					notice = err.Error()
@@ -130,33 +194,53 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 			}
 			if composer != nil {
 				switch event.key.value {
-				case '\x07':
+				case '\x07', '\t':
+					if event.key.value == '\t' && composer.issue != 0 {
+						break
+					}
 					if err := composer.checkpoint(); err != nil {
 						notice = err.Error()
 					} else {
 						composer.unlock()
 						composer, notice = nil, ""
+						if event.key.value == '\t' {
+							page, selected, detail, offset = 1, 0, "", 0
+						}
 					}
 				case '\r':
-					sent, err := s.sendDiscussionDraft(ctx, composer)
-					notice = ""
-					if sent {
-						err = errors.Join(err, composer.close())
-						if composer.issue != 0 {
+					if composer.issue != 0 {
+						notice = ""
+						sent, err := s.sendIssueDiscussionDraft(composer)
+						if sent {
+							err = errors.Join(err, composer.close())
 							notice = fmt.Sprintf("Message saved to issue #%d", composer.issue)
+							composer = nil
 						}
-						composer = nil
+						if err != nil {
+							if notice != "" {
+								notice += " · "
+							}
+							notice += err.Error()
+						}
+						break
 					}
+					if send != nil {
+						notice = "Wait for the current reply before sending."
+						break
+					}
+					send, err = s.startDiscussionDraft(ctx, composer)
+					notice = ""
 					if err != nil {
-						if notice != "" {
-							notice += " · "
-						}
-						notice += err.Error()
+						notice = err.Error()
+					} else {
+						received, finished = send.received, send.finished
 					}
 				default:
 					notice = composer.edit(event.key)
 				}
-				keys()
+				if received == nil {
+					keys()
+				}
 				continue
 			}
 			if discussion != nil {
@@ -192,10 +276,13 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 					}
 				case 'm':
 					discussion, page, selected = nil, 0, 0
-					notice = ""
+					openComposer()
 				case '\t':
 					discussion, page, selected = nil, (page+1)%len(sections), 0
 					notice = ""
+					if page == 0 {
+						openComposer()
+					}
 				}
 				keys()
 				continue
@@ -218,14 +305,13 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 				detail, offset = "", 0
 			case '\t':
 				page, selected, detail, offset = (page+1)%len(sections), 0, "", 0
+				if page == 0 {
+					openComposer()
+				}
 			case '\r', '\n':
 				switch {
 				case page == 0 && selected == 0 && detail == "":
-					composer, err = s.openDiscussionComposer(0)
-					notice = ""
-					if err != nil {
-						notice = err.Error()
-					}
+					openComposer()
 				case page == 5 && detail == "":
 					if err := state.verifyExecutionProject(ctx); err != nil {
 						notice = err.Error()
@@ -258,41 +344,32 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 	}
 }
 
-func (s Store) sendDiscussionDraft(ctx context.Context, composer *discussionComposer) (bool, error) {
-	d := &composer.draft
-	if strings.TrimSpace(d.Text) == "" {
-		return false, errors.New("Enter a message")
-	}
-	if d.MessageID == "" {
-		d.MessageID = rand.Text()
-	}
-	if err := composer.checkpoint(); err != nil {
+func (s Store) sendIssueDiscussionDraft(composer *discussionComposer) (bool, error) {
+	if err := composer.prepareSend(); err != nil {
 		return false, err
 	}
-	var err error
-	if composer.issue != 0 {
-		err = s.commentDiscussionCommand(composer.issue, "", d.Text, d.MessageID)
-		if err != nil && !errors.Is(err, errDiscussionAlreadyReceived) {
-			return false, err
-		}
-		err = nil
-	} else if err = s.submitDiscussionText(ctx, d.Text, d.MessageID); err != nil {
-		state, readErr := s.read()
-		if readErr != nil || !state.receivedDiscussion(d.MessageID) {
-			return false, errors.Join(err, readErr)
-		}
-		if !errors.Is(err, errDiscussionAlreadyReceived) {
-			err = fmt.Errorf("Message saved; follow-up failed: %w", err)
-		}
+	d := &composer.draft
+	if err := s.commentDiscussionCommand(composer.issue, "", d.Text, d.MessageID); err != nil && !errors.Is(err, errDiscussionAlreadyReceived) {
+		return false, err
 	}
 	*d = discussionDraft{}
-	return true, err
+	return true, nil
 }
 
 func (s Store) submitDiscussionText(ctx context.Context, text, id string) error {
+	return s.submitDiscussionTextWithUpdates(ctx, text, id, nil)
+}
+
+func (s Store) submitDiscussionTextWithUpdates(ctx context.Context, text, id string, send *discussionSend) error {
+	var received func()
+	var observe func(codex.TurnUpdate)
+	if send != nil {
+		received = func() { close(send.received) }
+		observe = send.update
+	}
 	var err error
 	if strings.ContainsRune(text, '\n') {
-		_, err = s.discussMessage(ctx, text, false, id)
+		_, err = s.discussMessageWithUpdates(ctx, text, false, id, received, observe)
 		return err
 	}
 	head, rest, _ := strings.Cut(strings.TrimSpace(text), " ")
@@ -310,7 +387,7 @@ func (s Store) submitDiscussionText(ctx context.Context, text, id string) error 
 			err = s.acceptDiscussionCommand(issue, fields[1], id)
 		}
 	case "/plan":
-		_, err = s.discussMessage(ctx, rest, true, id)
+		_, err = s.discussMessageWithUpdates(ctx, rest, true, id, received, observe)
 	case "/comment":
 		number, parts, ok := strings.Cut(rest, " ")
 		task, message, hasMessage := strings.Cut(parts, " ")
@@ -331,7 +408,7 @@ func (s Store) submitDiscussionText(ctx context.Context, text, id string) error 
 	case "/main":
 		err = s.switchMainDiscussionCommand(strings.TrimSpace(rest), id)
 	default:
-		_, err = s.discussMessage(ctx, text, false, id)
+		_, err = s.discussMessageWithUpdates(ctx, text, false, id, received, observe)
 	}
 	return err
 }
@@ -491,12 +568,12 @@ func (s Store) deliveryRow(i Issue, task string, attempt int, sha string) row {
 	}}
 }
 
-func renderDesk(st State, issue *Issue, rows []row, width, height, page, selected, offset int, detail, notice string) string {
+func renderDesk(st State, issue *Issue, rows []row, width, height, page, selected, offset int, detail, notice string, reply []string) string {
 	return renderDeskPage(st, issue, rows, width, height, page, selected, offset, detail, notice,
-		sections[page], "↑↓ Navigate  Enter Open  Tab Switch  q Back")
+		sections[page], "↑↓ Navigate  Enter Open  Tab Switch  q Back", reply)
 }
 
-func renderDeskPage(st State, issue *Issue, rows []row, width, height, page, selected, offset int, detail, notice, heading, footer string) string {
+func renderDeskPage(st State, issue *Issue, rows []row, width, height, page, selected, offset int, detail, notice, heading, footer string, reply []string) string {
 	width, height = max(12, width), max(8, height)
 	title := "BeanAgent  ·  " + filepath.Base(st.Repository)
 	if issue != nil {
@@ -507,7 +584,7 @@ func renderDeskPage(st State, issue *Issue, rows []row, width, height, page, sel
 		header = fmt.Sprintf("%s  (%d/%d)", sections[page], page+1, len(sections))
 	}
 	lines := []string{title, header, heading}
-	size := height - 5
+	size := height - 5 - len(reply)
 	if detail != "" {
 		content := detailLines(detail, width-1)
 		offset := min(offset, len(content)-1)
@@ -522,16 +599,21 @@ func renderDeskPage(st State, issue *Issue, rows []row, width, height, page, sel
 			lines = append(lines, prefix+rows[n].label)
 		}
 	}
+	lines = append(lines, reply...)
 	if notice != "" {
 		lines = append(lines, notice)
 	}
 	lines = append(lines, footer)
 	for n, line := range lines {
-		display := detailLines(line, width-1)
-		lines[n] = display[0]
-		if len(display) > 1 {
-			lines[n] = detailLines(line, width-2)[0] + "…"
-		}
+		lines[n] = deskLine(line, width)
 	}
 	return strings.Join(lines, "\n")
+}
+
+func deskLine(line string, width int) string {
+	display := detailLines(line, width-1)
+	if len(display) > 1 {
+		return detailLines(line, width-2)[0] + "…"
+	}
+	return display[0]
 }

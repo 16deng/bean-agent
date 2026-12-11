@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+
+	"github.com/16deng/bean-agent/internal/adapter/codex"
 )
 
 type request struct {
@@ -75,6 +77,10 @@ func (s Store) discuss(ctx context.Context, message string, plan bool) (any, err
 var errDiscussionAlreadyReceived = errors.New("discussion message already saved")
 
 func (s Store) discussMessage(ctx context.Context, message string, plan bool, id string) (any, error) {
+	return s.discussMessageWithUpdates(ctx, message, plan, id, nil, nil)
+}
+
+func (s Store) discussMessageWithUpdates(ctx context.Context, message string, plan bool, id string, received func(), observe func(codex.TurnUpdate)) (any, error) {
 	if strings.TrimSpace(message) == "" || len(message) > maxDiscussionBytes {
 		return nil, errors.New("enter a message of at most 8192 bytes")
 	}
@@ -95,6 +101,9 @@ func (s Store) discussMessage(ctx context.Context, message string, plan bool, id
 		return nil
 	}); err != nil {
 		return nil, err
+	}
+	if received != nil {
+		received()
 	}
 	state, err := s.read()
 	if err != nil {
@@ -120,11 +129,12 @@ func (s Store) discussMessage(ctx context.Context, message string, plan bool, id
 		r.Prior = "Current issue phase: " + issue.Phase + ". " + issue.Summary
 	}
 	if plan {
+		observe = nil
 		r.Role = "planning"
 		r.Instructions += " Return only JSON {\"goal\":\"...\",\"tickets\":[{\"id\":\"short-id\",\"title\":\"...\",\"brief\":\"standalone task without private discussion\",\"agent\":\"configured name\",\"read\":[\"existing paths\"],\"write\":[\"exact paths, including new files\"],\"knowledge\":[\"registered path\"],\"depends\":[\"task-id\"],\"checks\":[\"configured check\"]}]}. Use distinct workspace paths for parallel tasks. The owner will inspect and approve this exact plan before execution. Include only files required for each task."
 		r.Instructions += " For a rename, put both the source and destination in the same ticket's write list."
 	}
-	answer, err := callAgent(ctx, state.Config.Agents[state.Config.Main], r)
+	answer, err := callAgentWithUpdates(ctx, state.Config.Agents[state.Config.Main], r, observe)
 	if err != nil {
 		return nil, err
 	}

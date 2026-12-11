@@ -7,7 +7,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"unicode/utf8"
+
+	"github.com/16deng/bean-agent/internal/adapter/codex"
 )
 
 func TestDiscussionComposerRecoversAlreadyAppliedCommand(t *testing.T) {
@@ -55,6 +59,23 @@ func TestDiscussionComposerRecoversAlreadyAppliedCommand(t *testing.T) {
 	}
 }
 
+func TestDiscussionReplyPreviewRetainsOnlyBoundedLiveText(t *testing.T) {
+	send := &discussionSend{}
+	send.update(codex.TurnUpdate{ItemID: "first", Delta: strings.Repeat("界", maxReplyPreview) + "尾部"})
+	if len(send.text) > maxReplyPreview || !utf8.ValidString(send.text) || !strings.HasSuffix(send.text, "尾部") {
+		t.Fatalf("oversized delta did not retain a bounded UTF-8 tail: %d bytes", len(send.text))
+	}
+	send.update(codex.TurnUpdate{ItemID: "next", Delta: "另一轮e"})
+	send.update(codex.TurnUpdate{ItemID: "next", Delta: "\u0301\n"})
+	if got := send.replyLines(40, false); len(got) != 2 || got[1] != "另一轮e\u0301" {
+		t.Fatalf("preview of the current item: %q", got)
+	}
+	send.update(codex.TurnUpdate{TurnDone: true})
+	if got := send.replyLines(40, false); got != nil {
+		t.Fatalf("terminal event left a live preview: %q", got)
+	}
+}
+
 func TestIssueComposerRecoversRecordedMessage(t *testing.T) {
 	s := Store{Dir: t.TempDir()}
 	initial := State{Version: 1, Issues: []Issue{{Number: 1}, {Number: 2}}}
@@ -76,7 +97,7 @@ func TestIssueComposerRecoversRecordedMessage(t *testing.T) {
 		if err := os.Mkdir(blocked, 0700); err != nil {
 			t.Fatal(err)
 		}
-		if sent, err := s.sendDiscussionDraft(t.Context(), c); sent || err == nil {
+		if sent, err := s.sendIssueDiscussionDraft(c); sent || err == nil {
 			t.Fatalf("failed ledger write reported as sent: sent=%v err=%v", sent, err)
 		}
 		if err := readJSON(c.path, &pending); err != nil {
@@ -92,7 +113,7 @@ func TestIssueComposerRecoversRecordedMessage(t *testing.T) {
 		if err := os.Remove(blocked); err != nil {
 			t.Fatal(err)
 		}
-		if sent, err := s.sendDiscussionDraft(t.Context(), c); !sent || err != nil {
+		if sent, err := s.sendIssueDiscussionDraft(c); !sent || err != nil {
 			t.Fatalf("retry did not record the issue message: sent=%v err=%v", sent, err)
 		}
 		// Disconnect after the durable write and before the draft is cleared on disk.
@@ -107,7 +128,7 @@ func TestIssueComposerRecoversRecordedMessage(t *testing.T) {
 		t.Fatalf("an already recorded message reopened as unsent: %+v", reopened.draft)
 	}
 	reopened.draft = pending
-	if sent, err := s.sendDiscussionDraft(t.Context(), reopened); !sent || err != nil {
+	if sent, err := s.sendIssueDiscussionDraft(reopened); !sent || err != nil {
 		t.Fatalf("replay did not recognize the saved receipt: sent=%v err=%v", sent, err)
 	}
 	got, err := s.read()
