@@ -1,18 +1,28 @@
 # bean agent
 
+**给个人开发者的终端 Agent 工作台。**
+
+你在前台和 Codex 讨论怎么改，批准一份写明范围的方案后，就可以接着问别的。主会话把工作交给独立的执行会话。做完后，在原讨论打开实际文件、核对测试，再签收对应版本。
+
+[快速试用](#快速试用) · [工作流](#工作流) · [真实编程演示](#真实编程演示) · [文档](#文档)
+
 [![CI](https://github.com/16deng/bean-agent/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/16deng/bean-agent/actions/workflows/ci.yml)
 
-bean agent 是面向个人的终端 Agent 工作台。你批准编程任务后，后台 Codex 在获准范围内改代码、跑测试，前台对话可以继续。完成后，在原讨论打开实际文件、核对测试，再签收对应的版本。
+![真实 Codex 运行记录。后台启动后，主会话继续答复，随后打开并签收通过 Go 测试的源码。](docs/assets/codex-delegation.png)
 
-[快速试用](#快速试用) · [真实编程演示](#真实编程演示) · [文档](#文档)
+图中是两个真实 Codex 会话在合成账本上的一次运行。方案由工程测试身份批准。[原始运行记录](docs/evidence/ba-03-coding.json)
 
-![一次真实的 Codex 编程委托。后台会话启动后，主会话回复了另一问，随后打开并签收通过 Go 测试的源码。](docs/assets/codex-delegation.png)
+## 工作流
 
-图中事件来自同一次真实 Codex 运行，使用合成账本和工程测试身份。[原始运行记录](docs/evidence/ba-03-coding.json)
+1. **批准具体方案。** 确定目标文件、允许的改动和谁来签收。批准绑定方案版本和摘要。
+2. **派给后台，前台继续聊。** 执行会话收到获准的源码和测试，完成改动后把结果交回原讨论。主会话在这期间仍能回答你的问题。
+3. **打开交付，再签收。** `bean desk` 列出待签文件，`bean open RUN` 打开对应执行的交付。签收时系统核对实际落盘文件的 SHA-256。
+
+交付需要独立审查时，可以在方案里指定审查人。返工创建新的执行记录，并留下被退回的版本和审查理由。[版本审查与返工](docs/ba-09-review.md)
 
 ## 快速试用
 
-用两个固定程序演示月报改名和签收，无需模型密钥。在 Linux 或 macOS 上以普通用户运行，Windows 可用 WSL。需要 Go 1.25 或以上版本和 PostgreSQL 服务端工具。
+先跑一次月报改名和签收。这个示例使用两个固定程序，无需模型密钥。需要 Go 1.25 或更新版本和 PostgreSQL 服务端工具，在 Linux 或 macOS 上以普通用户运行。Windows 可以用 WSL。
 
 ```sh
 git clone https://github.com/16deng/bean-agent.git
@@ -22,42 +32,39 @@ BEAN_TEST_EVIDENCE_DIR="$PWD/out/evidence" \
   sh scripts/test-postgres.sh go test -count=1 -v -run '^TestTwoFixturePrograms$' ./cmd/bean
 ```
 
-看到 `PASS` 后，打开日志中 `sanitized fixture evidence` 指向的目录。按 `receipt.json` 中的 `actual_path` 打开月报，首行应为「三月账本导出」。收据记录了签收人 `main` 和交付文件的 SHA-256。[单机交付复跑说明](docs/ba-02.md)
+看到 `PASS` 后，在日志的 `sanitized fixture evidence` 目录里打开 `receipt.json`。按 `actual_path` 找到月报，首行应为「三月账本导出」。收据里可以核对签收人 `main` 和交付文件的 SHA-256。[单机交付说明](docs/ba-02.md)
 
-若 `pg_config` 不在 PATH，将 `PG_BIN` 指向同时包含 `initdb` 和 `pg_ctl` 的目录。
+如果 `pg_config` 不在 PATH，把 `PG_BIN` 指向包含 `initdb` 和 `pg_ctl` 的目录。
 
 ## 真实编程演示
 
-样例任务修复账本的月份边界。执行会话先用 Go 测试复现失败，再修改 `ledger/range.go` 中获准的一个返回表达式。
+在 Linux 上用已登录的 Codex CLI 复跑。沿用上面的 Go 和 PostgreSQL 环境，另需 Git。
+
+```sh
+sh scripts/try-coding.sh
+```
+
+脚本列出允许的改动范围和方案摘要。输入 `APPROVE` 后，后台会话会在合成账本中修复 `ledger/range.go` 的一个返回表达式。
 
 ```diff
 - return day > start && day <= next
 + return day >= start && day < next
 ```
 
-修复后，月初归入本月，次月首日归入下月。同一套测试中的 8 个具名用例和 891 组遍历输入均通过。
-
-如果你已在 Linux 上登录 Codex CLI，准备好 Git、Go 和 PostgreSQL 服务端工具后，可以从仓库根目录运行试用脚本。[真实会话配置与复跑说明](docs/ba-03.md)
-
-```sh
-sh scripts/try-coding.sh
-```
-
-脚本先显示拟修改的文件、操作范围和方案摘要，输入 `APPROVE` 后才派工。当前可复跑的完整流程在单机账本样例上运行。[交付目标与验收边界](docs/delivery-goals.md)
+这次修复让月初归入本月、次月首日归入下月。同一套测试中的 8 个具名用例和 891 组遍历输入均通过。当前可复跑的完整路径使用单机样例。[真实会话复跑说明](docs/ba-03.md) · [项目范围](docs/delivery-goals.md)
 
 ## 文档
 
-| 想做什么 | 入口 |
+| 想做什么 | 从哪里开始 |
 | --- | --- |
-| 核对方案版本、允许修改的范围和签收人 | [批准方案](docs/ba-01.md) |
-| 在原讨论找回待签文件 | [`bean desk` 与 `bean open`](docs/pending-desk.md) |
-| 重试派工或补交已测过的代码 | [派工重试](docs/ba-04.md) · [结果补交](docs/ba-05.md) |
-| 在本机进程间交接本次执行的源码和测试 | [编程输入交接](docs/ba-07-inputs.md) |
-| 在 Linux 上导出已签收文件和摘要清单 | [ZIP 导出](docs/issue-export.md) |
+| 核对一份方案能改什么 | [批准方案](docs/ba-01.md) |
+| 回到原讨论看待签文件 | [待签工作台](docs/pending-desk.md) |
+| 处理重发、断线和失联 | [派工重试](docs/ba-04.md) · [结果补交](docs/ba-05.md) · [失联核对](docs/ba-06.md) |
+| 交接本次获准的源码与测试 | [本机编程输入交接](docs/ba-07-inputs.md) |
+| 核对退回原因，重新审查修正版 | [版本审查与返工](docs/ba-09-review.md) |
+| 在 Linux 上带走已签收的交付 | [导出 ZIP](docs/issue-export.md) |
 
 ## 开发
-
-在仓库根目录编译 CLI，并通过临时 PostgreSQL 运行测试。
 
 ```sh
 go build -o ./bean ./cmd/bean
