@@ -16,7 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-func publishReviewVersion(t *testing.T, f *fixture, id string, expr string) (string, string) {
+func publishReviewVersion(t *testing.T, f *fixture, id string, expr string, publish bool) (string, string, []byte) {
 	t.Helper()
 	c := client.Client{Addr: f.addr, Token: f.worker}
 	ctx := t.Context()
@@ -32,8 +32,10 @@ func publishReviewVersion(t *testing.T, f *fixture, id string, expr string) (str
 	if _, err := c.Call(ctx, "POST", path+"complete", map[string][]byte{"candidate": candidate}); err != nil {
 		t.Fatal(err)
 	}
-	f.call(f.worker, "", "publish", id)
-	return w.Attempt, domain.Hash(candidate)
+	if publish {
+		f.call(f.worker, "", "publish", id)
+	}
+	return w.Attempt, domain.Hash(candidate), candidate
 }
 func TestReviewOwnerWorkflow(t *testing.T) {
 	f := codingProject(t)
@@ -57,7 +59,7 @@ func TestReviewOwnerWorkflow(t *testing.T) {
 	}
 	for _, id := range []string{"1", "2"} {
 		f.call(f.main, "", "delegate", "1", planHash)
-		attempt, hash := publishReviewVersion(t, f, id, "day >= start && day < next")
+		attempt, hash, _ := publishReviewVersion(t, f, id, "day >= start && day < next", true)
 		f.call(f.main, "review_required", "accept", id, hash)
 		for _, key := range []string{f.main, f.worker} {
 			f.call(key, "scope_denied", "review-input", id, attempt, hash)
@@ -106,9 +108,25 @@ func TestReworkPreservesIssueAndExactVersions(t *testing.T) {
 	planSHA := draft["sha256"].(string)
 	f.call(f.owner, "", "approve", "1", planSHA)
 	first := f.call(f.main, "", "delegate", "1", planSHA)
-	attemptA, hashA := publishReviewVersion(t, f, "1", "!(day < start || day >= next)")
+	attemptA, hashA, candidateA := publishReviewVersion(t, f, "1", "!(day < start || day >= next)", false)
 	f.call(f.main, "invalid_state", "rework", "1", attemptA, hashA)
-	f.call(f.owner, "", "review", "1", attemptA, hashA, "changes_requested", "use the direct half-open bound expression", "review of the published A source")
+	input := f.call(f.owner, "", "review-input", "1", attemptA, hashA)
+	code, err := base64.StdEncoding.DecodeString(input["candidate"].(string))
+	if err != nil || !bytes.Equal(code, candidateA) || domain.Hash(code) != hashA {
+		t.Fatalf("pre-publish review input does not match completed A: %v", err)
+	}
+	review := f.call(f.owner, "", "review", "1", attemptA, hashA, "changes_requested", "use the direct half-open bound expression", "review of the completed A source")
+	if review["verdict"] != "changes_requested" || review["attempt_id"] != attemptA || review["candidate_sha256"] != hashA {
+		t.Fatal(review)
+	}
+	f.call(f.main, "artifact_pending", "accept", "1", hashA)
+	f.call(f.worker, "", "publish", "1")
+	written := f.call(f.main, "", "delivery", "1")
+	data, err := base64.StdEncoding.DecodeString(written["actual_file"].(string))
+	if err != nil || written["actual_path"] == "" || !bytes.Equal(data, candidateA) {
+		t.Fatalf("writeback does not match reviewed A: %v", err)
+	}
+	f.call(f.main, "review_required", "accept", "1", hashA)
 	f.call(f.owner, "scope_denied", "rework", "1", attemptA, hashA)
 	f.call(f.worker, "scope_denied", "rework", "1", attemptA, hashA)
 	f.call(f.main, "stale_revision", "rework", "1", "wrong", hashA)
@@ -140,7 +158,7 @@ func TestReworkPreservesIssueAndExactVersions(t *testing.T) {
 	}
 	f.call(f.main, "plan_not_approved", "accept", "1", hashA)
 	f.call(f.worker, "plan_not_approved", "publish", "1")
-	attemptB, hashB := publishReviewVersion(t, f, "2", "day >= start && day < next")
+	attemptB, hashB, _ := publishReviewVersion(t, f, "2", "day >= start && day < next", true)
 	if attemptA == attemptB || hashA == hashB {
 		t.Fatal("expected two distinct versions")
 	}
