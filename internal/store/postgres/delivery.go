@@ -112,9 +112,11 @@ func (s *Store) RequestRun(ctx context.Context, sel domain.Selection, actor stri
 
 type record struct {
 	domain.Inspection
-	active   bool
-	archived bool
-	retried  bool
+	active             bool
+	archived           bool
+	retried            bool
+	knowledgeBytesUsed int
+	boundRoot          string
 }
 
 func (v record) dbState(state string) string {
@@ -128,9 +130,20 @@ func lookup(ctx context.Context, q queryer, id int) (record, error) {
 	var v record
 	v.Thread = domain.Thread
 	var grade []byte
+	var planDigest string
 	err := q.QueryRow(ctx, `SELECT r.id,i.id,r.revision,r.state,i.state,r.input_digest,coalesce(r.candidate_digest,''),i.candidate_path,i.actual_path,i.write_state,coalesce(i.accepted_by,''),coalesce(i.accepted_digest,''),
-  r.input_body,r.candidate,p.title,p.acceptor,p.output_path,(coalesce(t.active=p.revision,false) AND NOT i.archived),i.archived,p.source_path,p.operation,p.goal,p.suite_digest,p.knowledge_digest,r.test_result,coalesce(r.attempt_id,''),p.reviewer,p.follow,n.receipt
-  FROM bean_runs r JOIN bean_delivery_issues i ON i.run_id=r.id JOIN bean_review_specs p ON p.revision=r.revision LEFT JOIN bean_plan_note_receipts n ON n.revision=p.revision CROSS JOIN bean_thread t WHERE r.id=$1`, id).Scan(&v.Run, &v.Issue, &v.Revision, &v.RunState, &v.IssueState, &v.InputHash, &v.OutputHash, &v.CandidatePath, &v.ActualPath, &v.WriteState, &v.AcceptedBy, &v.AcceptedHash, &v.Input, &v.Candidate, &v.Spec.Title, &v.Spec.Acceptor, &v.Spec.Output, &v.active, &v.archived, &v.Spec.Path, &v.Spec.Operation, &v.Spec.Goal, &v.Spec.Suite, &v.Spec.KnowledgeHash, &grade, &v.Attempt, &v.Spec.Reviewer, &v.Spec.Follow, &v.KnowledgeSource)
+  r.input_body,r.candidate,p.title,p.acceptor,p.output_path,(coalesce(t.active=p.revision,false) AND NOT i.archived AND p.approved_by IS NOT NULL),i.archived,p.source_path,p.operation,p.goal,p.suite_digest,p.knowledge_digest,r.test_result,coalesce(r.attempt_id,''),p.reviewer,p.follow,n.receipt,
+  p.knowledge_manifest,p.digest,r.knowledge_bytes_used,COALESCE(t.bound_root,'')
+  FROM bean_runs r JOIN bean_delivery_issues i ON i.run_id=r.id JOIN bean_context_specs p ON p.revision=r.revision
+  LEFT JOIN bean_plan_note_receipts n ON n.revision=p.revision CROSS JOIN bean_thread t WHERE r.id=$1`, id).Scan(
+		&v.Run, &v.Issue, &v.Revision, &v.RunState, &v.IssueState, &v.InputHash, &v.OutputHash, &v.CandidatePath,
+		&v.ActualPath, &v.WriteState, &v.AcceptedBy, &v.AcceptedHash, &v.Input, &v.Candidate, &v.Spec.Title, &v.Spec.Acceptor,
+		&v.Spec.Output, &v.active, &v.archived, &v.Spec.Path, &v.Spec.Operation, &v.Spec.Goal, &v.Spec.Suite, &v.Spec.KnowledgeHash,
+		&grade, &v.Attempt, &v.Spec.Reviewer, &v.Spec.Follow, &v.KnowledgeSource, &v.KnowledgeManifest, &planDigest,
+		&v.knowledgeBytesUsed, &v.boundRoot)
+	if err == nil {
+		err = bindManifest(&v.Spec, v.KnowledgeManifest, planDigest)
+	}
 	if err == nil && len(grade) > 0 {
 		err = json.Unmarshal(grade, &v.Tests)
 	}
@@ -194,7 +207,8 @@ func (s *Store) Claim(ctx context.Context, id int, reserved string, host *projec
 		_, e := tx.Exec(ctx, "UPDATE bean_runs SET state='preparing',attempt_id=$2 WHERE id=$1", id, rand.Text())
 		return e
 	})
-	return domain.Work{Run: v.Run, Attempt: v.Attempt, Spec: v.Spec, Input: v.Input, InputHash: v.InputHash, KnowledgeSource: v.KnowledgeSource}, e
+	return domain.Work{Run: v.Run, Attempt: v.Attempt, Spec: v.Spec, Input: v.Input, InputHash: v.InputHash,
+		KnowledgeSource: v.KnowledgeSource, KnowledgeManifest: v.KnowledgeManifest}, e
 }
 func (s *Store) Start(ctx context.Context, id int, hash, attempt string, host *project.Host) (domain.Delivery, error) {
 	if attempt != "" && !domain.ValidRequestKey(attempt) {

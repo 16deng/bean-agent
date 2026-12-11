@@ -43,3 +43,27 @@ After restarting the service, an existing authorized running attempt can read it
 For an owner, an unknown version or mismatched digest returns `not_found`. A main request for an unshared selection, a worker request, or a mismatched project binding returns `scope_denied`. A missing project host returns `execution_unavailable`. Markdown that contains control characters disallowed in a task note returns `invalid_request`; failed requests leave the plan version unchanged.
 
 Run `sh scripts/test-postgres.sh go test -count=1 -v -run 'TestProjectMemory|TestColdRestoreFixture' ./cmd/bean` for the T15 project-note workflow, attempt isolation, and cold restore on the original bound project root. [AW development acceptance matrix](references/aw-v1.3/aw-v1-development.md)
+
+## Approve two notes for one coding Run
+
+The owner can select two distinct notes from the bound project. Use the alias, version, and SHA-256 from each save receipt, give a reason for each selection, and set the shared budget in bytes (1–8192).
+
+```sh
+bean draft-code main --knowledge-pair 2048 \
+  calendar 1 "$CALENDAR_SHA" 'Verify month boundaries' \
+  audit 2 "$AUDIT_SHA" 'Check rounding rules'
+bean show "$REV"
+bean approve "$REV" "$PLAN_SHA"
+```
+
+Use `show` to review `knowledge_manifest` before approval. The plan digest binds both exact sources, the order and reasons, and the budget. The claim and delivery also carry the manifest. Saving a new version creates another selectable version while the approved task keeps its original sources.
+
+With `bean live-code REV SHA256`, the worker requests one layer at a time using the approved alias and `title`, `summary`, or `full`. The server charges the exact UTF-8 bytes to a shared budget on that Run. The budget persists through server restart and applies across concurrent reads of either note. A layer that would exceed the remaining budget is refused in full. If a response is lost, its committed bytes still count. A fresh Run starts with the budget of its approved manifest.
+
+The bound project, active owner approval, current started Attempt, and exact source alias, version, and digest govern each read. The legacy `--knowledge-version` and inline note paths retain their existing layer tools. Replacement of a worker through `resume-code` is covered by its own acceptance workflow.
+
+The Linux tests below use real Bean CLI and PostgreSQL, with Python 3 as fixed protocol peers. They replay the approved versions after saving new ones, run the real red/green Go fixture, and verify a race for the remaining bytes after service restart.
+
+```sh
+sh scripts/test-postgres.sh go test -race -count=1 -v -run '^TestProjectKnowledgePair' ./cmd/bean
+```

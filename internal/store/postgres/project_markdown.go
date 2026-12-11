@@ -169,7 +169,7 @@ func (s *Store) DraftProjectMarkdown(ctx context.Context, actor string, host *pr
 		if err := draft.Validate(); err != nil {
 			return err
 		}
-		plan, err = insertDraft(ctx, tx, actor, draft, &selected)
+		plan, err = insertDraft(ctx, tx, actor, draft, &selected, nil)
 		return err
 	})
 	if err != nil {

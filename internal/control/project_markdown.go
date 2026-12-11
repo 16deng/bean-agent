@@ -13,6 +13,33 @@ func (h handler) registerProjectMarkdown(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/threads/ledger/project-markdown/{alias}/{version}/{sha}", h.auth(200, h.readProjectMarkdown))
 	mux.HandleFunc("GET /v1/threads/ledger/project-markdown/{alias}/history", h.auth(200, h.projectMarkdownHistory))
 	mux.HandleFunc("POST /v1/threads/ledger/project-markdown/{alias}/{version}/{sha}/draft", h.auth(201, h.draftProjectMarkdown))
+	mux.HandleFunc("POST /v1/plans/ledger/knowledge-pair", h.auth(201, h.draftKnowledgePair))
+	mux.HandleFunc("POST /v1/runs/{run}/attempts/{attempt}/knowledge-manifest/{alias}/{version}/{sha}/layers/{level}", h.route(200, true, h.readManifestLayer))
+}
+
+func (h handler) draftKnowledgePair(w http.ResponseWriter, r *http.Request, actor string) (any, error) {
+	var req domain.KnowledgePairDraft
+	if err := input(w, r, &req); err != nil {
+		return nil, err
+	}
+	return h.store.DraftKnowledgePair(r.Context(), actor, h.host, req)
+}
+
+func (h handler) readManifestLayer(_ http.ResponseWriter, r *http.Request, _ string) (any, error) {
+	run, err := runNumber(r)
+	if err != nil {
+		return nil, err
+	}
+	version, err := postgres.Revision(r.PathValue("version"))
+	if err != nil || r.URL.RawQuery != "" {
+		return nil, domain.Invalid
+	}
+	source := domain.ProjectMarkdownReceipt{Alias: r.PathValue("alias"), Version: version, Digest: r.PathValue("sha")}
+	layer, err := h.store.ReadManifestLayer(r.Context(), h.host, run, r.PathValue("attempt"), source, r.PathValue("level"))
+	if err != nil {
+		return nil, err
+	}
+	return layer.Wire(), nil
 }
 
 func (h handler) projectMarkdownHistory(_ http.ResponseWriter, r *http.Request, actor string) (any, error) {

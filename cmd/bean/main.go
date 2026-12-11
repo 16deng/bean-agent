@@ -261,6 +261,10 @@ func request(args []string) (string, string, any, error) {
 			return "PUT", fmt.Sprintf("/v1/runs/%d/attempts/%s/lost", id, args[2]), nil, nil
 		}
 	case "draft-code":
+		if len(args) >= 3 && args[2] == "--knowledge-pair" {
+			req, err := knowledgePairDraft(args)
+			return "POST", "/v1/plans/ledger/knowledge-pair", req, err
+		}
 		if (len(args) == 6 || len(args) == 7) && args[2] == "--knowledge-version" {
 			version, err := postgres.Revision(args[4])
 			source := domain.ProjectMarkdownReceipt{Alias: args[3], Version: version, Digest: args[5]}
@@ -509,4 +513,4 @@ func serve(a string) error {
 	return e
 }
 
-const clientUsage = usage + " | mcp | resume-code RUN NEXT_ATTEMPT | open-late RUN OLD_ATTEMPT SHA256 | list-late RUN OLD_ATTEMPT [AFTER_SHA256] | retry-result RUN ATTEMPT [--wait] | retry-checked RUN ATTEMPT INPUT_SHA --stopped EVIDENCE | send-inputs RUN ATTEMPT | receive-inputs RUN ATTEMPT | " + projectMarkdownUsage + " | " + deviceUsage + " | " + workNoteUsage
+const clientUsage = usage + " | mcp | resume-code RUN NEXT_ATTEMPT | open-late RUN OLD_ATTEMPT SHA256 | list-late RUN OLD_ATTEMPT [AFTER_SHA256] | retry-result RUN ATTEMPT [--wait] | retry-checked RUN ATTEMPT INPUT_SHA --stopped EVIDENCE | send-inputs RUN ATTEMPT | receive-inputs RUN ATTEMPT | " + projectMarkdownUsage + " | " + knowledgePairUsage + " | " + deviceUsage + " | " + workNoteUsage
