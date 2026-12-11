@@ -68,8 +68,14 @@ func (d deskDetail) lines(columns int, a deskAppearance) []string {
 	if d.patch == "" {
 		return lines
 	}
+	inHunk := false
 	for _, raw := range strings.Split(strings.ReplaceAll(d.patch, "\r\n", "\n"), "\n") {
-		style := deskDiffStyle(raw)
+		if strings.HasPrefix(raw, "diff --git ") {
+			inHunk = false
+		} else if strings.HasPrefix(raw, "@@") {
+			inHunk = true
+		}
+		style := deskDiffStyle(raw, inHunk)
 		for _, line := range detailLines(raw, columns) {
 			lines = append(lines, a.style(line, style))
 		}
@@ -77,9 +83,9 @@ func (d deskDetail) lines(columns int, a deskAppearance) []string {
 	return lines
 }
 
-func deskDiffStyle(line string) string {
+func deskDiffStyle(line string, inHunk bool) string {
 	switch {
-	case strings.HasPrefix(line, "diff --git "), strings.HasPrefix(line, "+++ "), strings.HasPrefix(line, "--- "):
+	case strings.HasPrefix(line, "diff --git "), !inHunk && (strings.HasPrefix(line, "+++ ") || strings.HasPrefix(line, "--- ")):
 		return "1"
 	case strings.HasPrefix(line, "@@"):
 		return "36"

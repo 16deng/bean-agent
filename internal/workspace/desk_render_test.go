@@ -59,16 +59,21 @@ func TestDeskRendererFitsStyledRowsAndKeepsComposerCursor(t *testing.T) {
 func TestDeskDiffStylesOnlySanitizedPatchRows(t *testing.T) {
 	detail := deskDetail{
 		text: "+ This is a delivery note, not a patch.\n",
-		patch: "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old\n+" +
-			strings.Repeat("中", 45) + "\x1b[35m\x1b]0;title\x07",
+		patch: "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1,2 @@\n--- old\n+++ new\n+" +
+			strings.Repeat("中", 45) + "\x1b[35m\x1b]0;title\x07\ndiff --git a/b b/b\n--- a/b\n+++ b/b\n",
 	}
 	for _, width := range []int{39, 79} {
 		colored := detail.lines(width, deskAppearance{color: true})
 		plain := detail.lines(width, deskAppearance{})
-		for index, code := range []string{"1", "1", "1", "36", "31", "32", "32"} {
+		for index, code := range []string{"1", "1", "1", "36", "31", "32", "32", "32"} {
 			row := index + 2 // Skip the delivery note and the separator.
 			if !strings.HasPrefix(colored[row], "\x1b["+code+"m") || !strings.HasSuffix(colored[row], deskReset) {
 				t.Fatalf("%d cells, style %s missing at row %d: %q", width, code, row, colored[row])
+			}
+		}
+		for _, line := range []string{"diff --git a/b b/b", "--- a/b", "+++ b/b"} {
+			if !strings.Contains(strings.Join(colored, "\n"), "\x1b[1m"+line+deskReset) {
+				t.Fatalf("second file header lost its style: %q", line)
 			}
 		}
 		if colored[0] != plain[0] {
