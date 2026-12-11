@@ -208,10 +208,10 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 							page, selected, detail, offset = 1, 0, "", 0
 						}
 					}
-				case '\r':
+				case '\r', '\x13':
 					if composer.issue != 0 {
 						notice = ""
-						sent, err := s.sendIssueDiscussionDraft(composer)
+						sent, err := s.sendIssueDiscussionDraft(ctx, composer, event.key.value == '\x13')
 						if sent {
 							err = errors.Join(err, composer.close())
 							notice = fmt.Sprintf("Message saved to issue #%d", composer.issue)
@@ -223,6 +223,9 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 							}
 							notice += err.Error()
 						}
+						break
+					}
+					if event.key.value == '\x13' {
 						break
 					}
 					if send != nil {
@@ -345,12 +348,18 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 	}
 }
 
-func (s Store) sendIssueDiscussionDraft(composer *discussionComposer) (bool, error) {
+func (s Store) sendIssueDiscussionDraft(ctx context.Context, composer *discussionComposer, deliver bool) (bool, error) {
 	if err := composer.prepareSend(); err != nil {
 		return false, err
 	}
 	d := &composer.draft
-	if err := s.commentDiscussionCommand(composer.issue, "", d.Text, d.MessageID); err != nil && !errors.Is(err, errDiscussionAlreadyReceived) {
+	var err error
+	if deliver {
+		err = s.recordIssueMessage(ctx, composer.issue, d.Text, d.MessageID)
+	} else {
+		err = s.commentDiscussionCommand(composer.issue, "", d.Text, d.MessageID)
+	}
+	if err != nil && !errors.Is(err, errDiscussionAlreadyReceived) {
 		return false, err
 	}
 	*d = discussionDraft{}

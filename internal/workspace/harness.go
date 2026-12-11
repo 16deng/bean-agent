@@ -124,9 +124,14 @@ func runCodex(ctx context.Context, profile Agent, dir string, req request, body 
 		return reply{}, err
 	}
 	defer s.Close()
-	answer, err := s.TurnWithUpdates(ctx, string(body), func(context.Context, string, json.RawMessage) (any, error) {
+	handle := func(context.Context, string, json.RawMessage) (any, error) {
 		return nil, errors.New("tool is outside this session's grant")
-	}, observe)
+	}
+	if req.issueInbox != nil {
+		answer, err := s.TurnWithInbox(ctx, string(body), handle, req.issueInbox)
+		return reply{Session: s.ID, Text: answer}, err
+	}
+	answer, err := s.TurnWithUpdates(ctx, string(body), handle, observe)
 	return reply{Session: s.ID, Text: answer}, err
 }
 

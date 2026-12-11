@@ -40,6 +40,29 @@ func (v *issueDiscussionView) show(issue *Issue) (text string, offset int, headi
 			}
 		}
 		fmt.Fprintf(&textBuilder, "%s\n\n", note.Text)
+		if note.Delivery != nil {
+			fmt.Fprintf(&textBuilder, "%s\n\n", note.Delivery.label())
+			if note.Delivery.Reply != "" {
+				fmt.Fprintf(&textBuilder, "Task Agent reply\n%s\n\n", note.Delivery.Reply)
+			}
+		}
 	}
 	return textBuilder.String(), v.historyAt, fmt.Sprintf("#%d Issue discussion", issue.Number), "i Write  ↑↓  p Plan  m Main  q Back"
+}
+
+func (message issueMessage) label() string {
+	switch message.Status {
+	case issueQueued:
+		return "Saved · waiting to send"
+	case issueCheck:
+		return "Delivery unconfirmed · check"
+	case issueReceived:
+		return "Codex received"
+	case issueReplyCheck:
+		return "Codex received · reply needs check"
+	case issueRejected:
+		return "Delivery failed · " + message.Reason
+	default:
+		return "Saved only · " + message.Reason
+	}
 }

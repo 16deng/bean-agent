@@ -215,12 +215,13 @@ func renderDiscussionComposer(d discussionDraft, main string, history []Discussi
 func (c *discussionComposer) renderIssue(width, height int, notice string) string {
 	width, height = max(12, width), max(8, height)
 	lines, row, col := layoutDiscussionDraft(c.draft, width-3)
-	visible := height - 4
+	visible := height - 5
 	start := max(0, row-visible+1)
-	screen := []string{fmt.Sprintf("#%d Issue message", c.issue), detailLines("Enter Send  Ctrl+J Newline  Ctrl+G Back", width-1)[0]}
+	screen := []string{fmt.Sprintf("#%d Issue message", c.issue), detailLines("Enter Save  Ctrl+J Newline  Ctrl+G Back", width-1)[0]}
 	for _, line := range lines[start:min(len(lines), start+visible)] {
 		screen = append(screen, "> "+line)
 	}
+	screen = append(screen, deskLine("Ctrl+S Send to active Agent", width))
 	if notice != "" {
 		screen = append(screen, detailLines(notice, width-1)[0])
 	}

@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/16deng/bean-agent/internal/coding"
 	"io"
 	"os"
 	"os/exec"
@@ -20,6 +19,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/16deng/bean-agent/internal/coding"
 )
 
 type Tool struct {
@@ -37,6 +38,35 @@ type TurnUpdate struct {
 	Tool     string
 	Status   string
 	TurnDone bool
+}
+
+// A TurnInbox only supplies input for the acknowledged turn on this connection.
+// TakeInput returns a zero value when it has no input ready.
+type TurnInbox interface {
+	OpenTurn(context.Context, string, string) error
+	TakeInput(context.Context) (TurnInput, error)
+}
+
+type InputDelivery uint8
+
+const (
+	InputUnconfirmed InputDelivery = iota
+	InputReceived
+	InputRejected
+)
+
+type TurnInput struct {
+	Text   string
+	Finish func(InputDelivery) error
+}
+
+type rpcError struct {
+	method string
+	code   int
+}
+
+func (e rpcError) Error() string {
+	return fmt.Sprintf("Codex rejected %s (RPC %d)", e.method, e.code)
 }
 
 type packet struct {
@@ -290,9 +320,11 @@ func (s *Session) call(ctx context.Context, method string, params any) (json.Raw
 		}
 		if p.Method == "" && string(p.ID) == strconv.Itoa(id) {
 			if len(p.Error) > 0 && string(p.Error) != "null" {
-				var x struct{ Code int }
-				_ = json.Unmarshal(p.Error, &x)
-				return nil, fmt.Errorf("Codex rejected %s (RPC %d)", method, x.Code)
+				var x struct{ Code *int }
+				if json.Unmarshal(p.Error, &x) != nil || x.Code == nil {
+					return nil, fmt.Errorf("invalid Codex error for %s", method)
+				}
+				return nil, rpcError{method: method, code: *x.Code}
 			}
 			return p.Result, nil
 		}
@@ -309,6 +341,14 @@ func (s *Session) Turn(ctx context.Context, text string, handle Handler) (string
 // TurnWithUpdates invokes observe on the receive loop. The callback must return
 // promptly so that tool calls, completion and cancellation can still be handled.
 func (s *Session) TurnWithUpdates(ctx context.Context, text string, handle Handler, observe func(TurnUpdate)) (string, error) {
+	return s.runTurn(ctx, text, handle, observe, nil)
+}
+
+func (s *Session) TurnWithInbox(ctx context.Context, text string, handle Handler, inbox TurnInbox) (string, error) {
+	return s.runTurn(ctx, text, handle, nil, inbox)
+}
+
+func (s *Session) runTurn(ctx context.Context, text string, handle Handler, observe func(TurnUpdate), inbox TurnInbox) (string, error) {
 	result, e := s.call(ctx, "turn/start", map[string]any{"threadId": s.ID, "input": []any{map[string]string{"type": "text", "text": text}}, "environments": []any{}})
 	if e != nil {
 		return "", e
@@ -317,6 +357,16 @@ func (s *Session) TurnWithUpdates(ctx context.Context, text string, handle Handl
 	if json.Unmarshal(result, &t) != nil || t.Turn.ID == "" {
 		return "", errors.New("Codex did not return a turn ID")
 	}
+	var poll <-chan time.Time
+	var ticker *time.Ticker
+	if inbox != nil {
+		if e = inbox.OpenTurn(ctx, s.ID, t.Turn.ID); e != nil {
+			return "", e
+		}
+		ticker = time.NewTicker(300 * time.Millisecond)
+		defer ticker.Stop()
+		poll = ticker.C
+	}
 	var answer string
 	for {
 		var p packet
@@ -324,9 +374,24 @@ func (s *Session) TurnWithUpdates(ctx context.Context, text string, handle Handl
 			p = s.pending[0]
 			s.pending = s.pending[1:]
 		} else {
-			p, e = s.receive(ctx)
-			if e != nil {
-				return "", e
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case next, ok := <-s.rx:
+				if !ok {
+					return "", errors.New("Codex disconnected")
+				}
+				p = next
+			case <-poll:
+				taken, err := s.takeTurnInput(ctx, t.Turn.ID, inbox)
+				if err != nil {
+					return "", err
+				}
+				if taken {
+					ticker.Stop()
+					poll = nil
+				}
+				continue
 			}
 		}
 		switch p.Method {
@@ -405,6 +470,33 @@ func (s *Session) TurnWithUpdates(ctx context.Context, text string, handle Handl
 				}
 			}
 		}
+	}
+}
+
+func (s *Session) takeTurnInput(ctx context.Context, turnID string, inbox TurnInbox) (bool, error) {
+	input, err := inbox.TakeInput(ctx)
+	if err != nil || input.Text == "" {
+		return false, err
+	}
+	if ctx.Err() != nil {
+		return true, input.Finish(InputUnconfirmed)
+	}
+	ackCtx, stop := context.WithTimeout(ctx, 3*time.Second)
+	defer stop()
+	result, err := s.call(ackCtx, "turn/steer", map[string]any{
+		"threadId": s.ID, "expectedTurnId": turnID,
+		"input": []any{map[string]string{"type": "text", "text": input.Text}},
+	})
+	var receipt struct{ TurnID string }
+	var rejected rpcError
+	switch {
+	case err == nil && json.Unmarshal(result, &receipt) == nil && receipt.TurnID == turnID:
+		return true, input.Finish(InputReceived)
+	case errors.As(err, &rejected):
+		return true, input.Finish(InputRejected)
+	default:
+		// The write may have reached the original turn. Never send it again.
+		return true, input.Finish(InputUnconfirmed)
 	}
 }
 

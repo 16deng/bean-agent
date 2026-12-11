@@ -187,6 +187,7 @@ func (s Store) record(i *Issue, phase, task string, number int, workerErr error)
 	var err error
 	switch phase {
 	case "running":
+		finishIssueTurn(i, task, number, &run)
 		var c Candidate
 		if c, err = s.candidate(i, task, number, ""); err == nil {
 			attempt.Candidate, attempt.Worker = digest(c), c.Session

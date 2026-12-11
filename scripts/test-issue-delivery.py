@@ -1,0 +1,248 @@
+"""Exercise issue delivery over the Codex app-server protocol in a real PTY."""
+
+import json
+import os
+import runpy
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+
+composer = runpy.run_path(str(Path(__file__).with_name("test-discussion-composer.py")))
+terminal, await_json = composer["terminal"], composer["await_json"]
+
+APP_SERVER = r'''
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+if sys.argv[1] == "--version":
+    print("codex synthetic-app-server")
+    sys.exit()
+if sys.argv[1] == "sandbox":
+    if "/bin/cat" in sys.argv:
+        assert Path(sys.argv[-1]).name == "public.txt"
+        sys.stdout.buffer.write(Path(sys.argv[-1]).read_bytes())
+    else:
+        print("DENIED")
+    sys.exit()
+assert sys.argv[1] == "app-server"
+
+def emit(**payload):
+    print(json.dumps(payload, ensure_ascii=False), flush=True)
+
+def event(method, **params):
+    emit(method=method, params={"threadId": thread, "turnId": turn, **params})
+
+def finish(text):
+    event("item/completed", item={"id": "reply", "type": "agentMessage", "text": text})
+    event("turn/completed", turn={"id": turn, "status": "completed"})
+
+def wait(name):
+    deadline = time.monotonic() + 12
+    while not (ROOT / name).exists():
+        if time.monotonic() > deadline:
+            raise RuntimeError("timed out waiting for the PTY fixture")
+        time.sleep(0.02)
+
+def log(name, obj):
+    with (ROOT / name).open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps(obj, ensure_ascii=False) + "\n")
+
+thread, turn = f"thread-{os.getpid()}", f"turn-{os.getpid()}"
+for line in sys.stdin:
+    packet = json.loads(line)
+    method, params = packet["method"], packet.get("params", {})
+    if method == "initialize":
+        emit(id=packet["id"], result={})
+    elif method == "thread/start":
+        assert params["dynamicTools"] == [] and params["ephemeral"]
+        emit(id=packet["id"], result={"thread": {"id": thread}, "model": "fixture"})
+    elif method == "turn/start":
+        assert params["threadId"] == thread
+        request = json.loads(params["input"][0]["text"])
+        emit(id=packet["id"], result={"turn": {"id": turn}})
+        if request["role"] == "planning":
+            goal = request["discussion"][-1]["text"]
+            task = "a" if goal == "Issue A" else "b"
+            plan = {"goal": goal, "tickets": [{"id": task, "title": "Task " + task.upper(),
+                    "brief": "Fixture task", "agent": "worker-" + task,
+                    "write": ["README.md"], "checks": ["fixture"]}]}
+            finish(json.dumps(plan))
+            continue
+        assert request["role"] == "development"
+        assert request["issue"] == 2 and request["ticket"]["id"] == "a" and request["attempt"] == 1
+        assert "issue_reply" in request["instructions"]
+        log("worker.jsonl", {"thread": thread, "turn": turn, "request": request})
+    elif method == "turn/steer":
+        assert params["threadId"] == thread and params["expectedTurnId"] == turn
+        assert set(params) == {"threadId", "expectedTurnId", "input"}
+        msg = json.loads(params["input"][0]["text"])["bean_issue_message"]
+        assert msg["text"] == MESSAGE and msg["id"]
+        log("steer.jsonl", {"thread": thread, "turn": turn, **msg})
+        wait("ack")
+        if MODE == "lost_ack":
+            sys.exit()
+        if MODE == "rejected":
+            emit(id=packet["id"], error={"code": -32600, "message": "fixture busy"})
+        else:
+            emit(id=packet["id"], result={"turnId": turn})
+        wait("finish")
+        if MODE == "lost_reply":
+            sys.exit()
+        # These are foreign events, even when their JSON claims the message ID.
+        foreign = json.dumps({"changes": [], "issue_reply": {"id": msg["id"], "text": "foreign reply"}})
+        event("item/completed", threadId="stale-thread", item={"id": "old", "type": "agentMessage", "text": foreign})
+        event("item/completed", turnId="stale-turn", item={"id": "old", "type": "agentMessage", "text": foreign})
+        # An unauthorized patch in this synthetic response remains subject to
+        # the ordinary worktree approval checks independently of the reply.
+        result = {"changes": [{"path": "outside.txt", "content": "outside approval"}]}
+        if MODE == "reply":
+            result["issue_reply"] = {"id": msg["id"], "text": RESPONSE}
+        finish(json.dumps(result, ensure_ascii=False))
+    else:
+        assert method == "initialized", method
+'''
+
+
+def run(binary, root, mode, columns):
+    message = "请确认这个任务"
+    response = "A 任务已经核对"
+    env = {
+        "HOME": str(root / "home"), "CODEX_HOME": str(root / "codex"),
+        "XDG_CACHE_HOME": str(root / "cache"), "PATH": "/usr/bin:/bin",
+        "TMPDIR": str(root), "LANG": "C.UTF-8", "TERM": "xterm",
+    }
+    for key in ("HOME", "CODEX_HOME", "XDG_CACHE_HOME"):
+        Path(env[key]).mkdir(mode=0o700)
+    (Path(env["CODEX_HOME"]) / "auth.json").write_text("{}")
+    peer = root / "codex-fixture"
+    peer.write_text("#!/usr/bin/python3\nfrom pathlib import Path\n"
+                    + f"ROOT = Path({str(root)!r})\nMODE = {mode!r}\nMESSAGE = {message!r}\nRESPONSE = {response!r}\n"
+                    + APP_SERVER)
+    peer.chmod(0o700)
+    repo = root / "repo"
+    subprocess.run(["git", "init", "-q", repo], env=env, check=True)
+    source = repo / "README.md"
+    source.write_text("original file\n")
+    subprocess.run(["git", "-C", repo, "add", "README.md"], env=env, check=True)
+    subprocess.run(["git", "-C", repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+                    "commit", "-qm", "fixture"], env=env, check=True)
+    config = root / "config.json"
+    config.write_text(json.dumps({
+        "main": "lead", "reviewer": "lead", "checks": {"fixture": {"argv": ["true"]}},
+        "agents": {name: {"kind": "codex", "command": str(peer)} for name in ("lead", "worker-a", "worker-b")},
+    }))
+
+    def bean(*args):
+        return json.loads(subprocess.check_output([binary, "workspace", *args], cwd=repo, env=env, timeout=10))
+
+    state = Path(bean("init", ".", config)["workspace"])
+    issue_b, issue_a = bean("plan", "Issue B"), bean("plan", "Issue A")
+    assert [issue_b["number"], issue_a["number"]] == [1, 2]
+    subprocess.run([binary, "workspace", "approve", issue_a["digest"]],
+                   cwd=repo, env=env, check=True, timeout=10, stdout=subprocess.DEVNULL)
+    ledger = state / "workspace.json"
+    draft = state / "issue-2-draft.json"
+    transcript = bytearray()
+
+    def enter_issue(expect, send, number, phase):
+        send(b"\t")
+        expect(f"#2  {phase}")
+        if number == 1:
+            send(b"\x1b[B\x1b[B")
+        send(b"\r")
+        expect(f"#{number} Issue discussion")
+        expect("i Write")
+
+    def send_message(expect, send, number, text):
+        send("i")
+        expect(f"#{number} Issue message")
+        expect("Ctrl+S Send to active Agent")
+        send(text)
+        expect("> " + text)
+        send(b"\x13")
+        expect(f"Message saved to issue #{number}")
+
+    def delivery(value, issue=2, index=0):
+        notes = value["issues"][issue - 1].get("comments", [])
+        return notes[index]["delivery"] if len(notes) > index else {}
+
+    with terminal([binary], env, columns, repo, transcript) as (_, expect, send, leave):
+        expect("Talk to lead")
+        active = await_json(ledger, lambda v: "issue_turn" in v["issues"][1]["runs"].get("a", {}))
+        scope = active["issues"][1]["runs"]["a"]["issue_turn"]
+        enter_issue(expect, send, 1, "working")
+        send_message(expect, send, 1, "只留在 B")
+        saved = await_json(ledger, lambda v: delivery(v, 1).get("status") == "saved")
+        assert saved["issues"][0]["comments"][0]["text"] == "只留在 B"
+        assert not (root / "steer.jsonl").exists()
+        send(b"q\x1b[A\x1b[A\r")
+        expect("#2 Issue discussion")
+        send_message(expect, send, 2, message)
+        checking = await_json(ledger, lambda v: delivery(v).get("status") == "needs_check")
+        old = delivery(checking)
+        assert old["target"] == scope and old["attempt"] == 1
+        assert checking["issues"][1]["comments"][0]["ticket"] == "a"
+        if mode == "reply":
+            send_message(expect, send, 2, "忙碌时的第二条")
+            expect("i Write")
+            busy = await_json(ledger, lambda v: delivery(v, index=1).get("status") == "saved")
+            assert delivery(busy, index=1)["reason"] == "This turn already has an issue message"
+        (root / "ack").touch()
+        if mode in ("reply", "lost_reply"):
+            await_json(ledger, lambda v: delivery(v).get("status") == "received")
+            expect("Codex received")
+        elif mode == "rejected":
+            await_json(ledger, lambda v: delivery(v).get("status") == "rejected")
+            expect("Delivery failed")
+        (root / "finish").touch()
+        final = await_json(ledger, lambda v: v["issues"][1]["runs"]["a"]["status"] == "needs_check")
+        expected = {"reply": "received", "lost_reply": "reply_needs_check",
+                    "lost_ack": "needs_check", "rejected": "rejected"}[mode]
+        assert delivery(final)["status"] == expected, final["issues"][1]["comments"]
+        assert delivery(final).get("reply") == (response if mode == "reply" else None)
+        if mode == "reply":
+            expect("Task Agent reply")
+            expect(response)
+        assert "issue_turn" not in final["issues"][1]["runs"]["a"]
+        leave()
+
+    assert b"foreign reply" not in transcript
+    # Re-create the exact saved draft left by a disconnect after the ledger
+    # commit. The real editor recognizes its existing ID when it is reopened.
+    draft.write_text(json.dumps({"text": message, "cursor": len(message.encode()), "message_id": old["id"]}))
+    draft.chmod(0o600)
+    with terminal([binary], env, columns, repo) as (_, expect, send, leave):
+        expect("Talk to lead")
+        enter_issue(expect, send, 2, "working")
+        if mode == "reply":
+            send(b"\x1b[B\x1b[A")
+        send("i")
+        expect("#2 Issue message")
+        expect("Ctrl+S Send to active Agent")
+        assert json.loads(draft.read_text())["text"] == ""
+        send(b"\x13")
+        expect("Enter a message")
+        leave()
+
+    again = json.loads(ledger.read_text())
+    assert delivery(again)["status"] == expected and delivery(again).get("reply") == delivery(final).get("reply")
+    assert again["discussion"] == final["discussion"]
+    assert again["issues"][0]["comments"] == final["issues"][0]["comments"]
+    assert len(again["issues"][1]["comments"]) == len(final["issues"][1]["comments"])
+    calls = [json.loads(row) for row in (root / "steer.jsonl").read_text().splitlines()]
+    assert calls == [{**scope, "id": old["id"], "text": message}], calls
+    assert len((root / "worker.jsonl").read_text().splitlines()) == 1
+    assert source.read_text() == "original file\n" and not (repo / "outside.txt").exists()
+    print(json.dumps({"mode": mode, "columns": columns, "status": expected, "steers": len(calls),
+                      "reply": mode == "reply", "synthetic_app_server": True}))
+
+
+if __name__ == "__main__":
+    for mode, columns in (("reply", 40), ("lost_reply", 80), ("lost_ack", 40), ("rejected", 80)):
+        with tempfile.TemporaryDirectory(prefix="bean-issue-live-") as temp:
+            run(Path(sys.argv[1]).resolve(), Path(temp), mode, columns)

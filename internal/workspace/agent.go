@@ -28,6 +28,7 @@ type request struct {
 	Digest       string            `json:"candidate_digest,omitempty"`
 	Patch        string            `json:"patch,omitempty"`
 	Tests        []TestResult      `json:"tests,omitempty"`
+	issueInbox   *issueInbox
 }
 
 func structured(text string, dest any) error {
