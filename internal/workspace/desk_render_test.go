@@ -45,6 +45,66 @@ func TestDeskRendererKeepsUnicodeAndComposerCursor(t *testing.T) {
 		"\x1b[H\x1b[2J\x1b[1;1HTitle\x1b[2;1HHelp\x1b[2;7H")
 }
 
+func TestDeskRendererFitsStyledRowsAndKeepsComposerCursor(t *testing.T) {
+	var renderer deskRenderer
+	const input = "\x1b[1;36m中e\u0301中文\x1b[0m\nPlain\n\x1b[2;2H"
+	const want = "\x1b[H\x1b[2J\x1b[1;1H\x1b[1;36m中e\u0301\x1b[0m\x1b[2;1HPlai\x1b[2;2H"
+	assertDeskPaint(t, &renderer, input, 5, 3, want)
+	fitted, cells := fitDeskLine("\x1b[31m中文\x1b[0m", 4)
+	if fitted != "\x1b[31m中文\x1b[0m" || cells != 4 {
+		t.Fatalf("fitted line is %q with %d cells", fitted, cells)
+	}
+}
+
+func TestDeskDiffStylesOnlySanitizedPatchRows(t *testing.T) {
+	detail := deskDetail{
+		text: "+ This is a delivery note, not a patch.\n",
+		patch: "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1,2 @@\n--- old\n+++ new\n+" +
+			strings.Repeat("中", 45) + "\x1b[35m\x1b]0;title\x07\ndiff --git a/b b/b\n--- a/b\n+++ b/b\n",
+	}
+	for _, width := range []int{39, 79} {
+		colored := detail.lines(width, deskAppearance{color: true})
+		plain := detail.lines(width, deskAppearance{})
+		for index, code := range []string{"1", "1", "1", "36", "31", "32", "32", "32"} {
+			row := index + 2 // Skip the delivery note and the separator.
+			if !strings.HasPrefix(colored[row], "\x1b["+code+"m") || !strings.HasSuffix(colored[row], deskReset) {
+				t.Fatalf("%d cells, style %s missing at row %d: %q", width, code, row, colored[row])
+			}
+		}
+		for _, line := range []string{"diff --git a/b b/b", "--- a/b", "+++ b/b"} {
+			if !strings.Contains(strings.Join(colored, "\n"), "\x1b[1m"+line+deskReset) {
+				t.Fatalf("second file header lost its style: %q", line)
+			}
+		}
+		if colored[0] != plain[0] {
+			t.Fatalf("delivery note was styled: %q", colored[0])
+		}
+		for _, line := range plain {
+			fitted, _ := fitDeskLine(line, width)
+			if strings.ContainsRune(line, '\x1b') || fitted != line {
+				t.Fatalf("invalid %d-cell row %q", width, line)
+			}
+		}
+		for _, line := range colored {
+			if strings.Contains(line, "\x1b[35m") || strings.Contains(line, "\x1b]") {
+				t.Fatalf("untrusted control escaped into the frame: %q", line)
+			}
+		}
+	}
+}
+
+func TestDeskPlanDistinguishesCommasInWritePaths(t *testing.T) {
+	i := Issue{Plan: Plan{Proposal: Proposal{Tickets: []Ticket{
+		{ID: "one", Write: []string{"dir/a, dir/b"}},
+		{ID: "two", Write: []string{"dir/a", "dir/b"}},
+	}}}}
+	text := deskPlanText(i)
+	if !strings.Contains(text, "Write: \"dir/a, dir/b\"\n") ||
+		!strings.Contains(text, "Write: \"dir/a\", \"dir/b\"\n") {
+		t.Fatalf("plan summary has an ambiguous write list:\n%s", text)
+	}
+}
+
 func TestDeskDraftLayoutWrapsKeycaps(t *testing.T) {
 	const keycap = "1️⃣"
 	text := strings.Repeat(keycap, 5)
