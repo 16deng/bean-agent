@@ -76,6 +76,7 @@ sh scripts/try-coding.sh
 | --- | --- |
 | 核对一份方案能改什么 | [批准方案](docs/ba-01.md) |
 | 回到原讨论看待签文件 | [待签工作台](docs/pending-desk.md) |
+| 从保存的事件序号续读原讨论 | [讨论事件](docs/discussion-events.md) |
 | 处理重发、断线和失联 | [派工重试](docs/ba-04.md) · [结果补交](docs/ba-05.md) · [失联核对](docs/ba-06.md) |
 | 交接本次获准的源码与测试 | [本机编程输入交接](docs/ba-07-inputs.md) |
 | 核对退回原因，重新审查修正版 | [版本审查与返工](docs/ba-09-review.md) |
@@ -87,6 +88,8 @@ sh scripts/try-coding.sh
 go build -o ./bean ./cmd/bean
 sh scripts/test-postgres.sh go test -count=1 -v ./...
 ```
+
+服务启动时会核对已登记的 SQL 文件。遇到同名文件发生变化时，参见[数据库迁移摘要与升级说明](docs/migration-digests.md)。
 
 [开发规范](AGENTS.md) · [持续集成](ci/README.md)
 
