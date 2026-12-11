@@ -193,3 +193,13 @@ func (c Client) Value(ctx context.Context, method, path string, body, out any) e
 	}
 	return json.Unmarshal(b, out)
 }
+
+// DeliveryPath is the ledger inspection endpoint for the given run.
+func DeliveryPath(run int) string {
+	return fmt.Sprintf("/v1/threads/%s/deliveries/%d", domain.Thread, run)
+}
+
+// ReadDelivery gets a complete, successful reply from the inspection endpoint.
+func (c Client) ReadDelivery(ctx context.Context, run int) (json.RawMessage, error) {
+	return c.call(ctx, http.MethodGet, DeliveryPath(run), nil, http.StatusOK)
+}
