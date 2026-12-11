@@ -56,6 +56,10 @@ func run(parent context.Context, args []string, input io.Reader, output io.Write
 		return err
 	}
 	temp, err := filepath.Abs(os.TempDir())
+	if err == nil {
+		// The CLI reports its physical working directory, even with a symlinked TMPDIR.
+		temp, err = filepath.EvalSymlinks(temp)
+	}
 	if err != nil {
 		return errors.New("cannot resolve the Antigravity temporary directory")
 	}

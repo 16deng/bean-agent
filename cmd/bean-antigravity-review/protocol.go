@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/16deng/bean-agent/internal/domain"
@@ -51,31 +52,44 @@ func reviewPrompt(ctx context.Context, input io.Reader) ([]byte, string, error) 
 		return nil, "", errors.New("Workspace request timed out or was canceled")
 	}
 	var req struct {
-		Role         string          `json:"role"`
-		Instructions string          `json:"instructions"`
-		Issue        int             `json:"issue"`
-		Attempt      int             `json:"attempt"`
-		Goal         string          `json:"goal"`
-		Digest       string          `json:"candidate_digest"`
-		Patch        string          `json:"patch"`
-		Ticket       json.RawMessage `json:"ticket"`
-		Tests        []struct {
+		Role         string `json:"role"`
+		Instructions string `json:"instructions"`
+		Issue        int    `json:"issue"`
+		Attempt      int    `json:"attempt"`
+		Goal         string `json:"goal"`
+		Digest       string `json:"candidate_digest"`
+		Patch        string `json:"patch"`
+		Ticket       *struct {
+			ID        string   `json:"id"`
+			Title     string   `json:"title"`
+			Brief     string   `json:"brief"`
+			Agent     string   `json:"agent"`
+			Read      []string `json:"read,omitempty"`
+			Write     []string `json:"write"`
+			Knowledge []string `json:"knowledge,omitempty"`
+			Depends   []string `json:"depends,omitempty"`
+			Checks    []string `json:"checks,omitempty"`
+		} `json:"ticket"`
+		Tests []struct {
 			Name   string  `json:"name"`
 			Exit   *int    `json:"exit"`
 			Output *string `json:"output"`
 		} `json:"tests"`
+		Comments []struct {
+			Ticket   string    `json:"ticket"`
+			Text     string    `json:"text"`
+			Mentions []string  `json:"mentions,omitempty"`
+			At       time.Time `json:"at"`
+		} `json:"comments,omitempty"`
 	}
-	var ticket struct {
-		ID    string   `json:"id"`
-		Write []string `json:"write"`
-	}
-	if !decodeObject(body, &req, false) || req.Role != "review" || req.Issue < 1 || req.Attempt < 1 ||
+	if !decodeObject(body, &req, true) || req.Role != "review" || req.Issue < 1 || req.Attempt < 1 ||
 		strings.TrimSpace(req.Instructions) == "" || strings.TrimSpace(req.Goal) == "" || !domain.ValidDigest(req.Digest) ||
-		strings.TrimSpace(req.Patch) == "" || !decodeObject(req.Ticket, &ticket, false) ||
-		strings.TrimSpace(ticket.ID) == "" || len(ticket.Write) == 0 || len(req.Tests) == 0 {
+		strings.TrimSpace(req.Patch) == "" || req.Ticket == nil || strings.TrimSpace(req.Ticket.ID) == "" ||
+		strings.TrimSpace(req.Ticket.Title) == "" || strings.TrimSpace(req.Ticket.Brief) == "" ||
+		strings.TrimSpace(req.Ticket.Agent) == "" || len(req.Ticket.Write) == 0 || len(req.Tests) == 0 {
 		return nil, "", errRequest
 	}
-	for _, path := range ticket.Write {
+	for _, path := range req.Ticket.Write {
 		if path == "" {
 			return nil, "", errRequest
 		}
@@ -85,8 +99,16 @@ func reviewPrompt(ctx context.Context, input io.Reader) ([]byte, string, error) 
 			return nil, "", errRequest
 		}
 	}
-	// Forward the original JSON verbatim, including approved evidence outside
-	// the validation projection. Only the adapter's binding instruction is added.
+	for _, comment := range req.Comments {
+		if strings.TrimSpace(comment.Text) == "" || comment.At.IsZero() {
+			return nil, "", errRequest
+		}
+	}
+	// Serialize only the validated review fields before crossing the CLI boundary.
+	approved, err := json.Marshal(req)
+	if err != nil || len(approved) > maxWorkspaceBytes {
+		return nil, "", errRequest
+	}
 	var prompt struct {
 		Event   string `json:"event"`
 		Message struct {
@@ -94,7 +116,7 @@ func reviewPrompt(ctx context.Context, input io.Reader) ([]byte, string, error) 
 		} `json:"message"`
 	}
 	prompt.Event = "user"
-	prompt.Message.Content = reviewInstructions + string(body)
+	prompt.Message.Content = reviewInstructions + string(approved)
 	wire, err := json.Marshal(prompt)
 	if err != nil {
 		return nil, "", errRequest
@@ -217,8 +239,7 @@ func sameDirectory(expected, observed string) bool {
 	return expected == observed
 }
 
-// Keep protocol selectors unambiguous while permitting additional metadata in
-// vendor events and future Workspace request fields.
+// Keep protocol selectors unambiguous. Vendor events can carry extra metadata.
 func decodeObject(raw []byte, dest any, exact bool) bool {
 	if !utf8.Valid(raw) || !json.Valid(raw) {
 		return false

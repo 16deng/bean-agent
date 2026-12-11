@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -23,11 +24,11 @@ const (
 	fixtureRequest = `{
   "role":"review", "issue":4, "attempt":2, "goal":"Update the example",
   "instructions":"Review the exact candidate. Return JSON containing verdict and reason.",
-  "ticket":{"id":"example","title":"Example","agent":"builder","brief":"Update example files","write":["a.txt","b.txt"]},
+  "ticket":{"id":"example","title":"Example","agent":"builder","brief":"Update example files","read":["README.md"],"write":["a.txt","b.txt"],"knowledge":["rules.md"],"depends":["prepare"],"checks":["unit"]},
   "candidate_digest":"` + fixtureDigest + `",
   "patch":"diff --git a/a.txt b/a.txt\n-old\n+new\ndiff --git a/b.txt b/b.txt\n-one\n+two\n",
   "tests":[{"name":"unit","exit":0,"output":"PASS\n"}],
-  "comments":[{"ticket":"example","text":"Keep the original formatting."}]
+  "comments":[{"ticket":"example","text":"Keep the original formatting.","mentions":["antigravity"],"at":"2026-12-11T02:00:00Z"}]
 }` + "\n"
 )
 
@@ -48,15 +49,31 @@ func TestAntigravityReviewCommand(t *testing.T) {
 		model, stdin, wantError string
 	}{
 		{"fixture-ok", fixtureRequest, ""},
+		{"fixture-symlink-temp", fixtureRequest, ""},
 		{"fixture-exit", fixtureRequest, "Antigravity did not exit successfully"},
 		{"fixture-tool", fixtureRequest, errTool.Error()},
 		{"fixture-mismatch", fixtureRequest, errDecision.Error()},
 		{"fixture-cancel", fixtureRequest, errEvent.Error()},
 		{"fixture-overflow", fixtureRequest, errEventLimit.Error()},
-		{"fixture-refuse", strings.Replace(fixtureRequest, `"role":"review"`, `"role":"development"`, 1), errRequest.Error()},
+		{"fixture-refuse-role", strings.Replace(fixtureRequest, `"role":"review"`, `"role":"development"`, 1), errRequest.Error()},
+		{"fixture-refuse-discussion", strings.Replace(fixtureRequest, `"role":"review"`, `"role":"review","discussion":[{"text":"synthetic internal discussion"}]`, 1), errRequest.Error()},
+		{"fixture-refuse-files", strings.Replace(fixtureRequest, `"role":"review"`, `"role":"review","files":{"private.md":"synthetic private text"}`, 1), errRequest.Error()},
+		{"fixture-refuse-ticket", strings.Replace(fixtureRequest, `"id":"example"`, `"id":"example","extra":{"text":"synthetic ticket metadata"}`, 1), errRequest.Error()},
+		{"fixture-refuse-test", strings.Replace(fixtureRequest, `"name":"unit"`, `"name":"unit","extra":{"text":"synthetic check metadata"}`, 1), errRequest.Error()},
+		{"fixture-refuse-comment", strings.Replace(fixtureRequest, `"ticket":"example"`, `"ticket":"example","extra":{"text":"synthetic comment metadata"}`, 1), errRequest.Error()},
 	} {
 		t.Run(tc.model, func(t *testing.T) {
 			temp := t.TempDir()
+			if tc.model == "fixture-symlink-temp" {
+				alias := filepath.Join(t.TempDir(), "temp-alias")
+				if err := os.Symlink(temp, alias); err != nil {
+					if runtime.GOOS == "windows" {
+						t.Skipf("directory symlink unavailable: %v", err)
+					}
+					t.Fatal(err)
+				}
+				temp = alias
+			}
 			cmd := exec.CommandContext(t.Context(), adapter, "--agy", agy, "--model", tc.model)
 			cmd.Dir = t.TempDir()
 			cmd.Env = []string{"TMPDIR=" + temp, "TMP=" + temp, "TEMP=" + temp,
@@ -173,6 +190,13 @@ func fakeAgy() int {
 		return 91
 	}
 	model := os.Args[len(os.Args)-1]
+	if strings.HasPrefix(model, "fixture-refuse-") {
+		// The parent test checks that a refused request never starts this process.
+		if os.WriteFile(filepath.Join(os.TempDir(), "unexpected-launch"), []byte(model), 0600) != nil {
+			return 97
+		}
+		return 98
+	}
 	root := filepath.Dir(cwd)
 	settingsPath := filepath.Join(root, "settings.json")
 	want := []string{"--print", "", "--input-format", "stream-json", "--output-format", "stream-json", "--mode", "plan",
@@ -212,7 +236,12 @@ func fakeAgy() int {
 	}
 	wire, err := io.ReadAll(os.Stdin)
 	if err != nil || bytes.Count(wire, []byte{'\n'}) != 1 || !bytes.HasSuffix(wire, []byte{'\n'}) ||
-		json.Unmarshal(wire, &input) != nil || input.Event != "user" || input.Message.Content != reviewInstructions+fixtureRequest {
+		json.Unmarshal(wire, &input) != nil || input.Event != "user" {
+		return 96
+	}
+	content, ok := strings.CutPrefix(input.Message.Content, reviewInstructions)
+	var got, sent any
+	if !ok || json.Unmarshal([]byte(content), &got) != nil || json.Unmarshal([]byte(fixtureRequest), &sent) != nil || !reflect.DeepEqual(got, sent) {
 		return 96
 	}
 	// Raw diagnostics must never be part of either adapter success or errors.
