@@ -197,26 +197,69 @@ func TestReworkPreservesIssueAndExactVersions(t *testing.T) {
 	}
 	f.call(f.main, "plan_not_approved", "accept", "1", hashA)
 	f.call(f.worker, "plan_not_approved", "publish", "1")
-	attemptB, hashB, _ := publishReviewVersion(t, f, "2", "day >= start && day < next", true)
+	if err := os.Remove(actualPath); err != nil {
+		t.Fatal(err)
+	}
+	attemptB, hashB, candidateB := publishReviewVersion(t, f, "2", "day >= start && day < next", true)
 	if attemptA == attemptB || hashA == hashB {
 		t.Fatal("expected two distinct versions")
 	}
 	f.call(f.main, "review_required", "accept", "2", hashB)
 	f.call(f.owner, "stale_revision", "review", "2", attemptA, hashA, "approved", "old review", "old evidence")
 	f.call(f.owner, "", "review", "2", attemptB, hashB, "approved", "direct bounds verified", "source B and real Go tests")
+
+	pathB := filepath.Join(f.root, domain.CodingFile(2))
+	if err := os.Remove(pathB); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.call(f.main, "", "delivery", "2")["actual_file"]; got != nil && got != "" {
+		t.Fatalf("live B must not serve database bytes when its actual file is missing: %v", got)
+	}
+	f.call(f.main, "artifact_pending", "accept", "2", hashB)
+	if err := os.WriteFile(pathB, candidateB, 0600); err != nil {
+		t.Fatal(err)
+	}
+	sourcePath := filepath.Join(f.root, domain.CodingSpec("main").Path)
+	original, err := os.ReadFile(sourcePath)
+	if err != nil || domain.Hash(original) != next.InputHash {
+		t.Fatalf("publishing B must preserve the original input: %v", err)
+	}
+	changedSource := append(bytes.Clone(original), '\n')
+	if err := os.WriteFile(sourcePath, changedSource, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (client.Client{Addr: f.addr, Token: f.main}).Call(t.Context(), "POST", "/v1/runs/2/accept", map[string]string{"sha256": hashB}); err == nil {
+		t.Fatal("B must not be signed after its preimage changes")
+	}
+	if got, err := os.ReadFile(sourcePath); err != nil || !bytes.Equal(got, changedSource) {
+		t.Fatalf("blocked signature must leave the changed input untouched: %v", err)
+	}
+	if err := os.WriteFile(sourcePath, original, 0600); err != nil {
+		t.Fatal(err)
+	}
 	f.call(f.main, "", "accept", "2", hashB)
 	expected := []struct {
-		id     string
-		sha256 string
+		id        string
+		sha256    string
+		candidate []byte
 	}{
-		{"1", hashA},
-		{"2", hashB},
+		{"1", hashA, candidateA},
+		{"2", hashB, candidateB},
 	}
 	f.stop()
 	f.start()
 	prog, err := os.Executable()
 	if err != nil {
 		t.Fatal("could not locate the CLI test binary")
+	}
+	assertOpen := func(id string, want []byte) {
+		t.Helper()
+		display := exec.CommandContext(t.Context(), prog, "open", id)
+		display.Env = []string{"BEAN_TEST_CLI=1", "BEAN_TOKEN=" + f.main, "BEAN_ADDR=" + f.addr}
+		rendered, err := display.Output()
+		if err != nil || !bytes.Equal(rendered, want) {
+			t.Fatalf("bean open %s: got sha256 %s, want %s: %v", id, domain.Hash(rendered), domain.Hash(want), err)
+		}
 	}
 	for _, run := range expected {
 		id := run.id
@@ -231,36 +274,27 @@ func TestReworkPreservesIssueAndExactVersions(t *testing.T) {
 			t.Fatal(history)
 		}
 		v := f.call(f.main, "", "delivery", id)
-		data, err := base64.StdEncoding.DecodeString(v["actual_file"].(string))
-		if err != nil || v["actual_path"] == "" || domain.Hash(data) != run.sha256 || v["candidate_sha256"] != run.sha256 {
+		encoded, _ := v["actual_file"].(string)
+		data, err := base64.StdEncoding.DecodeString(encoded)
+		if err != nil || v["actual_path"] == "" || !bytes.Equal(data, run.candidate) || v["candidate_sha256"] != run.sha256 {
 			t.Fatalf("run %s: delivery does not match reviewed sha256 %s", id, run.sha256)
 		}
-		display := exec.CommandContext(t.Context(), prog, "open", id)
-		display.Env = []string{"BEAN_TEST_CLI=1", "BEAN_TOKEN=" + f.main, "BEAN_ADDR=" + f.addr}
-		rendered, err := display.Output()
-		if err != nil {
-			t.Fatalf("bean open %s failed after restart", id)
-		}
-		if got := domain.Hash(rendered); got != run.sha256 {
-			t.Fatalf("bean open %s: sha256 %s, want reviewed sha256 %s", id, got, run.sha256)
-		}
-		if !bytes.Equal(rendered, data) {
-			t.Fatalf("bean open %s: output differs from decoded delivery bytes", id)
-		}
-		t.Logf("after restart: bean open %s sha256=%s matches reviewed digest and decoded delivery bytes", id, run.sha256)
-	}
-	if err := os.Rename(actualPath, backup); err != nil {
-		t.Fatal(err)
+		assertOpen(id, data)
 	}
 	replay := f.call(f.main, "", "rework", "1", attemptA, hashA)
 	if replay["run_id"] != float64(next.Run) || replay["run_state"] != "queued" {
 		t.Fatal(replay)
 	}
 	if _, err := os.Lstat(actualPath); !os.IsNotExist(err) {
-		t.Fatalf("replay must leave the missing artifact absent: %v", err)
+		t.Fatalf("inspection and replay must leave the missing artifact absent: %v", err)
 	}
-	if err := os.Rename(backup, actualPath); err != nil {
+	if err := os.WriteFile(actualPath, changed, 0600); err != nil {
 		t.Fatal(err)
+	}
+	assertOpen("1", candidateA)
+	assertOpen("2", candidateB)
+	if got, err := os.ReadFile(actualPath); err != nil || !bytes.Equal(got, changed) {
+		t.Fatalf("historical inspection must leave the modified file untouched: %v", err)
 	}
 	var issues, runs, enqueues, reviews, signs int
 	err = db.QueryRow(t.Context(), "SELECT (SELECT count(*) FROM bean_issues),(SELECT count(*) FROM bean_runs),(SELECT count(*) FROM bean_events WHERE kind='queued'),(SELECT count(*) FROM bean_reviews),(SELECT count(*) FROM bean_events WHERE kind='accepted')").Scan(&issues, &runs, &enqueues, &reviews, &signs)
