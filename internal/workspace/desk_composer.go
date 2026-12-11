@@ -221,7 +221,7 @@ func layoutDiscussionDraft(d discussionDraft, columns int) ([]string, int, int) 
 				return r
 			}, cluster)
 		}
-		cells := uniseg.StringWidth(cluster)
+		cells := viewerClusterWidth(cluster, uniseg.StringWidth(cluster))
 		if used+cells > columns {
 			advance()
 		}

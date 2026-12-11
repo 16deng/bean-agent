@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import pty
+import re
 import select
 import struct
 import subprocess
@@ -16,6 +17,17 @@ import sys
 import tempfile
 import termios
 import time
+
+
+def painted_text(screen):
+    # Replay the workbench's row writes from the latest full clear.
+    frame = screen.rsplit(b"\x1b[H\x1b[2J", 1)[-1]
+    initial = frame.split(b"\x1b", 1)[0]
+    rows = dict(enumerate(initial.split(b"\r\n"), 1))
+    for row, text, erase in re.findall(rb"\x1b\[(\d+);1H([^\x1b]*)(\x1b\[K)?", frame):
+        if text or erase:
+            rows[int(row)] = text
+    return b"\n".join(rows[row] for row in sorted(rows))
 
 
 @contextmanager
@@ -27,7 +39,7 @@ def terminal(argv, env, columns, cwd):
     screen = bytearray()
     offset = 0
 
-    def expect(text, *, absent=()):
+    def expect(text, *, absent=(), visible=(), hidden=()):
         nonlocal offset
         wanted = text.encode()
         deadline = time.monotonic() + 8
@@ -37,6 +49,10 @@ def terminal(argv, env, columns, cwd):
                 section = screen[offset:found + len(wanted)]
                 assert all(value.encode() not in section for value in absent), section
                 offset = found + len(wanted)
+                if visible or hidden:
+                    painted = painted_text(screen[:offset])
+                    assert all(value.encode() in painted for value in visible), painted
+                    assert all(value.encode() not in painted for value in hidden), painted
                 return
             left = deadline - time.monotonic()
             if left <= 0 or not select.select([master], [], [], left)[0]:

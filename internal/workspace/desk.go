@@ -68,7 +68,8 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 	}()
 	keys()
 	page, selected, offset := 0, 0, 0
-	last, detail, notice := "", "", ""
+	var display deskRenderer
+	detail, notice := "", ""
 	for {
 		columns, height, _ := term.GetSize(int(out.Fd()))
 		var state State
@@ -104,9 +105,8 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 				screen = renderDeskPage(state, issue, items, columns, height, page, selected, viewOffset, viewDetail, notice, heading, footer)
 			}
 		}
-		if screen != last {
-			fmt.Fprint(out, "\x1b[H\x1b[2J", strings.ReplaceAll(screen, "\n", "\r\n"))
-			last = screen
+		if err := display.paint(out, screen, columns, height); err != nil {
+			return err
 		}
 		select {
 		case <-ctx.Done():
@@ -242,7 +242,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 						return err
 					}
 					fmt.Fprint(out, "\x1b[?2004h")
-					last = ""
+					display = deskRenderer{}
 				case len(items) != 0 && detail == "" && items[selected].issueNumber != 0:
 					discussion = &issueDiscussionView{number: items[selected].issueNumber}
 					notice = ""

@@ -50,15 +50,19 @@ func detailLines(value string, columns int) []string {
 				put(" ", 1)
 			}
 		default:
-			// Emoji presentation of ASCII keycap bases uses two terminal cells.
-			if cells == 1 && len(text) > 1 && strings.ContainsRune("0123456789#*", rune(text[0])) &&
-				(strings.HasPrefix(text[1:], "\ufe0f") || strings.HasPrefix(text[1:], "\u20e3")) {
-				cells = 2
-			}
-			put(text, cells)
+			put(text, viewerClusterWidth(text, cells))
 		}
 	}
 	return append(lines, line.String())
+}
+
+func viewerClusterWidth(text string, cells int) int {
+	// Emoji presentation of ASCII keycap bases uses two terminal cells.
+	if cells == 1 && len(text) > 1 && strings.ContainsRune("0123456789#*", rune(text[0])) &&
+		(strings.HasPrefix(text[1:], "\ufe0f") || strings.HasPrefix(text[1:], "\u20e3")) {
+		return 2
+	}
+	return cells
 }
 
 func viewerDisplayText(value string) string {
