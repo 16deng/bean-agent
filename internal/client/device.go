@@ -131,13 +131,23 @@ func (d DeviceClient) Claim(ctx context.Context, run int) (json.RawMessage, erro
 	return d.call(ctx, "POST", fmt.Sprintf("/v1/runs/%d/claim", run), nil, 200)
 }
 
-// Start checks the expected input digest through the existing start protocol
-// and returns the server's start result without substituting a local receipt.
-func (d DeviceClient) Start(ctx context.Context, run int, expectedInputSHA string) (json.RawMessage, error) {
-	if run < 1 || run > 2147483647 || !domain.ValidDigest(expectedInputSHA) {
-		return nil, domain.Invalid
+// Start confirms that the exact claimed attempt entered the running state.
+func (d DeviceClient) Start(ctx context.Context, run int, attempt, expectedInputSHA string) (domain.Delivery, error) {
+	if run < 1 || run > 2147483647 || !domain.ValidRequestKey(attempt) || !domain.ValidDigest(expectedInputSHA) {
+		return domain.Delivery{}, domain.Invalid
 	}
-	return d.call(ctx, "POST", fmt.Sprintf("/v1/runs/%d/start", run), map[string]string{"sha256": expectedInputSHA}, 200)
+	path := fmt.Sprintf("/v1/runs/%d/attempts/%s/start", run, attempt)
+	raw, err := d.call(ctx, "POST", path, map[string]string{"sha256": expectedInputSHA}, 200)
+	if err != nil {
+		return domain.Delivery{}, err
+	}
+	var delivery domain.Delivery
+	if json.Unmarshal(raw, &delivery) != nil || delivery.Thread != domain.Thread ||
+		delivery.Run != run || delivery.Attempt != attempt || delivery.InputHash != expectedInputSHA ||
+		delivery.RunState != "running" {
+		return domain.Delivery{}, invalidReply
+	}
+	return delivery, nil
 }
 
 func (d DeviceClient) Report(ctx context.Context, run int, attempt, hash string, code []byte) (domain.ResultReceipt, error) {
