@@ -165,3 +165,91 @@ func TestRD01InitRecoversCommittedRegistrationAfterLostReply(t *testing.T) {
 		t.Fatalf("completed init was repeated: err=%v, stderr=%q", err, stderr)
 	}
 }
+
+func TestRD01InitLeavesReplacementRepositoryUntouched(t *testing.T) {
+	for _, outcome := range []string{"committed", "denied"} {
+		t.Run(outcome, func(t *testing.T) {
+			f := setup(t)
+			repo, initial := makeGitRepo(t, "original", "", true)
+			replacement, _ := makeGitRepo(t, "replacement", "", true)
+			if _, stderr, err := runBeanCLI(t, f, replacement, f.owner, "init"); err != nil {
+				t.Fatalf("prepare replacement binding: %v (%s)", err, stderr)
+			}
+			path := filepath.Join(replacement, ".git", projectBindingFile)
+			otherBinding, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			responded, finish := make(chan int, 1), make(chan struct{})
+			release := sync.OnceFunc(func() { close(finish) })
+			var held atomic.Bool
+			proxy := httputil.NewSingleHostReverseProxy(&url.URL{Scheme: "http", Host: f.addr})
+			proxy.ModifyResponse = func(r *http.Response) error {
+				if r.Request.Method == http.MethodPost && !held.Swap(true) {
+					responded <- r.StatusCode
+					<-finish
+				}
+				return nil
+			}
+			server := httptest.NewServer(proxy)
+			defer server.Close()
+			defer release()
+			front := &fixture{addr: server.Listener.Addr().String()}
+			token, wantStatus := f.owner, http.StatusCreated
+			if outcome == "denied" {
+				token, wantStatus = f.main, http.StatusForbidden
+			}
+			first := make(chan error, 1)
+			go func() {
+				_, _, err := runBeanCLI(t, front, repo, token, "init")
+				first <- err
+			}()
+			select {
+			case status := <-responded:
+				if status != wantStatus {
+					t.Fatalf("got HTTP %d, want HTTP %d", status, wantStatus)
+				}
+			case err := <-first:
+				t.Fatalf("init never received the held response: %v", err)
+			case <-time.After(5 * time.Second):
+				t.Fatal("no held registration response")
+			}
+
+			original := filepath.Join(t.TempDir(), "moved")
+			before, err := os.ReadFile(filepath.Join(repo, ".git", projectBindingFile))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(repo, original); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(replacement, repo); err != nil {
+				t.Fatal(err)
+			}
+			release()
+			if err := <-first; err == nil {
+				t.Fatal("init succeeded after the Git directory was replaced")
+			}
+			got, err := os.ReadFile(filepath.Join(repo, ".git", projectBindingFile))
+			if err != nil || !bytes.Equal(got, otherBinding) {
+				t.Fatalf("replacement binding changed: %v", err)
+			}
+			got, err = os.ReadFile(filepath.Join(original, ".git", projectBindingFile))
+			if err != nil || !bytes.Equal(got, before) {
+				t.Fatalf("original pending binding changed: %v", err)
+			}
+
+			out, stderr, err := runBeanCLI(t, front, original, f.owner, "init")
+			var receipt domain.Project
+			if err != nil || json.Unmarshal([]byte(out), &receipt) != nil || receipt.InitialCommit != initial {
+				t.Fatalf("resume from moved original: err=%v, stderr=%q, receipt=%+v", err, stderr, receipt)
+			}
+			c := client.Client{Addr: f.addr, Token: f.owner}
+			projects, err := c.ListProjects(t.Context())
+			if err != nil || len(projects) != 2 {
+				t.Fatalf("expected one project per repository, got %d: %v", len(projects), err)
+			}
+		})
+	}
+}

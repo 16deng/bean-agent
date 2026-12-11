@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -55,10 +56,6 @@ func initProject(ctx context.Context, c client.Client, args []string, out io.Wri
 	if err != nil {
 		return fmt.Errorf("not a git repository: %s", absDir)
 	}
-	commit, err := gitOutput(ctx, absDir, "rev-parse", "--verify", "HEAD")
-	if err != nil || !domain.ValidGitCommit(commit) {
-		return fmt.Errorf("git repository has no commits yet: %s", toplevel)
-	}
 	commonDir, err := gitOutput(ctx, absDir, "rev-parse", "--git-common-dir")
 	if err != nil {
 		return fmt.Errorf("could not locate git common directory: %w", err)
@@ -66,19 +63,35 @@ func initProject(ctx context.Context, c client.Client, args []string, out io.Wri
 	if !filepath.IsAbs(commonDir) {
 		commonDir = filepath.Clean(filepath.Join(absDir, commonDir))
 	}
-	gitDir, unlock, err := lockProjectInit(commonDir)
+	root, err := os.OpenRoot(commonDir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	gitDir, err := root.Open(".")
+	if err != nil {
+		return err
+	}
+	defer gitDir.Close()
+	unlock, err := lockProjectInit(gitDir)
 	if err != nil {
 		return err
 	}
 	defer unlock()
 
-	bindingPath := filepath.Join(commonDir, projectBindingFile)
-	pending, err := readProjectInit(bindingPath)
+	commit, err := gitOutput(ctx, absDir, "rev-parse", "--verify", "HEAD")
+	if err != nil || !domain.ValidGitCommit(commit) {
+		return fmt.Errorf("git repository has no commits yet: %s", toplevel)
+	}
+	pending, err := readProjectInit(root)
 	if err != nil {
 		return err
 	}
 	remote, _ := gitOutput(ctx, absDir, "config", "--get", "remote.origin.url")
 	remote = strings.TrimSpace(remote)
+	if err := verifyProjectDirectory(gitDir, commonDir); err != nil {
+		return err
+	}
 	name := strings.TrimSpace(nameOverride)
 	fresh := pending == nil
 	if fresh {
@@ -111,7 +124,7 @@ func initProject(ctx context.Context, c client.Client, args []string, out io.Wri
 	if fresh {
 		// Record the identity before any request can commit on the server.
 		// Only the digest of the Git remote is saved in the pending marker.
-		if err := writeProjectMarker(gitDir, bindingPath, projectInitMarker{Pending: pending}, true); err != nil {
+		if err := writeProjectMarker(root, gitDir, projectInitMarker{Pending: pending}, true); err != nil {
 			return fmt.Errorf("save pending project registration: %w", err)
 		}
 	}
@@ -121,7 +134,10 @@ func initProject(ctx context.Context, c client.Client, args []string, out io.Wri
 		switch {
 		case errors.Is(err, domain.Denied), errors.Is(err, domain.Invalid), errors.Is(err, domain.Fault("unauthenticated")):
 			if fresh {
-				if cleanupErr := os.Remove(bindingPath); cleanupErr != nil {
+				if verifyErr := verifyProjectInit(root, gitDir, pending); verifyErr != nil {
+					return errors.Join(err, verifyErr)
+				}
+				if cleanupErr := root.Remove(projectBindingFile); cleanupErr != nil {
 					return errors.Join(err, cleanupErr)
 				}
 				if cleanupErr := gitDir.Sync(); cleanupErr != nil {
@@ -135,14 +151,44 @@ func initProject(ctx context.Context, c client.Client, args []string, out io.Wri
 			return fmt.Errorf("project registration pending, rerun bean init to recover it: %w", err)
 		}
 	}
-	if err := writeProjectMarker(gitDir, bindingPath, pending.Binding, false); err != nil {
+	if err := verifyProjectInit(root, gitDir, pending); err != nil {
+		return err
+	}
+	if err := writeProjectMarker(root, gitDir, pending.Binding, false); err != nil {
 		return fmt.Errorf("save project binding, check it or rerun bean init: %w", err)
 	}
 	return json.NewEncoder(out).Encode(proj)
 }
 
-func readProjectInit(path string) (*pendingProjectInit, error) {
-	info, err := os.Lstat(path)
+func verifyProjectDirectory(held *os.File, path string) error {
+	original, err := held.Stat()
+	if err != nil {
+		return err
+	}
+	current, err := os.Stat(path)
+	if err != nil || !os.SameFile(original, current) {
+		return errors.New("Git common directory changed during initialization; rerun bean init from the original repository")
+	}
+	return nil
+}
+
+func verifyProjectInit(root *os.Root, dir *os.File, expected *pendingProjectInit) error {
+	if err := verifyProjectDirectory(dir, root.Name()); err != nil {
+		return err
+	}
+	current, err := readProjectInit(root)
+	if err != nil {
+		return err
+	}
+	if current == nil || *current != *expected {
+		return errors.New("pending project registration changed during initialization")
+	}
+	return nil
+}
+
+func readProjectInit(root *os.Root) (*pendingProjectInit, error) {
+	path := filepath.Join(root.Name(), projectBindingFile)
+	info, err := root.Lstat(projectBindingFile)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -152,7 +198,7 @@ func readProjectInit(path string) (*pendingProjectInit, error) {
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("project binding %s is not a regular file", path)
 	}
-	raw, err := os.ReadFile(path)
+	raw, err := root.ReadFile(projectBindingFile)
 	if err != nil {
 		return nil, err
 	}
@@ -166,21 +212,22 @@ func readProjectInit(path string) (*pendingProjectInit, error) {
 	return marker.Pending, nil
 }
 
-func writeProjectMarker(dir *os.File, path string, value any, create bool) error {
-	f, err := os.CreateTemp(dir.Name(), ".bean-project-")
+func writeProjectMarker(root *os.Root, dir *os.File, value any, create bool) error {
+	temp := ".bean-project-" + rand.Text()
+	f, err := root.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
 	}
-	defer os.Remove(f.Name())
+	defer root.Remove(temp)
 	enc := json.NewEncoder(f)
 	enc.SetIndent("", "  ")
 	if err := errors.Join(enc.Encode(value), f.Sync(), f.Close()); err != nil {
 		return err
 	}
 	if create {
-		err = os.Link(f.Name(), path)
+		err = root.Link(temp, projectBindingFile)
 	} else {
-		err = os.Rename(f.Name(), path)
+		err = root.Rename(temp, projectBindingFile)
 	}
 	if err != nil {
 		return err
