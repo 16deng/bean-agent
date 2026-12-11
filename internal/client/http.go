@@ -28,6 +28,10 @@ func (c Client) Call(ctx context.Context, method, path string, body any) (json.R
 }
 
 func (c Client) call(ctx context.Context, method, path string, body any, wantStatus int) (json.RawMessage, error) {
+	return c.response(ctx, method, path, body, wantStatus, nil)
+}
+
+func (c Client) response(ctx context.Context, method, path string, body any, wantStatus int, status *int) (json.RawMessage, error) {
 	timeout := 10 * time.Second
 	if (method == "POST" || method == "PUT") && strings.HasPrefix(path, "/v1/runs/") && strings.HasSuffix(path, "/complete") {
 		timeout = 160 * time.Second
@@ -51,6 +55,9 @@ func (c Client) call(ctx context.Context, method, path string, body any, wantSta
 		return nil, ErrNoReply
 	}
 	defer res.Body.Close()
+	if status != nil {
+		*status = res.StatusCode
+	}
 	raw, e := io.ReadAll(io.LimitReader(res.Body, maxReply+1))
 	if res.StatusCode/100 != 2 {
 		if e != nil || len(raw) > maxReply {
