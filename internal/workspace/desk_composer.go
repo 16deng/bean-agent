@@ -216,7 +216,7 @@ func (c *discussionComposer) renderIssue(issue *Issue, width, height int, notice
 	visible := min(4, (height-4)/2)
 	start := max(0, row-visible+1)
 	input := lines[start:min(len(lines), start+visible)]
-	screen := []string{fmt.Sprintf("#%d Issue message", c.issue)}
+	screen := []string{fmt.Sprintf("#%d Issue message  Ctrl+P Menu", c.issue)}
 	if issue == nil {
 		screen = append(screen, deskLine("Issue is unavailable", width))
 	} else {
@@ -234,7 +234,8 @@ func (c *discussionComposer) renderIssue(issue *Issue, width, height int, notice
 	for _, line := range input {
 		screen = append(screen, "> "+line)
 	}
-	screen = append(screen, deskLine("Enter Send  Ctrl+J Newline", width), deskLine("Ctrl+G Browse  Tab Indent  Ctrl+P Menu", width))
+	screen = append(screen, deskLine("Enter Save  Ctrl+S Send to active Agent", width),
+		deskLine("Ctrl+G Browse Ctrl+J Newline Tab Indent", width))
 	return strings.Join(screen, "\n") + fmt.Sprintf("\x1b[%d;%dH", cursorRow, 3+col)
 }
 

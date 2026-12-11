@@ -83,10 +83,11 @@ type Discussion struct {
 }
 
 type Comment struct {
-	Ticket   string    `json:"ticket"`
-	Text     string    `json:"text"`
-	Mentions []string  `json:"mentions,omitempty"`
-	At       time.Time `json:"at"`
+	Ticket   string        `json:"ticket"`
+	Text     string        `json:"text"`
+	Mentions []string      `json:"mentions,omitempty"`
+	At       time.Time     `json:"at"`
+	Delivery *issueMessage `json:"delivery,omitempty"`
 }
 
 type TestResult struct {
@@ -172,9 +173,10 @@ type Attempt struct {
 }
 
 type Run struct {
-	Status   string    `json:"status"`
-	Reason   string    `json:"reason,omitempty"`
-	Attempts []Attempt `json:"attempts,omitempty"`
+	Status    string     `json:"status"`
+	Reason    string     `json:"reason,omitempty"`
+	Attempts  []Attempt  `json:"attempts,omitempty"`
+	IssueTurn *issueTurn `json:"issue_turn,omitempty"`
 }
 
 type Issue struct {

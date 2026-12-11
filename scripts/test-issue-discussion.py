@@ -170,10 +170,17 @@ def check_messages(frontend, env, repo, state, second_digest):
                     expect("Issue is unavailable", visible=(heading,), hidden=(histories[2],))
                     send(b"\r")
                     expect("issue not found", visible=(heading, "> " + preview), hidden=(histories[2],))
+                    expect(draft_caret)
                     pending = await_json(issue_files[number], lambda value: value.get("message_id"))
                     assert pending["text"] == bodies[number] and pending["cursor"] == cursors[number]
                     assert ledger.read_bytes() == moved_bytes
                     failed_receipt = pending["message_id"]
+                    send(b"\x1b[C\x1b[D")
+                    expect(draft_caret, hidden=("issue not found",))
+                    send(b"\x13")
+                    expect("issue not found", visible=(heading, "> " + preview), hidden=(histories[2],))
+                    assert json.loads(issue_files[number].read_text()) == pending
+                    assert ledger.read_bytes() == moved_bytes
                 finally:
                     replace_ledger(before_send)
                 expect(histories[1])
