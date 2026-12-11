@@ -19,12 +19,17 @@ func (a Agent) validate(name string) error {
 	}
 	switch a.Kind {
 	case "codex", "claude":
-		if len(a.Args) != 0 || a.ModelFlag != "" {
-			return fmt.Errorf("%s: args and model_flag are available only for command adapters", name)
+		if len(a.Args) != 0 || a.ModelFlag != "" || a.Protocol != "" {
+			return fmt.Errorf("%s: args, model_flag, and protocol are available only for command adapters", name)
 		}
 	case "command":
 		if strings.TrimSpace(a.Command) == "" {
 			return fmt.Errorf("%s: configure the executable", name)
+		}
+		switch a.Protocol {
+		case "", "json", "ndjson":
+		default:
+			return fmt.Errorf("%s: unknown command protocol %q", name, a.Protocol)
 		}
 	default:
 		return fmt.Errorf("%s: unknown Agent kind %q", name, a.Kind)

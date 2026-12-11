@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -160,7 +161,20 @@ func runClaude(ctx context.Context, profile Agent, dir string, req request, body
 	return reply{Session: result.Session, Text: result.Text}, nil
 }
 
-func runCommandHarness(ctx context.Context, profile Agent, dir string, _ request, body []byte, _ func(codex.TurnUpdate)) (reply, error) {
+type commandStreamEvent struct {
+	Type    string `json:"type"`
+	ItemID  string `json:"item_id,omitempty"`
+	Delta   string `json:"delta,omitempty"`
+	Tool    string `json:"tool,omitempty"`
+	Status  string `json:"status,omitempty"`
+	Session string `json:"session,omitempty"`
+	Text    string `json:"text,omitempty"`
+}
+
+func runCommandHarness(ctx context.Context, profile Agent, dir string, _ request, body []byte, observe func(codex.TurnUpdate)) (reply, error) {
+	if profile.Protocol == "ndjson" {
+		return runCommandNDJSON(ctx, profile, dir, body, observe)
+	}
 	raw, err := runAdapter(ctx, dir, profile.Command, profile.commandArgs(), body)
 	if err != nil {
 		return reply{}, err
@@ -168,6 +182,112 @@ func runCommandHarness(ctx context.Context, profile Agent, dir string, _ request
 	var result reply
 	if decode(raw, &result) != nil || result.Session == "" {
 		return reply{}, errors.New("configured adapter did not return {session,text}")
+	}
+	return result, nil
+}
+
+func runCommandNDJSON(ctx context.Context, profile Agent, dir string, body []byte, observe func(codex.TurnUpdate)) (reply, error) {
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := exec.CommandContext(runCtx, profile.Command, profile.commandArgs()...)
+	cmd.Dir = dir
+	cmd.Stdin = bytes.NewReader(body)
+	cmd.Stderr = io.Discard
+	cmd.WaitDelay = 2 * time.Second
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return reply{}, err
+	}
+	if err := cmd.Start(); err != nil {
+		return reply{}, fmt.Errorf("configured Agent CLI %s: %w", filepath.Base(profile.Command), err)
+	}
+
+	reader := bufio.NewReader(io.LimitReader(stdout, maxResponse+1))
+	var (
+		total     int
+		hasFinal  bool
+		result    reply
+		streamErr error
+	)
+	for {
+		line, readErr := reader.ReadBytes('\n')
+		total += len(line)
+		if total > maxResponse {
+			streamErr = errors.New("Agent response exceeds 2 MiB")
+			cancel()
+			break
+		}
+		if len(bytes.TrimSpace(line)) > 0 {
+			var ev commandStreamEvent
+			if err := decode(line, &ev); err != nil {
+				streamErr = errors.New("configured adapter emitted an invalid NDJSON event")
+				cancel()
+				break
+			}
+			if hasFinal {
+				streamErr = errors.New("configured adapter emitted an event after final")
+				cancel()
+				break
+			}
+			switch ev.Type {
+			case "delta":
+				if ev.Tool != "" || ev.Status != "" || ev.Session != "" || ev.Text != "" {
+					streamErr = errors.New("configured adapter emitted invalid fields on delta event")
+					cancel()
+				} else if observe != nil {
+					itemID := ev.ItemID
+					if itemID == "" {
+						itemID = "reply"
+					}
+					observe(codex.TurnUpdate{ItemID: itemID, Delta: ev.Delta})
+				}
+			case "status":
+				if ev.Tool == "" || ev.ItemID != "" || ev.Delta != "" || ev.Session != "" || ev.Text != "" {
+					streamErr = errors.New("configured adapter emitted invalid fields on status event")
+					cancel()
+				} else if observe != nil {
+					observe(codex.TurnUpdate{Tool: ev.Tool, Status: ev.Status})
+				}
+			case "final":
+				if ev.Session == "" || ev.ItemID != "" || ev.Delta != "" || ev.Tool != "" || ev.Status != "" {
+					streamErr = errors.New("configured adapter emitted an invalid final event")
+					cancel()
+				} else {
+					hasFinal = true
+					result = reply{Session: ev.Session, Text: ev.Text}
+				}
+			default:
+				streamErr = errors.New("configured adapter emitted an unknown NDJSON event type")
+				cancel()
+			}
+			if streamErr != nil {
+				break
+			}
+		}
+		if readErr != nil {
+			if !errors.Is(readErr, io.EOF) {
+				streamErr = readErr
+				cancel()
+			}
+			break
+		}
+	}
+
+	waitErr := cmd.Wait()
+	if ctx.Err() != nil {
+		return reply{}, fmt.Errorf("configured Agent CLI %s: %w", filepath.Base(profile.Command), ctx.Err())
+	}
+	if streamErr != nil {
+		return reply{}, streamErr
+	}
+	if waitErr != nil {
+		return reply{}, fmt.Errorf("configured Agent CLI %s: %w", filepath.Base(profile.Command), waitErr)
+	}
+	if !hasFinal {
+		return reply{}, errors.New("configured adapter did not emit a final NDJSON event")
+	}
+	if observe != nil {
+		observe(codex.TurnUpdate{TurnDone: true})
 	}
 	return result, nil
 }

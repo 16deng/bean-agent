@@ -21,12 +21,21 @@ func TestAgentModelProfileValidation(t *testing.T) {
 		{"end of options", Agent{Kind: "command", Command: "worker", ModelFlag: "--model", Args: []string{"--"}}},
 		{"option as model", Agent{Kind: "command", Command: "worker", ModelFlag: "--model", Model: "--version"}},
 		{"missing catalog executable", Agent{Kind: "codex", ModelsArgv: []string{""}}},
+		{"protocol on built-in codex", Agent{Kind: "codex", Protocol: "ndjson"}},
+		{"protocol on built-in claude", Agent{Kind: "claude", Protocol: "json"}},
+		{"unknown command protocol", Agent{Kind: "command", Command: "worker", Protocol: "sse"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := tc.agent.validate("worker"); err == nil {
 				t.Fatal("accepted invalid profile")
 			}
 		})
+	}
+	for _, proto := range []string{"", "json", "ndjson"} {
+		agent := Agent{Kind: "command", Command: "worker", Protocol: proto}
+		if err := agent.validate("worker"); err != nil {
+			t.Fatalf("rejected valid command protocol %q: %v", proto, err)
+		}
 	}
 	legacy := Agent{Kind: "command", Command: "worker", Model: "ignored metadata", Args: []string{"--model", "pinned"}}
 	if err := legacy.validate("worker"); err != nil || !slices.Equal(legacy.commandArgs(), legacy.Args) {

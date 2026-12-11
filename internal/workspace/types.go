@@ -32,6 +32,7 @@ type Agent struct {
 	Args       []string `json:"args,omitempty"`
 	ModelFlag  string   `json:"model_flag,omitempty"`
 	ModelsArgv []string `json:"models_argv,omitempty"`
+	Protocol   string   `json:"protocol,omitempty"`
 }
 
 type Check struct {

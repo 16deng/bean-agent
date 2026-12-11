@@ -87,7 +87,7 @@ bean
 
 用适配器把外部 CLI 接进现有工作台，再由原生 CLI 管理登录和模型。Multica 的自定义 runtime 分别配置可执行文件、参数和兼容协议，并从执行机查询模型。Herdr 在原生终端启动 CLI，通过状态与会话事件跟踪它。BeanAgent 则通过适配器的标准输入与输出交接工单和原生会话编号。[Multica Runtime 配置](https://github.com/multica-ai/multica/blob/main/CLI_AND_DAEMON.md#custom-runtime-compatibility-targets) · [Herdr Agent 集成](https://github.com/herdrdev/herdr/blob/master/docs/next/website/src/content/docs/agents.mdx)
 
-Codex、Claude Code 和外部命令适配器都使用同一套执行与模型查询接口。讨论、拟稿、开发、审查和汇总通过请求中的 `role` 表明当前职责。开发请求交接本工单获准的文件版本，审查请求交接候选的补丁、摘要和测试结果。适配器回传原生会话编号和答复，工作台负责校验候选、执行项目检查和记录签收。外部命令应在成功时只向标准输出写一份 `{"session":"…","text":"…"}`，失败时以非零退出。每次调用在独立的临时目录运行。
+Codex、Claude Code 和外部命令适配器都使用同一套执行与模型查询接口。讨论、拟稿、开发、审查和汇总通过请求中的 `role` 表明当前职责。开发请求交接本工单获准的文件版本，审查请求交接候选的补丁、摘要和测试结果。适配器回传原生会话编号和答复，工作台负责校验候选、执行项目检查和记录签收。外部命令默认（`protocol` 省略或 `"json"`）应在成功时只向标准输出写一份 `{"session":"…","text":"…"}`；配置 `"protocol": "ndjson"` 时可逐行输出 `{"type":"status","tool":"…","status":"…"}`、`{"type":"delta","item_id":"…","delta":"…"}` 和唯一一条终结事件 `{"type":"final","session":"…","text":"…"}`，失败时以非零退出。每次调用在独立的临时目录运行。
 
 把一个已安装的适配器登记为 Agent。下面的 `reviewer.json` 以 [Antigravity 审查适配器](https://github.com/16deng/bean-agent/pull/63) 为例，将路径换成本机的实际路径。
 
@@ -124,7 +124,7 @@ bean workspace use-model reviewer MODEL_ID
 
 输入中的草稿定期保存在私有项目状态目录，正常返回或退出时再保存一次。重开主对话输入区即可恢复最后落盘的草稿。应用收到后会将消息写入讨论历史，再等待 Agent 的回应。若回应失败，工作台会提示消息已保存，历史中可查到这条消息。
 
-Codex 担任主 Agent 时，Discussion 在完整回复前显示原生文本增量和最近的工具状态。回复期间输入区保持可用，可以编辑下一条草稿，当前回复结束后即可发送。已保存的回复在输入区上方按终端宽度换行，较长的回复可按 Ctrl+G 到历史中阅读全文。Claude Code 和外部命令按当前适配器返回整段答复，期间显示等待状态。
+Codex 或配置 `"protocol": "ndjson"` 的外部命令担任主 Agent 时，Discussion 在完整回复前显示增量文本和最近的工具状态。回复期间输入区保持可用，可以编辑下一条草稿，当前回复结束后即可发送。已保存的回复在输入区上方按终端宽度换行，较长的回复可按 Ctrl+G 到历史中阅读全文。Claude Code 和默认单对象 JSON 外部命令按当前适配器返回整段答复，期间显示等待状态。
 
 在 Issues 选中一个 Issue 后按 Enter，最近评论会显示在输入区上方，光标落在输入区。用 Tab 缩进，按 Enter 保存到当前 Issue 后可继续输入。Ctrl+G 保存草稿并切到只读讨论，此时可以按方向键滚动、按 `p` 看计划、按 `q` 返回、按 `m` 回主对话或用 Tab 切页。按 `i` 回到该 Issue 的输入区。每个 Issue 与主对话各用自己的草稿，讨论与计划的浏览位置在本次工作台会话中分别保留。
 
