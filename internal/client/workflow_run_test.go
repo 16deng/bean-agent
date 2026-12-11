@@ -45,6 +45,7 @@ func TestDelegateWorkflowRunReceipt(t *testing.T) {
 		{name: "malformed issue ID", old: want.IssueID, new: "issue_bad", wantError: invalidReply},
 		{name: "malformed run ID", old: want.RunID, new: "run_bad", wantError: invalidReply},
 		{name: "nonpositive attempt", old: `"attempt":1`, new: `"attempt":0`, wantError: invalidReply},
+		{name: "later attempt", old: `"attempt":1`, new: `"attempt":2`, wantError: invalidReply},
 		{name: "missing upstream array", old: `"upstream_deliveries":[` + string(upstream) + `],`, wantError: invalidReply},
 		{name: "null upstream array", old: `[` + string(upstream) + `]`, new: `null`, wantError: invalidReply},
 		{name: "duplicate dependency key", old: string(upstream), new: string(upstream) + `,` + string(upstream), wantError: invalidReply},

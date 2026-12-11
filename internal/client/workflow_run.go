@@ -34,7 +34,7 @@ func (c Client) DelegateWorkflowRun(ctx context.Context, projectID string, r dom
 		"request_payload_sha256": &receipt.RequestPayloadSHA256, "upstream_deliveries": &upstream, "created_at": &receipt.CreatedAt,
 	}) || receipt.ProjectID != projectID || receipt.PlanRevision != r.Revision || receipt.PlanDigest != r.Digest ||
 		receipt.IssueKey != r.IssueKey || receipt.IdempotencyKey != r.IdempotencyKey ||
-		receipt.RequestPayloadSHA256 != r.PayloadDigest(projectID) || receipt.Kind != "execute" || receipt.Attempt < 1 ||
+		receipt.RequestPayloadSHA256 != r.PayloadDigest(projectID) || receipt.Kind != "execute" || receipt.Attempt != 1 ||
 		!validWorkflowID(receipt.IssueID, "issue_") || !validWorkflowID(receipt.RunID, "run_") ||
 		receipt.CreatedAt.IsZero() || upstream == nil {
 		return domain.WorkflowRunReceipt{}, invalidReply
