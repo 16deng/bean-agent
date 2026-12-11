@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"slices"
@@ -20,8 +22,9 @@ import (
 // It is opt-in and never starts a worker or a model.
 func TestRD02DispatchReplayBaseline(t *testing.T) {
 	if os.Getenv("BEAN_BENCH_RD02_DISPATCH") != "1" {
-		t.Skip("set BEAN_BENCH_RD02_DISPATCH=1 and use a disposable PostgreSQL database")
+		t.Skip("use scripts/bench-rd02-dispatch.sh for the isolated PostgreSQL baseline")
 	}
+	requireDispatchBenchmarkCluster(t)
 	f := setup(t)
 	ctx := t.Context()
 	owner := client.Client{Addr: f.addr, Token: f.owner}
@@ -113,4 +116,33 @@ func TestRD02DispatchReplayBaseline(t *testing.T) {
 // dispatchSamplePercentile selects the nearest rank from sorted, nonempty samples.
 func dispatchSamplePercentile(samples []time.Duration, p int) time.Duration {
 	return samples[(len(samples)*p+99)/100-1]
+}
+
+// Verify the runner's private database before setup can create any schemas.
+// A loopback URL alone would also match an unrelated developer database.
+func requireDispatchBenchmarkCluster(t *testing.T) {
+	t.Helper()
+	root := os.Getenv("BEAN_BENCH_RD02_CLUSTER")
+	info, err := os.Lstat(root)
+	if !filepath.IsAbs(root) || filepath.Clean(root) != root ||
+		!strings.HasPrefix(filepath.Base(root), "bean-rd02-bench.") ||
+		err != nil || !info.IsDir() || info.Mode().Perm() != 0700 {
+		t.Fatal("dispatch baseline requires the private cluster from scripts/bench-rd02-dispatch.sh")
+	}
+	cfg, err := pgx.ParseConfig(os.Getenv("BEAN_TEST_DATABASE_URL"))
+	if err != nil || cfg.Host != "127.0.0.1" || cfg.Database != "postgres" ||
+		cfg.User != "bean_fixture" || cfg.Password == "" || len(cfg.Fallbacks) != 0 {
+		t.Fatal("dispatch baseline requires the runner's local benchmark database")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	db, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal("could not connect to the isolated benchmark database")
+	}
+	defer db.Close(ctx)
+	var dataDir string
+	if err := db.QueryRow(ctx, "SHOW data_directory").Scan(&dataDir); err != nil || dataDir != filepath.Join(root, "db") {
+		t.Fatal("dispatch baseline refused a database outside the runner's private cluster")
+	}
 }
