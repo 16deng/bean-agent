@@ -56,16 +56,13 @@ func (h handler) handoff(w http.ResponseWriter, r *http.Request, actor string) (
 		return nil, domain.Invalid
 	}
 
+	configuredDigests := make([]string, 0, len(h.keys))
 	for role, key := range h.keys {
-		if role == "main" {
-			// ReplaceMain checks this digest under the thread lock, after exact receipt lookup.
-			continue
-		}
-		if subtle.ConstantTimeCompare([]byte(change.Digest), []byte(hex.EncodeToString(key[:]))) == 1 {
-			return nil, domain.Invalid
+		if role != "main" {
+			configuredDigests = append(configuredDigests, hex.EncodeToString(key[:]))
 		}
 	}
 
-	return h.store.ReplaceMain(r.Context(), actor, h.bootstrapDigest(), change)
+	return h.store.ReplaceMain(r.Context(), actor, h.bootstrapDigest(), change, configuredDigests...)
 }
 func (h handler) bootstrapDigest() string { key := h.keys["main"]; return hex.EncodeToString(key[:]) }

@@ -112,6 +112,9 @@ func run(args []string) error {
 	if args[0] == "export" {
 		return exportIssue(ctx, c, args[1:], os.Stdout)
 	}
+	if args[0] == "knowledge" {
+		return projectMarkdown(ctx, c, args[1:], os.Stdin, os.Stdout)
+	}
 	if args[0] == "knowledge-open" {
 		return openPinnedNote(ctx, c, args[1:], os.Stdout)
 	}
@@ -363,6 +366,10 @@ func serve(a string) error {
 	defer cancel()
 	s, e := postgres.Open(initCtx, os.Getenv("BEAN_DATABASE_URL"))
 	if e != nil {
+		var mismatch *postgres.MigrationDigestError
+		if errors.As(e, &mismatch) {
+			return mismatch
+		}
 		return errors.New("cannot initialize BeanAgent database (check service configuration)")
 	}
 	defer s.Close()
@@ -405,4 +412,4 @@ func serve(a string) error {
 	return e
 }
 
-const clientUsage = usage + " | retry-result RUN ATTEMPT | send-inputs RUN ATTEMPT | receive-inputs RUN ATTEMPT"
+const clientUsage = usage + " | retry-result RUN ATTEMPT | send-inputs RUN ATTEMPT | receive-inputs RUN ATTEMPT | " + projectMarkdownUsage

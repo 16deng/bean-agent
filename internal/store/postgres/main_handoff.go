@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"crypto/subtle"
 	"fmt"
 	"math"
 
@@ -41,7 +42,7 @@ func (s *Store) Main(ctx context.Context, bootstrap string) (domain.Coordinator,
 	return c, hash, err
 }
 
-func (s *Store) ReplaceMain(ctx context.Context, actor, bootstrap string, h domain.MainHandoff) (domain.Coordinator, error) {
+func (s *Store) ReplaceMain(ctx context.Context, actor, bootstrap string, h domain.MainHandoff, configuredDigests ...string) (domain.Coordinator, error) {
 	var out domain.Coordinator
 	if actor != "owner" {
 		return out, domain.Denied
@@ -68,8 +69,14 @@ func (s *Store) ReplaceMain(ctx context.Context, actor, bootstrap string, h doma
 			return err
 		}
 
+		// Configuration changes must not invalidate an exact historical receipt.
 		if bootstrapDigest != "" && h.Digest == bootstrapDigest {
 			return domain.Invalid
+		}
+		for _, digest := range configuredDigests {
+			if subtle.ConstantTimeCompare([]byte(h.Digest), []byte(digest)) == 1 {
+				return domain.Invalid
+			}
 		}
 		current, _, seeded, err := currentMain(ctx, tx, bootstrapDigest)
 		if err != nil {
