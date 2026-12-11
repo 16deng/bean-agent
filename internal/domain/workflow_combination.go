@@ -69,6 +69,28 @@ type WorkflowCombinationReceipt struct {
 	RecordedAt          time.Time `json:"recorded_at"`
 }
 
+type WorkflowCombinationAcceptRequest struct {
+	ProjectID           string `json:"project_id"`
+	PlanRevision        int    `json:"plan_revision"`
+	PlanDigest          string `json:"plan_digest"`
+	CombinedPatchSHA256 string `json:"combined_patch_sha256"`
+	EvidenceDigest      string `json:"evidence_digest"`
+}
+
+func (r WorkflowCombinationAcceptRequest) Validate() error {
+	if !ValidProjectID(r.ProjectID) || r.PlanRevision < 1 || r.PlanRevision > math.MaxInt32 || !ValidDigest(r.PlanDigest) ||
+		!ValidDigest(r.CombinedPatchSHA256) || !ValidDigest(r.EvidenceDigest) {
+		return Invalid
+	}
+	return nil
+}
+
+type WorkflowCombinationAcceptance struct {
+	WorkflowCombinationAcceptRequest
+	AcceptedBy string    `json:"accepted_by"`
+	AcceptedAt time.Time `json:"accepted_at"`
+}
+
 func (e WorkflowCombinationEvidence) Digest() (string, error) {
 	if !ValidProjectID(e.ProjectID) || e.PlanRevision < 1 || e.PlanRevision > math.MaxInt32 ||
 		!ValidDigest(e.PlanDigest) || !ValidGitCommit(e.BaseCommit) || len(e.Sources) == 0 {
