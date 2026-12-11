@@ -57,6 +57,8 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 	defer ticks.Stop()
 	replyTicks := time.NewTicker(125 * time.Millisecond)
 	defer replyTicks.Stop()
+	resize, stopResize := watchDeskResize()
+	defer stopResize()
 	type reading struct {
 		key deskKey
 		err error
@@ -86,6 +88,10 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 	keys()
 	page, selected, offset := 0, 0, 0
 	var display deskRenderer
+	requireDeliveryReview := func() {
+		acceptance.reviewRequired = true
+		display = deskRenderer{}
+	}
 	detail, notice := "", ""
 	var mainNotice string
 	var state State
@@ -102,6 +108,19 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 	openComposer()
 	for {
 		columns, height, _ := term.GetSize(int(out.Fd()))
+		var confirmationResize <-chan os.Signal
+		signaledResize := false
+		select {
+		case <-resize:
+			signaledResize = true
+		default:
+		}
+		if acceptance != nil && acceptance.command != "" {
+			confirmationResize = resize
+			if signaledResize || display.rows != nil && (columns != display.columns || height != display.height) {
+				requireDeliveryReview()
+			}
+		}
 		if composer == nil || composer.issue == 0 && refreshState {
 			state, err = s.read()
 			if err != nil {
@@ -128,13 +147,13 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 			reply = send.replyLines(columns, received != nil)
 		}
 		var screen, viewDetail string
-		var canConfirm bool
+		var confirmationAction rune
 		if composer != nil && composer.issue != 0 {
 			screen = composer.renderIssue(columns, height, notice)
 		} else if composer != nil {
 			screen = renderDiscussionComposer(composer.draft, state.Config.Main, state.Discussion, columns, height, notice, reply)
 		} else if acceptance != nil && acceptance.command != "" {
-			screen, canConfirm = acceptance.confirmationScreen(columns, height, notice)
+			screen, confirmationAction = acceptance.confirmationScreen(columns, height, notice)
 		} else {
 			viewDetail = detail
 			viewOffset, heading, footer := offset, "", ""
@@ -164,6 +183,8 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-confirmationResize:
+			requireDeliveryReview()
 		case err := <-runner:
 			if err != nil {
 				notice = err.Error()
@@ -300,13 +321,24 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 			}
 			if acceptance != nil && acceptance.command != "" {
 				switch event.key.value {
-				case 'y':
-					// A resize may have arrived since the last painted frame.
-					currentColumns, currentHeight, err := term.GetSize(int(out.Fd()))
-					if !canConfirm || err != nil || columns != currentColumns || height != currentHeight {
+				case 'a':
+					if confirmationAction != 'a' {
 						break
 					}
-					err = s.recordDeliveryAcceptance(acceptance.issue, acceptance.digest, acceptance.command, true)
+					if deliveryViewportChanged(confirmationResize, int(out.Fd()), columns, height) {
+						requireDeliveryReview()
+					} else {
+						acceptance.reviewRequired, notice = false, ""
+					}
+				case 'y':
+					if confirmationAction != 'y' {
+						break
+					}
+					if !stableDeliveryViewport(ctx, confirmationResize, int(out.Fd()), columns, height) {
+						requireDeliveryReview()
+						break
+					}
+					err := s.recordDeliveryAcceptance(acceptance.issue, acceptance.digest, acceptance.command, true)
 					switch {
 					case err == nil || errors.Is(err, errDiscussionAlreadyReceived):
 						notice = fmt.Sprintf("Accepted delivery #%d", acceptance.issue)
@@ -329,7 +361,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 			switch event.key.value {
 			case 'a':
 				if acceptance != nil {
-					acceptance.command, notice = rand.Text(), ""
+					acceptance.command, acceptance.reviewRequired, notice = rand.Text(), false, ""
 				}
 			case deskUp, deskDown:
 				delta := -1
