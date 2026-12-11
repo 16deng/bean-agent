@@ -17,7 +17,7 @@ func (c Client) DelegateWorkflowReview(ctx context.Context, projectID string, r 
 	}
 	path := "/v2/projects/" + url.PathEscape(projectID) + "/plans/" + strconv.Itoa(r.Revision) +
 		"/issues/" + url.PathEscape(r.IssueKey) + "/review-requests/" + url.PathEscape(r.IdempotencyKey)
-	raw, err := c.call(ctx, http.MethodPut, path, domain.WorkflowReviewSelection{
+	raw, err := c.call(ctx, http.MethodPut, path, domain.WorkflowDeliverySelection{
 		PlanDigest: r.Digest, DeliveryID: r.DeliveryID, DeliveryDigest: r.DeliveryDigest,
 	}, http.StatusOK)
 	if err != nil {
@@ -25,13 +25,9 @@ func (c Client) DelegateWorkflowReview(ctx context.Context, projectID string, r 
 	}
 	var receipt domain.WorkflowReviewReceipt
 	var upstream []json.RawMessage
-	if !exactFields(raw, map[string]any{
-		"project_id": &receipt.ProjectID, "plan_revision": &receipt.PlanRevision, "plan_digest": &receipt.PlanDigest,
-		"issue_key": &receipt.IssueKey, "issue_id": &receipt.IssueID, "run_id": &receipt.RunID,
-		"attempt": &receipt.Attempt, "kind": &receipt.Kind, "idempotency_key": &receipt.IdempotencyKey,
-		"request_payload_sha256": &receipt.RequestPayloadSHA256, "upstream_deliveries": &upstream, "created_at": &receipt.CreatedAt,
-		"target_delivery_id": &receipt.TargetDeliveryID, "target_delivery_sha256": &receipt.TargetDeliveryDigest,
-	}) || receipt.ProjectID != projectID || receipt.PlanRevision != r.Revision || receipt.PlanDigest != r.Digest ||
+	fields := workflowRunReceiptFields(&receipt.WorkflowRunReceipt, &upstream)
+	fields["target_delivery_id"], fields["target_delivery_sha256"] = &receipt.TargetDeliveryID, &receipt.TargetDeliveryDigest
+	if !exactFields(raw, fields) || receipt.ProjectID != projectID || receipt.PlanRevision != r.Revision || receipt.PlanDigest != r.Digest ||
 		receipt.IssueKey != r.IssueKey || receipt.IdempotencyKey != r.IdempotencyKey ||
 		receipt.RequestPayloadSHA256 != r.PayloadDigest(projectID) || receipt.Kind != "review" ||
 		receipt.Attempt < 2 || receipt.Attempt > math.MaxInt32 ||

@@ -2,14 +2,14 @@ package domain
 
 import "encoding/json"
 
-type WorkflowReviewSelection struct {
+type WorkflowDeliverySelection struct {
 	PlanDigest     string `json:"digest"`
 	DeliveryID     string `json:"delivery_id"`
 	DeliveryDigest string `json:"delivery_digest"`
 }
 
-func (s *WorkflowReviewSelection) UnmarshalJSON(raw []byte) error {
-	var selection WorkflowReviewSelection
+func (s *WorkflowDeliverySelection) UnmarshalJSON(raw []byte) error {
+	var selection WorkflowDeliverySelection
 	if err := decodeWorkflowFields(raw, map[string]any{
 		"digest": &selection.PlanDigest, "delivery_id": &selection.DeliveryID, "delivery_digest": &selection.DeliveryDigest,
 	}); err != nil || !ValidDigest(selection.PlanDigest) || !ValidRequestKey(selection.DeliveryID) || !ValidDigest(selection.DeliveryDigest) {
@@ -33,6 +33,10 @@ func (r WorkflowReviewRequest) Validate() error {
 }
 
 func (r WorkflowReviewRequest) PayloadDigest(projectID string) string {
+	return workflowDeliveryRunDigest(projectID, r.WorkflowRunRequest, "review", r.DeliveryID, r.DeliveryDigest)
+}
+
+func workflowDeliveryRunDigest(projectID string, r WorkflowRunRequest, kind, deliveryID, deliveryDigest string) string {
 	payload := struct {
 		ProjectID      string `json:"project_id"`
 		Revision       int    `json:"revision"`
@@ -43,7 +47,7 @@ func (r WorkflowReviewRequest) PayloadDigest(projectID string) string {
 		DeliveryDigest string `json:"delivery_digest"`
 	}{
 		ProjectID: projectID, Revision: r.Revision, PlanDigest: r.Digest, IssueKey: r.IssueKey,
-		Kind: "review", DeliveryID: r.DeliveryID, DeliveryDigest: r.DeliveryDigest,
+		Kind: kind, DeliveryID: deliveryID, DeliveryDigest: deliveryDigest,
 	}
 	body, _ := json.Marshal(payload)
 	return Hash(body)

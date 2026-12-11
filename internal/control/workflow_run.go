@@ -10,6 +10,24 @@ import (
 func (h handler) registerWorkflowRuns(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /v2/projects/{project_id}/plans/{revision}/issues/{issue_key}/run-requests/{key}", h.auth(http.StatusOK, h.delegateWorkflowRun))
 	mux.HandleFunc("PUT /v2/projects/{project_id}/plans/{revision}/issues/{issue_key}/review-requests/{key}", h.auth(http.StatusOK, h.delegateWorkflowReview))
+	mux.HandleFunc("PUT /v2/projects/{project_id}/plans/{revision}/issues/{issue_key}/rework-requests/{key}", h.auth(http.StatusOK, h.delegateWorkflowRework))
+}
+
+func (h handler) delegateWorkflowRework(w http.ResponseWriter, r *http.Request, actor string) (any, error) {
+	revision, err := postgres.Revision(r.PathValue("revision"))
+	if err != nil {
+		return nil, err
+	}
+	var body domain.WorkflowDeliverySelection
+	if err := input(w, r, &body); err != nil {
+		return nil, err
+	}
+	return h.store.DelegateWorkflowRework(r.Context(), actor, r.PathValue("project_id"), domain.WorkflowReworkRequest{
+		WorkflowRunRequest: domain.WorkflowRunRequest{
+			Revision: revision, Digest: body.PlanDigest, IssueKey: r.PathValue("issue_key"), IdempotencyKey: r.PathValue("key"),
+		},
+		DeliveryID: body.DeliveryID, DeliveryDigest: body.DeliveryDigest,
+	})
 }
 
 func (h handler) delegateWorkflowReview(w http.ResponseWriter, r *http.Request, actor string) (any, error) {
@@ -17,7 +35,7 @@ func (h handler) delegateWorkflowReview(w http.ResponseWriter, r *http.Request, 
 	if err != nil {
 		return nil, err
 	}
-	var body domain.WorkflowReviewSelection
+	var body domain.WorkflowDeliverySelection
 	if err := input(w, r, &body); err != nil {
 		return nil, err
 	}

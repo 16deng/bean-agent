@@ -139,14 +139,18 @@ func checkWorkflowAcceptanceReview(ctx context.Context, tx pgx.Tx, receipt domai
 	if err != nil {
 		return err
 	}
-	if reviewer == nil {
-		return domain.ReviewRequired
-	}
-	executorID, executorGeneration, _ := strings.Cut(*executor, ":")
-	reviewerID, reviewerGeneration, _ := strings.Cut(*reviewer, ":")
-	if executorID == reviewerID || !domain.ValidRequestKey(executorID) || !domain.ValidDigest(executorGeneration) ||
-		!domain.ValidRequestKey(reviewerID) || !domain.ValidDigest(reviewerGeneration) {
+	if !independentWorkflowDevices(executor, reviewer) {
 		return domain.ReviewRequired
 	}
 	return nil
+}
+
+func independentWorkflowDevices(executor, reviewer *string) bool {
+	if executor == nil || reviewer == nil {
+		return false
+	}
+	executorID, executorGeneration, _ := strings.Cut(*executor, ":")
+	reviewerID, reviewerGeneration, _ := strings.Cut(*reviewer, ":")
+	return executorID != reviewerID && domain.ValidRequestKey(executorID) && domain.ValidDigest(executorGeneration) &&
+		domain.ValidRequestKey(reviewerID) && domain.ValidDigest(reviewerGeneration)
 }
