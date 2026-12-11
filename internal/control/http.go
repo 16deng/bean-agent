@@ -67,6 +67,7 @@ func NewWithWorkflowAdmission(s *postgres.Store, owner, main, worker string, hos
 	mux.HandleFunc("PUT /v2/projects/{project_id}/runs/{run_id}/attempts/{attempt}/completion-requests/{key}", h.route(http.StatusOK, true, h.completeWorkflowExecute))
 	mux.HandleFunc("PUT /v2/projects/{project_id}/runs/{run_id}/attempts/{attempt}/review-completion-requests/{key}", h.route(http.StatusOK, true, h.completeWorkflowReview))
 	mux.HandleFunc("POST /v2/projects/{project_id}/runs/{run_id}/attempts/{attempt}/knowledge-reads", h.route(http.StatusOK, true, h.readWorkflowKnowledgeLayer))
+	mux.HandleFunc("POST /v2/projects/{project_id}/runs/{run_id}/attempts/{attempt}/execute-input-manifest", h.route(http.StatusOK, true, h.readWorkflowExecuteManifest))
 	mux.HandleFunc("GET /v2/projects/{project_id}/deliveries/{delivery_id}", h.auth(http.StatusOK, h.workflowDelivery))
 	mux.HandleFunc("POST /v2/projects/{project_id}/deliveries/{delivery_id}/accept", h.auth(http.StatusOK, h.acceptWorkflowDelivery))
 	mux.HandleFunc("POST /v1/pairings", h.auth(201, h.pairDevice))

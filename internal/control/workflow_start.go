@@ -1,6 +1,7 @@
 package control
 
 import (
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -8,6 +9,18 @@ import (
 	"github.com/16deng/bean-agent/internal/domain"
 	"github.com/16deng/bean-agent/internal/store/postgres"
 )
+
+func (h handler) readWorkflowExecuteManifest(w http.ResponseWriter, r *http.Request, _ string) (any, error) {
+	ticket, request, err := h.workflowExecutionInput(w, r)
+	if err != nil {
+		return nil, err
+	}
+	projectID := r.PathValue("project_id")
+	if r.URL.EscapedPath() != fmt.Sprintf("/v2/projects/%s/runs/%s/attempts/%d/execute-input-manifest", projectID, request.RunID, request.Attempt) {
+		return nil, domain.Invalid
+	}
+	return h.store.ReadWorkflowExecuteManifest(r.Context(), ticket, projectID, request, h.admitWorkflow)
+}
 
 func (h handler) startWorkflowExecute(w http.ResponseWriter, r *http.Request, _ string) (any, error) {
 	ticket, request, err := h.workflowExecutionInput(w, r)
