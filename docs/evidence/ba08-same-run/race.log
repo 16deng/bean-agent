@@ -1,0 +1,9 @@
+=== RUN   TestKnowledgeSurvivesMainHandoff
+    ba08_samerun_overlay_test.go:46: PostgreSQL 19.0; Unix socket=true; deterministic synthetic repair, no model
+    ba08_samerun_overlay_test.go:85: started thread=ledger issue=1 run=1 attempt=attempt-1 plan=98db2c4712c7fe6ea635ad9eae5a6fa1ecd2be7f9a42d7e2c9d7bc49ca79a92e knowledge=843be7d49234d4b5bfe50e54dd502b16c46138326530a7532b7e4adac4770e57 summary=605ec062ebb8adb52783c040b75bf743bc6a65d04a0b6c34e53c766d524823ad bytes=46
+    ba08_samerun_overlay_test.go:117: owner handoff to handoff-main epoch=2; retired fresh dispatch denied; same summary receipt; budget and attempt limits enforced
+    ba08_samerun_overlay_test.go:171: retired accept denied; current main opened and signed bean-deliveries/run-1/ledger/range.go (173 bytes bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c); Go exits 1 -> 0 suite=0fca1df76b8906ac01fbb1ac7e3b97eb09ebf932d01e9f1ca0c2f14d689a79fd
+    ba08_samerun_overlay_test.go:228: after restart: Run=1 Issue=1 epoch=2; replay=already_applied; Run/Issue rows=1/1; approvals=1 handoffs=1 deliveries=1 signoffs=1
+--- PASS: TestKnowledgeSurvivesMainHandoff (7.71s)
+PASS
+ok  	github.com/16deng/bean-agent/cmd/bean	7.723s

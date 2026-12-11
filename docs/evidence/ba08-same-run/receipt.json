@@ -1,0 +1,180 @@
+{
+  "approval": {
+    "revision": 1,
+    "sha256": "98db2c4712c7fe6ea635ad9eae5a6fa1ecd2be7f9a42d7e2c9d7bc49ca79a92e",
+    "spec": {
+      "path": "ledger/range.go",
+      "operation": "repair_month_filter",
+      "title": "",
+      "acceptor": "main",
+      "output_path": "bean-deliveries/run-{run_id}/ledger/range.go",
+      "goal": "修复账本月度筛选 InMonth。包含当月第一天，不包含下月第一天。空区间和倒序区间均返回 false。只修改该函数的返回表达式，保留其余源码，运行获准的 Go 回归测试。",
+      "test_suite_sha256": "0fca1df76b8906ac01fbb1ac7e3b97eb09ebf932d01e9f1ca0c2f14d689a79fd",
+      "knowledge_sha256": "843be7d49234d4b5bfe50e54dd502b16c46138326530a7532b7e4adac4770e57"
+    },
+    "approved_by": "owner",
+    "approved_at": "2026-12-11T08:59:18.982278+08:00",
+    "active": true,
+    "knowledge_text": "\r\n# 月界\r\n\r\n本月首日计入。\r\n次月首日排除。\r\n\r\nextra details stay in the full layer\n"
+  },
+  "before_explicit_accept": {
+    "attempt_id": "attempt-1",
+    "tests": {
+      "before": {
+        "exit": 1,
+        "output": "=== RUN   TestInMonth\n=== RUN   TestInMonth/first_day\n    range_test.go:19: InMonth(31,31,62) = false, want true\n=== RUN   TestInMonth/next_month\n    range_test.go:19: InMonth(62,31,62) = true, want false\n=== RUN   TestInMonth/last_day\n=== RUN   TestInMonth/before\n=== RUN   TestInMonth/inside\n=== RUN   TestInMonth/empty\n=== RUN   TestInMonth/reversed\n=== RUN   TestInMonth/negative_days\n    range_test.go:19: InMonth(-3,-3,2) = false, want true\n--- FAIL: TestInMonth (0.00s)\n    --- FAIL: TestInMonth/first_day (0.00s)\n    --- FAIL: TestInMonth/next_month (0.00s)\n    --- PASS: TestInMonth/last_day (0.00s)\n    --- PASS: TestInMonth/before (0.00s)\n    --- PASS: TestInMonth/inside (0.00s)\n    --- PASS: TestInMonth/empty (0.00s)\n    --- PASS: TestInMonth/reversed (0.00s)\n    --- FAIL: TestInMonth/negative_days (0.00s)\n=== RUN   TestRangeProperties\n    range_test.go:29: range -4..-3, day -4: got false, want true\n--- FAIL: TestRangeProperties (0.00s)\nFAIL\nFAIL\texample.invalid/bean/ledger\t0.002s\nFAIL\n"
+      },
+      "after": {
+        "exit": 0,
+        "output": "=== RUN   TestInMonth\n=== RUN   TestInMonth/first_day\n=== RUN   TestInMonth/next_month\n=== RUN   TestInMonth/last_day\n=== RUN   TestInMonth/before\n=== RUN   TestInMonth/inside\n=== RUN   TestInMonth/empty\n=== RUN   TestInMonth/reversed\n=== RUN   TestInMonth/negative_days\n--- PASS: TestInMonth (0.00s)\n    --- PASS: TestInMonth/first_day (0.00s)\n    --- PASS: TestInMonth/next_month (0.00s)\n    --- PASS: TestInMonth/last_day (0.00s)\n    --- PASS: TestInMonth/before (0.00s)\n    --- PASS: TestInMonth/inside (0.00s)\n    --- PASS: TestInMonth/empty (0.00s)\n    --- PASS: TestInMonth/reversed (0.00s)\n    --- PASS: TestInMonth/negative_days (0.00s)\n=== RUN   TestRangeProperties\n--- PASS: TestRangeProperties (0.00s)\nPASS\nok  \texample.invalid/bean/ledger\t0.002s\n"
+      },
+      "suite_sha256": "0fca1df76b8906ac01fbb1ac7e3b97eb09ebf932d01e9f1ca0c2f14d689a79fd"
+    },
+    "thread_id": "ledger",
+    "run_id": 1,
+    "issue_id": 1,
+    "revision": 1,
+    "run_state": "succeeded",
+    "issue_state": "awaiting_acceptance",
+    "input_sha256": "d13de7b0c3da553bf4d84077e5004f0b3e902c9a17e56f17ebb6e6aa72a552ba",
+    "candidate_sha256": "bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c",
+    "actual_path": "bean-deliveries/run-1/ledger/range.go",
+    "write_state": "written"
+  },
+  "events": [
+    {
+      "kind": "drafted",
+      "actor": "main",
+      "revision": 1
+    },
+    {
+      "kind": "approved",
+      "actor": "owner",
+      "revision": 1
+    },
+    {
+      "kind": "queued",
+      "actor": "main",
+      "run_id": 1,
+      "revision": 1
+    },
+    {
+      "kind": "started",
+      "actor": "worker",
+      "run_id": 1,
+      "revision": 1
+    },
+    {
+      "kind": "main_changed",
+      "actor": "owner",
+      "detail": "epoch=2 name=handoff-main"
+    },
+    {
+      "kind": "delivered",
+      "actor": "worker",
+      "run_id": 1,
+      "revision": 1
+    },
+    {
+      "kind": "accepted",
+      "actor": "main",
+      "run_id": 1,
+      "revision": 1
+    }
+  ],
+  "fixture": "deterministic expression replacement; zero model calls",
+  "handoff": {
+    "thread_id": "ledger",
+    "name": "handoff-main",
+    "epoch": 2
+  },
+  "issue_rows": 1,
+  "postgres_unix_socket": true,
+  "postgres_version": "19.0",
+  "queued": {
+    "thread_id": "ledger",
+    "run_id": 1,
+    "issue_id": 1,
+    "revision": 1,
+    "run_state": "queued",
+    "issue_state": "open",
+    "input_sha256": "d13de7b0c3da553bf4d84077e5004f0b3e902c9a17e56f17ebb6e6aa72a552ba",
+    "write_state": "pending"
+  },
+  "restarted_delivery": {
+    "attempt_id": "attempt-1",
+    "tests": {
+      "before": {
+        "exit": 1,
+        "output": "=== RUN   TestInMonth\n=== RUN   TestInMonth/first_day\n    range_test.go:19: InMonth(31,31,62) = false, want true\n=== RUN   TestInMonth/next_month\n    range_test.go:19: InMonth(62,31,62) = true, want false\n=== RUN   TestInMonth/last_day\n=== RUN   TestInMonth/before\n=== RUN   TestInMonth/inside\n=== RUN   TestInMonth/empty\n=== RUN   TestInMonth/reversed\n=== RUN   TestInMonth/negative_days\n    range_test.go:19: InMonth(-3,-3,2) = false, want true\n--- FAIL: TestInMonth (0.00s)\n    --- FAIL: TestInMonth/first_day (0.00s)\n    --- FAIL: TestInMonth/next_month (0.00s)\n    --- PASS: TestInMonth/last_day (0.00s)\n    --- PASS: TestInMonth/before (0.00s)\n    --- PASS: TestInMonth/inside (0.00s)\n    --- PASS: TestInMonth/empty (0.00s)\n    --- PASS: TestInMonth/reversed (0.00s)\n    --- FAIL: TestInMonth/negative_days (0.00s)\n=== RUN   TestRangeProperties\n    range_test.go:29: range -4..-3, day -4: got false, want true\n--- FAIL: TestRangeProperties (0.00s)\nFAIL\nFAIL\texample.invalid/bean/ledger\t0.002s\nFAIL\n"
+      },
+      "after": {
+        "exit": 0,
+        "output": "=== RUN   TestInMonth\n=== RUN   TestInMonth/first_day\n=== RUN   TestInMonth/next_month\n=== RUN   TestInMonth/last_day\n=== RUN   TestInMonth/before\n=== RUN   TestInMonth/inside\n=== RUN   TestInMonth/empty\n=== RUN   TestInMonth/reversed\n=== RUN   TestInMonth/negative_days\n--- PASS: TestInMonth (0.00s)\n    --- PASS: TestInMonth/first_day (0.00s)\n    --- PASS: TestInMonth/next_month (0.00s)\n    --- PASS: TestInMonth/last_day (0.00s)\n    --- PASS: TestInMonth/before (0.00s)\n    --- PASS: TestInMonth/inside (0.00s)\n    --- PASS: TestInMonth/empty (0.00s)\n    --- PASS: TestInMonth/reversed (0.00s)\n    --- PASS: TestInMonth/negative_days (0.00s)\n=== RUN   TestRangeProperties\n--- PASS: TestRangeProperties (0.00s)\nPASS\nok  \texample.invalid/bean/ledger\t0.002s\n"
+      },
+      "suite_sha256": "0fca1df76b8906ac01fbb1ac7e3b97eb09ebf932d01e9f1ca0c2f14d689a79fd"
+    },
+    "thread_id": "ledger",
+    "run_id": 1,
+    "issue_id": 1,
+    "revision": 1,
+    "run_state": "succeeded",
+    "issue_state": "accepted",
+    "input_sha256": "d13de7b0c3da553bf4d84077e5004f0b3e902c9a17e56f17ebb6e6aa72a552ba",
+    "candidate_sha256": "bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c",
+    "actual_path": "bean-deliveries/run-1/ledger/range.go",
+    "write_state": "written",
+    "accepted_by": "main",
+    "accepted_sha256": "bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c"
+  },
+  "restarted_result_replay": {
+    "run_id": 1,
+    "attempt_id": "attempt-1",
+    "sha256": "bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c",
+    "status": "already_applied"
+  },
+  "result": {
+    "run_id": 1,
+    "attempt_id": "attempt-1",
+    "sha256": "bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c",
+    "status": "applied"
+  },
+  "retired_accept": "unauthenticated",
+  "retired_dispatch": "unauthenticated",
+  "run_rows": 1,
+  "started": {
+    "attempt_id": "attempt-1",
+    "thread_id": "ledger",
+    "run_id": 1,
+    "issue_id": 1,
+    "revision": 1,
+    "run_state": "running",
+    "issue_state": "open",
+    "input_sha256": "d13de7b0c3da553bf4d84077e5004f0b3e902c9a17e56f17ebb6e6aa72a552ba",
+    "write_state": "pending"
+  },
+  "summary_after": {
+    "run_id": 1,
+    "attempt_id": "attempt-1",
+    "knowledge_sha256": "843be7d49234d4b5bfe50e54dd502b16c46138326530a7532b7e4adac4770e57",
+    "text": "本月首日计入。\r\n次月首日排除。\r\n",
+    "level": "summary",
+    "layer_sha256": "605ec062ebb8adb52783c040b75bf743bc6a65d04a0b6c34e53c766d524823ad",
+    "bytes": 46
+  },
+  "summary_before": {
+    "run_id": 1,
+    "attempt_id": "attempt-1",
+    "knowledge_sha256": "843be7d49234d4b5bfe50e54dd502b16c46138326530a7532b7e4adac4770e57",
+    "text": "本月首日计入。\r\n次月首日排除。\r\n",
+    "level": "summary",
+    "layer_sha256": "605ec062ebb8adb52783c040b75bf743bc6a65d04a0b6c34e53c766d524823ad",
+    "bytes": 46
+  },
+  "writeback": {
+    "run_id": 1,
+    "attempt_id": "attempt-1",
+    "sha256": "bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c",
+    "actual_path": "bean-deliveries/run-1/ledger/range.go"
+  }
+}
