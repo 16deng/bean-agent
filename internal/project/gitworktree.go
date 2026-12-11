@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"golang.org/x/sys/unix"
@@ -33,6 +34,11 @@ type GitWorktreeFile struct {
 // replace the source or destination directories. The linked worktree shares
 // Git objects and administration; this is not an access isolation boundary.
 func PrepareGitWorktree(root, commit, parent string, selection *GitWorktreeFile) (checkout string, err error) {
+	return prepareGitWorktree(root, commit, parent, selection, nil)
+}
+
+// expected, when non-nil, also binds the raw blob byte for byte before add.
+func prepareGitWorktree(root, commit, parent string, selection *GitWorktreeFile, expected []byte) (checkout string, err error) {
 	if (!gitWTLowerHex(commit, 40) && !gitWTLowerHex(commit, 64)) || !filepath.IsAbs(root) || !filepath.IsAbs(parent) {
 		return "", errors.New("expected absolute directories and a full lowercase commit OID")
 	}
@@ -47,22 +53,7 @@ func PrepareGitWorktree(root, commit, parent string, selection *GitWorktreeFile)
 	if err = gitWTPrivateParent(parent); err != nil {
 		return "", err
 	}
-	// This lane targets the system Git, not a caller-controlled PATH.
-	git := func(args ...string) ([]byte, error) {
-		flags := []string{"--no-replace-objects", "--no-lazy-fetch",
-			"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
-			"-c", "core.untrackedCache=false", "-c", "gc.auto=0",
-			"-c", "maintenance.auto=false", "-c", "submodule.recurse=false",
-			"-c", "protocol.allow=never"}
-		cmd := exec.Command("/usr/bin/git", append(flags, args...)...)
-		cmd.Dir = root
-		cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0"}
-		out, e := cmd.Output()
-		if e != nil {
-			return nil, fmt.Errorf("git %s: %w", args[0], e)
-		}
-		return out, nil
-	}
+	git := func(args ...string) ([]byte, error) { return gitWTRun(root, "", nil, args...) }
 	top, err := git("rev-parse", "--show-toplevel")
 	if err != nil {
 		return "", err
@@ -112,12 +103,24 @@ func PrepareGitWorktree(root, commit, parent string, selection *GitWorktreeFile)
 			!gitWTLowerHex(fields[2], len(commit)) {
 			return "", errors.New("selection is not an exact regular file in the commit")
 		}
+		limit := int64(16 << 20)
+		if expected != nil {
+			limit = int64(len(expected))
+		}
+		sizeOut, e := git("cat-file", "-s", fields[2])
+		if e != nil {
+			return "", e
+		}
+		size, e := strconv.ParseInt(strings.TrimSuffix(string(sizeOut), "\n"), 10, 64)
+		if e != nil || size < 0 || size > limit || (expected != nil && size != limit) {
+			return "", errors.New("selected blob size mismatch or limit exceeded")
+		}
 		content, err = git("cat-file", "blob", fields[2])
 		if err != nil {
 			return "", err
 		}
 		digest := sha256.Sum256(content)
-		if hex.EncodeToString(digest[:]) != selection.SHA256 {
+		if int64(len(content)) != size || hex.EncodeToString(digest[:]) != selection.SHA256 || (expected != nil && !bytes.Equal(content, expected)) {
 			return "", errors.New("selected blob SHA-256 mismatch")
 		}
 	}
@@ -164,6 +167,33 @@ func PrepareGitWorktree(root, commit, parent string, selection *GitWorktreeFile)
 		}
 	}
 	return target, nil
+}
+
+// Use system Git with no inherited Git environment. For standalone apply,
+// ceiling is the checkout itself and dir is its sole selected subdirectory.
+func gitWTRun(dir, ceiling string, input []byte, args ...string) ([]byte, error) {
+	flags := []string{"--no-replace-objects", "--no-lazy-fetch",
+		"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+		"-c", "core.untrackedCache=false", "-c", "gc.auto=0",
+		"-c", "maintenance.auto=false", "-c", "submodule.recurse=false",
+		"-c", "protocol.allow=never", "-c", "core.attributesFile=/dev/null",
+		"-c", "apply.ignoreWhitespace=no"}
+	cmd := exec.Command("/usr/bin/git", append(flags, args...)...)
+	cmd.Dir = dir
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "GIT_ATTR_NOSYSTEM=1"}
+	if ceiling != "" {
+		// Git interprets colons as separators, not as literal path bytes.
+		if strings.Contains(ceiling, ":") {
+			return nil, errors.New("checkout path cannot be used as a Git discovery ceiling")
+		}
+		cmd.Env = append(cmd.Env, "GIT_CEILING_DIRECTORIES="+ceiling)
+	}
+	cmd.Stdin = bytes.NewReader(input)
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("git %s: %w", args[0], err)
+	}
+	return out, nil
 }
 
 func gitWTLowerHex(s string, n int) bool {

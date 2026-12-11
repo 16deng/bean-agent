@@ -1,0 +1,9 @@
+# Local Git report rehearsal (MIG-GIT-01)
+
+On Linux, use `bean rehearse RUN ISSUE ATTEMPT REV SHA256 REPO COMMIT PARENT`. Select the original accepted receipt by run, issue, attempt, revision, and accepted output SHA-256. Only a written, accepted, versioned first-line operation on `reports/monthly.md` is eligible. The command uses the same authenticated original delivery read as `bean export`; it does not approve, accept, publish, run a worker, or modify the server.
+
+Use a trusted local repository root, a full lowercase commit OID, and an explicit absolute private staging parent outside the source and Git administration. The local Git installation and source repository, including configuration and object storage, must be trusted. Do not concurrently rename or replace these directories. The selected blob must match the frozen input, regardless of the current branch, index, or working file. The commit is **user-selected**, not historical approved Git provenance. The historical acceptance receipt records an acceptor role and a digest, not a cryptographic signature.
+
+Bean generates the patch internally, checks and applies it using system Git in a private detached checkout, and checks the resulting bytes against the accepted actual file. Identical input and result produce an exact no-op. No patch or target path can be supplied by the caller. Linked worktree registration temporarily writes shared Git administration; source files, the source index, and refs are not updated.
+
+Success prints one `bean.report-rehearsal.v1` JSON observation after removal of the registration and private directory. It contains digests and selectors, not file bytes, patch text, or absolute repository paths. If cleanup cannot be confirmed, the command fails without a success report and identifies the staging directory locally for follow-up. There is no apply-back operation.
