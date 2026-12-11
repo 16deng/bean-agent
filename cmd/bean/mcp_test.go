@@ -40,6 +40,8 @@ func TestMCPStdioHandshake(t *testing.T) {
 			Name string
 		}
 	}
+	// The V2 exact-plan capability is asserted in its own discovery test.
+	replies[3].Result = withoutWorkflowPlanReadTool(t, replies[3].Result)
 	if err := json.Unmarshal(replies[3].Result, &list); err != nil ||
 		string(replies[3].ID) != `"list"` || len(list.Tools) != 5 ||
 		list.Tools[0].Name != "bean_delegate" || list.Tools[1].Name != "bean_inbox" ||
