@@ -151,7 +151,7 @@ func (h handler) route(success int, worker bool, fn action) http.HandlerFunc {
 					code = 403
 				case domain.Missing:
 					code = 404
-				case domain.AlreadyPaired, domain.ReviewRequired, domain.Unapproved, domain.Stale, domain.Pending, domain.Changed, domain.WrongState, domain.BadArtifact, domain.KeyConflict, domain.WrongAttempt, domain.KnowledgeBudget:
+				case domain.AlreadyPaired, domain.ReviewRequired, domain.Unapproved, domain.Stale, domain.Pending, domain.Changed, domain.WrongState, domain.BadArtifact, domain.KeyConflict, domain.WrongAttempt, domain.KnowledgeBudget, domain.LateArchived:
 					code = 409
 				case domain.FollowBlocked, domain.FollowObservationBlocked:
 					code = 409

@@ -99,7 +99,7 @@ func TestOnlyCheckedReplacementWrites(t *testing.T) {
 	if _, e := c.Call(ctx, "POST", base+"complete", map[string][]byte{"candidate": late}); e != domain.WrongAttempt {
 		t.Fatal("unscoped complete", e)
 	}
-	if _, e := c.Report(ctx, 1, old.Attempt, domain.Hash(late), late); e != domain.WrongAttempt {
+	if _, e := c.Report(ctx, 1, old.Attempt, domain.Hash(late), late); e != domain.LateArchived {
 		t.Fatal("late result changed active work", e)
 	}
 	hash := domain.Hash(fix)
@@ -119,7 +119,7 @@ func TestOnlyCheckedReplacementWrites(t *testing.T) {
 	f.stop()
 	f.start()
 	c.Addr = f.addr
-	if _, e := c.Report(ctx, 1, old.Attempt, domain.Hash(late), late); e != domain.WrongAttempt {
+	if _, e := c.Report(ctx, 1, old.Attempt, domain.Hash(late), late); e != domain.LateArchived {
 		t.Fatal(e)
 	}
 	var actual domain.Inspection
