@@ -237,9 +237,6 @@ func (s *Store) Inspect(ctx context.Context, id int, host *project.Host) (domain
 	if e != nil {
 		return v.Inspection, e
 	}
-	if host == nil {
-		return v.Inspection, nil
-	}
 	if v.archived {
 		// Rework archives this metadata only after verifying the actual file.
 		// Serve the exact historical bytes without depending on that path again.
@@ -247,7 +244,7 @@ func (s *Store) Inspect(ctx context.Context, id int, host *project.Host) (domain
 			v.Candidate != nil && domain.Hash(v.Candidate) == v.OutputHash {
 			v.File = v.Candidate
 		}
-	} else if v.ActualPath != "" {
+	} else if host != nil && v.ActualPath != "" {
 		if b, e := host.Read(v.ActualPath); e == nil && domain.Hash(b) == v.OutputHash {
 			v.File = b
 		}

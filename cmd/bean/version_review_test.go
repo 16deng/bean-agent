@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"fmt"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,8 +14,11 @@ import (
 
 	"github.com/16deng/bean-agent/internal/client"
 	"github.com/16deng/bean-agent/internal/coding"
+	"github.com/16deng/bean-agent/internal/control"
 	"github.com/16deng/bean-agent/internal/domain"
+	"github.com/16deng/bean-agent/internal/store/postgres"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func publishReviewVersion(t *testing.T, f *fixture, id string, expr string, publish bool) (string, string, []byte) {
@@ -219,6 +223,44 @@ func TestReworkPreservesIssueAndExactVersions(t *testing.T) {
 	if err := os.WriteFile(pathB, candidateB, 0600); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("open archived delivery without Host", func(t *testing.T) {
+		pool, err := pgxpool.New(t.Context(), f.dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer pool.Close()
+		handler, err := control.New(&postgres.Store{Pool: pool}, f.owner, f.main, f.worker, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		server := httptest.NewServer(handler)
+		defer server.Close()
+		addr := server.Listener.Addr().String()
+
+		prog, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		display := exec.CommandContext(t.Context(), prog, "open", "1")
+		display.Env = []string{"BEAN_TEST_CLI=1", "BEAN_TOKEN=" + f.main, "BEAN_ADDR=" + addr}
+		rendered, err := display.Output()
+		if err != nil || !bytes.Equal(rendered, candidateA) || domain.Hash(rendered) != hashA {
+			t.Fatalf("no-Host bean open 1: got sha256 %s, want %s: %v", domain.Hash(rendered), hashA, err)
+		}
+
+		// B is still active and its exact file exists, but this listener has no Host.
+		c := client.Client{Addr: addr, Token: f.main}
+		var live map[string]any
+		if err := c.Value(t.Context(), "GET", "/v1/threads/ledger/deliveries/2", nil, &live); err != nil {
+			t.Fatal(err)
+		}
+		if live["run_id"] != float64(2) || live["candidate_sha256"] != hashB || live["actual_path"] != domain.CodingFile(2) || live["write_state"] != "written" {
+			t.Fatal("no-Host response did not identify the written B delivery")
+		}
+		if _, present := live["actual_file"]; present {
+			t.Fatal("no-Host delivery must omit actual_file for active B")
+		}
+	})
 	sourcePath := filepath.Join(f.root, domain.CodingSpec("main").Path)
 	original, err := os.ReadFile(sourcePath)
 	if err != nil || domain.Hash(original) != next.InputHash {
