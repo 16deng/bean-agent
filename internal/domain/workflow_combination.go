@@ -77,6 +77,20 @@ type WorkflowCombinationAcceptRequest struct {
 	EvidenceDigest      string `json:"evidence_digest"`
 }
 
+type WorkflowCombinationAcceptPayload struct {
+	PlanDigest          string `json:"plan_digest"`
+	CombinedPatchSHA256 string `json:"combined_patch_sha256"`
+}
+
+func (p *WorkflowCombinationAcceptPayload) UnmarshalJSON(raw []byte) error {
+	var plan, patch *string
+	if err := decodeWorkflowFields(raw, map[string]any{"plan_digest": &plan, "combined_patch_sha256": &patch}); err != nil || plan == nil || patch == nil {
+		return Invalid
+	}
+	*p = WorkflowCombinationAcceptPayload{PlanDigest: *plan, CombinedPatchSHA256: *patch}
+	return nil
+}
+
 func (r WorkflowCombinationAcceptRequest) Validate() error {
 	if !ValidProjectID(r.ProjectID) || r.PlanRevision < 1 || r.PlanRevision > math.MaxInt32 || !ValidDigest(r.PlanDigest) ||
 		!ValidDigest(r.CombinedPatchSHA256) || !ValidDigest(r.EvidenceDigest) {
