@@ -157,6 +157,7 @@ var tools = []tool{
 	{"bean_inbox", "List runs visible to this credential in the original discussion.", objectSchema{
 		Type: "object", Properties: map[string]schema{},
 	}},
+	workflowIssueDispatchTool,
 	{"bean_get_run", "Read a run and its available delivery in the original discussion.", objectSchema{
 		Type: "object", Required: []string{"run_id"}, Properties: map[string]schema{
 			"run_id": {"integer", "The run ID returned by delegation or the inbox."},
@@ -195,6 +196,12 @@ func callTool(ctx context.Context, c client.Client, name string, raw json.RawMes
 			return toolError(domain.Invalid), nil
 		}
 		value, err = c.Call(ctx, http.MethodGet, inbox, nil)
+	case "bean_dispatch_issue":
+		project, request, ok := decodeWorkflowIssueDispatch(raw)
+		if !ok {
+			return toolError(domain.Invalid), nil
+		}
+		value, err = c.DelegateWorkflowRun(ctx, project, request)
 	case "bean_get_run":
 		var a struct {
 			Run int `json:"run_id"`
