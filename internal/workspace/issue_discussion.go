@@ -3,31 +3,53 @@ package workspace
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 )
 
 type issueDiscussionView struct {
 	number    int
 	plan      bool
-	historyAt int
-	planAt    int
+	historyAt detailAnchor
+	planAt    detailAnchor
 }
 
-func (v *issueDiscussionView) scroll(delta, lines int) {
+func (v *issueDiscussionView) anchor() *detailAnchor {
 	if v.plan {
-		v.planAt = max(0, min(lines-1, v.planAt+delta))
-	} else {
-		v.historyAt = max(0, min(lines-1, v.historyAt+delta))
+		return &v.planAt
+	}
+	return &v.historyAt
+}
+
+func (v *issueDiscussionView) scroll(delta int, anchors []detailAnchor) {
+	anchor := v.anchor()
+	row := detailRowAt(anchors, *anchor)
+	next := max(0, min(len(anchors)-1, row+delta))
+	if next != row {
+		*anchor = anchors[next]
 	}
 }
 
-func (v *issueDiscussionView) show(issue *Issue) (text string, offset int, heading, footer string) {
+func (v *issueDiscussionView) show(issue *Issue, columns int) (lines []string, anchors []detailAnchor, offset int, heading, footer string) {
+	var text string
 	if v.plan {
 		data, _ := json.MarshalIndent(issue, "", "  ")
-		return fmt.Sprintf("SHA256 %s\n\n%s", issue.Digest, data), v.planAt,
-			fmt.Sprintf("#%d Plan", issue.Number), "↑↓ Scroll  q Discussion  m Main"
+		text = fmt.Sprintf("SHA256 %s\n\n%s", issue.Digest, data)
+		heading, footer = fmt.Sprintf("#%d Plan", issue.Number), "↑↓ Scroll  q Discussion  m Main"
+	} else {
+		text = issueDiscussionText(issue)
+		heading, footer = fmt.Sprintf("#%d Issue discussion", issue.Number), "i Write  ↑↓  p Plan  m Main  q Back"
 	}
-	return issueDiscussionText(issue), v.historyAt, fmt.Sprintf("#%d Issue discussion", issue.Number), "i Write  ↑↓  p Plan  m Main  q Back"
+	lines = layoutDetail(text, columns, &anchors)
+	return lines, anchors, detailRowAt(anchors, *v.anchor()), heading, footer
+}
+
+func detailRowAt(anchors []detailAnchor, target detailAnchor) int {
+	after := sort.Search(len(anchors), func(row int) bool {
+		anchor := anchors[row]
+		return anchor.byteOffset > target.byteOffset || anchor.byteOffset == target.byteOffset && anchor.tabCell > target.tabCell
+	})
+	return max(0, after-1)
 }
 
 func issueDiscussionText(issue *Issue) string {

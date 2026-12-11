@@ -38,6 +38,23 @@ func TestDetailLinesUseGraphemeWidths(t *testing.T) {
 	}
 }
 
+func TestDetailAnchorsDistinguishTabCellsAndBlankLines(t *testing.T) {
+	const text = "a\tb\r\n\ne\u0301"
+	var narrow, wide []detailAnchor
+	layoutDetail(text, 1, &narrow)
+	layoutDetail(text, 5, &wide)
+	want := []detailAnchor{{0, 0}, {1, 0}, {1, 1}, {1, 2}, {2, 0}, {4, 0}, {5, 0}}
+	if !slices.Equal(narrow, want) {
+		t.Fatalf("narrow row anchors = %v, want %v", narrow, want)
+	}
+	if row := detailRowAt(wide, narrow[2]); row != 0 {
+		t.Fatalf("expanded tab cell moved to row %d after widening", row)
+	}
+	if row := detailRowAt(narrow, narrow[2]); row != 2 {
+		t.Fatalf("restored tab cell moved to row %d after narrowing", row)
+	}
+}
+
 func TestWorkspaceViewerKeepsDiffReadable(t *testing.T) {
 	const inboxPage = 3
 	// The ANSI and bidi bytes are part of the untrusted artifact, not the frame.
