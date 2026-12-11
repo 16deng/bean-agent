@@ -1,0 +1,7 @@
+diff --git a/before/ledger/range.go b/bean-deliveries/run-1/ledger/range.go
+index 60a302a..e95d1d7 100755
+--- a/before/ledger/range.go
++++ b/bean-deliveries/run-1/ledger/range.go
+@@ -5 +5 @@ func InMonth(day, start, next int) bool {
+-	return day > start && day <= next
++	return day >= start && day < next

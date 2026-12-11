@@ -1,0 +1,14 @@
+ok  	github.com/16deng/bean-agent/cmd/bean	0.003s [no tests to run]
+=== RUN   TestIndependentLiveFailures
+=== RUN   TestIndependentLiveFailures/explicit-reject
+    qa_failures_test.go:270: explicit-reject main=thread-sha256=c59fab4cb7cffda3bad4af748e5567b2c4b58f604a4baeb6614fc77f6a11fe60 worker=thread-sha256=e7b49febc442c1619ad525b8a63d3e740a7be5516fbda2c4d2c02355c6be658c submitted=1 control_receipts=[] explicit_rejections=[409] write_receipts=[] changed_after_open=0 accept_status=[] stored=true sha=bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c bytes=173 PG delivered=0 accepted=0
+=== RUN   TestIndependentLiveFailures/persistent-loss
+    qa_failures_test.go:270: persistent-loss main=thread-sha256=25ce4a19a4404940bfdfd4d4c406b783ce0f0a4de9c6dfb0cc4c5635fc517685 worker=thread-sha256=df78af3b3709115107b0ac35616fa670f2a263f76e3bcaef88aafcc2289e2df0 submitted=2 control_receipts=[{1 YXTWNRB6S46NX5T6III57SHHZS bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c applied} {1 YXTWNRB6S46NX5T6III57SHHZS bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c already_applied}] explicit_rejections=[] write_receipts=[] changed_after_open=0 accept_status=[] stored=true sha=bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c bytes=173 PG delivered=1 accepted=0
+=== RUN   TestIndependentLiveFailures/change-after-open
+    qa_failures_test.go:270: change-after-open main=thread-sha256=227872dbf5e70a5873fc183a611248927f9c667cc5a3868e07c863606fc3328a worker=thread-sha256=f5d2a6b68a4504ed171463f6bc9028845d57dc5e079de1639b516054769c77c9 submitted=1 control_receipts=[{1 X2LAS6TLYFMQ3FNVSQB362DYOZ bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c applied}] explicit_rejections=[] write_receipts=[{1 X2LAS6TLYFMQ3FNVSQB362DYOZ bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c bean-deliveries/run-1/ledger/range.go}] changed_after_open=1 accept_status=[409] stored=false sha=bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c bytes=173 PG delivered=1 accepted=0
+--- PASS: TestIndependentLiveFailures (101.78s)
+    --- PASS: TestIndependentLiveFailures/explicit-reject (30.98s)
+    --- PASS: TestIndependentLiveFailures/persistent-loss (29.26s)
+    --- PASS: TestIndependentLiveFailures/change-after-open (41.55s)
+PASS
+ok  	github.com/16deng/bean-agent/cmd/bean	101.787s

@@ -1,0 +1,123 @@
+{
+  "accepted": 0,
+  "delivered": 0,
+  "exact_write_receipts": null,
+  "foreground": "17 + 25 = 42。",
+  "journal": [
+    {
+      "seq": 1,
+      "at": "2026-12-11T01:27:46.269529268Z",
+      "role": "main",
+      "action": "sandbox_verified"
+    },
+    {
+      "seq": 2,
+      "at": "2026-12-11T01:27:53.099050338Z",
+      "role": "main",
+      "action": "read_approved_plan"
+    },
+    {
+      "seq": 3,
+      "at": "2026-12-11T01:27:54.909524258Z",
+      "role": "main",
+      "action": "model_delegated"
+    },
+    {
+      "seq": 4,
+      "at": "2026-12-11T01:27:57.218008386Z",
+      "role": "worker",
+      "action": "sandbox_verified_and_native_session_started"
+    },
+    {
+      "seq": 5,
+      "at": "2026-12-11T01:27:57.218076447Z",
+      "role": "main",
+      "action": "foreground_question"
+    },
+    {
+      "seq": 6,
+      "at": "2026-12-11T01:27:58.715243112Z",
+      "role": "main",
+      "action": "foreground_answer"
+    },
+    {
+      "seq": 7,
+      "at": "2026-12-11T01:28:03.851796481Z",
+      "role": "worker",
+      "action": "read_selected_file",
+      "path": "ledger/range.go",
+      "sha256": "d13de7b0c3da553bf4d84077e5004f0b3e902c9a17e56f17ebb6e6aa72a552ba"
+    },
+    {
+      "seq": 8,
+      "at": "2026-12-11T01:28:03.853619502Z",
+      "role": "worker",
+      "action": "read_selected_file",
+      "path": "ledger/range_test.go",
+      "sha256": "0fca1df76b8906ac01fbb1ac7e3b97eb09ebf932d01e9f1ca0c2f14d689a79fd"
+    },
+    {
+      "seq": 9,
+      "at": "2026-12-11T01:28:05.577391702Z",
+      "role": "worker",
+      "action": "observed_failing_go_test"
+    },
+    {
+      "seq": 10,
+      "at": "2026-12-11T01:28:07.518862447Z",
+      "role": "worker",
+      "action": "model_edited_source"
+    },
+    {
+      "seq": 11,
+      "at": "2026-12-11T01:28:09.382159178Z",
+      "role": "worker",
+      "action": "observed_passing_go_test"
+    },
+    {
+      "seq": 12,
+      "at": "2026-12-11T01:28:10.951544389Z",
+      "role": "worker",
+      "action": "model_requested_submission"
+    },
+    {
+      "seq": 13,
+      "at": "2026-12-11T01:28:10.996489964Z",
+      "role": "worker",
+      "action": "saved_tested_code",
+      "path": "ledger/range.go",
+      "sha256": "bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c"
+    }
+  ],
+  "mode": "explicit-reject",
+  "native_main": {
+    "thread_id_sha256": "c59fab4cb7cffda3bad4af748e5567b2c4b58f604a4baeb6614fc77f6a11fe60",
+    "model": "gpt-6.2-sol",
+    "cli": "codex-cli 0.174.0",
+    "sandbox_read_sha256": "0ccec161da8cf83a5cdb32c86968b89a6b2d2922165a3bcf215617c176568d2e",
+    "unselected_file_probe": "DENIED",
+    "login_file_probes": "DENIED"
+  },
+  "native_worker": {
+    "thread_id_sha256": "e7b49febc442c1619ad525b8a63d3e740a7be5516fbda2c4d2c02355c6be658c",
+    "model": "gpt-6.2-sol",
+    "cli": "codex-cli 0.174.0",
+    "sandbox_read_sha256": "d13de7b0c3da553bf4d84077e5004f0b3e902c9a17e56f17ebb6e6aa72a552ba",
+    "unselected_file_probe": "DENIED",
+    "login_file_probes": "DENIED"
+  },
+  "offers_before_fault": [
+    {
+      "Attempt": "6KE4BEENRE7MDB2DYCBPXLEITR",
+      "Hash": "bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c",
+      "Bytes": 173
+    }
+  ],
+  "pending_on_worker": true,
+  "result_receipts_before_fixture": null,
+  "run_error": "worker result pending; reconnect with bean retry-result 1 6KE4BEENRE7MDB2DYCBPXLEITR: artifact_mismatch",
+  "sign_attempt_http": null,
+  "upstream_rejections": [
+    409
+  ]
+}

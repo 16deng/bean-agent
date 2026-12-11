@@ -1,0 +1,7 @@
+=== RUN   TestRealCodingTrial
+    coding_test.go:297: control receipts seen by the loss fixture: [{Run:1 Attempt:QG6ZUOHGQZAHG6WFLLHWE4EGGQ Hash:bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c State:applied} {Run:1 Attempt:QG6ZUOHGQZAHG6WFLLHWE4EGGQ Hash:bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c State:already_applied}]; delivered=1 accepted=1
+    coding_test.go:298: real CLI codex-cli 0.174.0, model gpt-6.2-sol, native main thread-sha256=327f45844640a98f0663ab1a2b8044940575bc01b45a3b906036174ba8126fba worker thread-sha256=2f74d72234c86e612b86fbdf031499fe1bd951fa59d5e4090cecc8433f24e4a3, Run 1; red=1 green=0; new source bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c
+    coding_test.go:321: sanitized evidence: <temporary Linux evidence directory>
+--- PASS: TestRealCodingTrial (36.59s)
+PASS
+ok  	github.com/16deng/bean-agent/cmd/bean	36.595s

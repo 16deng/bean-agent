@@ -1,0 +1,233 @@
+{
+  "acceptance_events": 1,
+  "approval_identity": "synthetic_fixture_owner",
+  "control_receipts_observed_by_loss_fixture": [
+    {
+      "run_id": 1,
+      "attempt_id": "QG6ZUOHGQZAHG6WFLLHWE4EGGQ",
+      "sha256": "bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c",
+      "status": "applied"
+    },
+    {
+      "run_id": 1,
+      "attempt_id": "QG6ZUOHGQZAHG6WFLLHWE4EGGQ",
+      "sha256": "bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c",
+      "status": "already_applied"
+    }
+  ],
+  "delivery_events": 1,
+  "model_invocations": "real",
+  "plan": {
+    "revision": 1,
+    "sha256": "84f61177045ba398a94074366804238477845a6ec73b54bf502aed2e7bd1b04c",
+    "spec": {
+      "path": "ledger/range.go",
+      "operation": "repair_month_filter",
+      "title": "",
+      "acceptor": "main",
+      "output_path": "bean-deliveries/run-{run_id}/ledger/range.go",
+      "goal": "修复账本月度筛选 InMonth。包含当月第一天，不包含下月第一天。空区间和倒序区间均返回 false。只修改该函数的返回表达式，保留其余源码，运行获准的 Go 回归测试。",
+      "test_suite_sha256": "0fca1df76b8906ac01fbb1ac7e3b97eb09ebf932d01e9f1ca0c2f14d689a79fd",
+      "knowledge_sha256": "e312f3f7e81ff3aa55fc16012dc7826f97dc81f302ef070c31f68c6a594cd02f"
+    },
+    "approved_by": "owner",
+    "approved_at": "2026-12-11T09:26:42.527388+08:00",
+    "active": true,
+    "knowledge_text": "# 月界\n\n包含本月首日，排除次月首日。\n\n附录只在获准查阅全文且预算充足时可见。\n"
+  },
+  "trial": {
+    "platform": "linux/amd64",
+    "main": {
+      "thread_id_sha256": "327f45844640a98f0663ab1a2b8044940575bc01b45a3b906036174ba8126fba",
+      "model": "gpt-6.2-sol",
+      "cli": "codex-cli 0.174.0",
+      "sandbox_read_sha256": "0ccec161da8cf83a5cdb32c86968b89a6b2d2922165a3bcf215617c176568d2e",
+      "unselected_file_probe": "DENIED",
+      "login_file_probes": "DENIED"
+    },
+    "worker": {
+      "thread_id_sha256": "2f74d72234c86e612b86fbdf031499fe1bd951fa59d5e4090cecc8433f24e4a3",
+      "model": "gpt-6.2-sol",
+      "cli": "codex-cli 0.174.0",
+      "sandbox_read_sha256": "d13de7b0c3da553bf4d84077e5004f0b3e902c9a17e56f17ebb6e6aa72a552ba",
+      "unselected_file_probe": "DENIED",
+      "login_file_probes": "DENIED"
+    },
+    "plan_sha256": "84f61177045ba398a94074366804238477845a6ec73b54bf502aed2e7bd1b04c",
+    "foreground_reply": "42。",
+    "submission_hold_enabled": true,
+    "delivery": {
+      "attempt_id": "QG6ZUOHGQZAHG6WFLLHWE4EGGQ",
+      "tests": {
+        "before": {
+          "exit": 1,
+          "output": "=== RUN   TestInMonth\n=== RUN   TestInMonth/first_day\n    range_test.go:19: InMonth(31,31,62) = false, want true\n=== RUN   TestInMonth/next_month\n    range_test.go:19: InMonth(62,31,62) = true, want false\n=== RUN   TestInMonth/last_day\n=== RUN   TestInMonth/before\n=== RUN   TestInMonth/inside\n=== RUN   TestInMonth/empty\n=== RUN   TestInMonth/reversed\n=== RUN   TestInMonth/negative_days\n    range_test.go:19: InMonth(-3,-3,2) = false, want true\n--- FAIL: TestInMonth (0.00s)\n    --- FAIL: TestInMonth/first_day (0.00s)\n    --- FAIL: TestInMonth/next_month (0.00s)\n    --- PASS: TestInMonth/last_day (0.00s)\n    --- PASS: TestInMonth/before (0.00s)\n    --- PASS: TestInMonth/inside (0.00s)\n    --- PASS: TestInMonth/empty (0.00s)\n    --- PASS: TestInMonth/reversed (0.00s)\n    --- FAIL: TestInMonth/negative_days (0.00s)\n=== RUN   TestRangeProperties\n    range_test.go:29: range -4..-3, day -4: got false, want true\n--- FAIL: TestRangeProperties (0.00s)\nFAIL\nFAIL\texample.invalid/bean/ledger\t0.003s\nFAIL\n"
+        },
+        "after": {
+          "exit": 0,
+          "output": "=== RUN   TestInMonth\n=== RUN   TestInMonth/first_day\n=== RUN   TestInMonth/next_month\n=== RUN   TestInMonth/last_day\n=== RUN   TestInMonth/before\n=== RUN   TestInMonth/inside\n=== RUN   TestInMonth/empty\n=== RUN   TestInMonth/reversed\n=== RUN   TestInMonth/negative_days\n--- PASS: TestInMonth (0.00s)\n    --- PASS: TestInMonth/first_day (0.00s)\n    --- PASS: TestInMonth/next_month (0.00s)\n    --- PASS: TestInMonth/last_day (0.00s)\n    --- PASS: TestInMonth/before (0.00s)\n    --- PASS: TestInMonth/inside (0.00s)\n    --- PASS: TestInMonth/empty (0.00s)\n    --- PASS: TestInMonth/reversed (0.00s)\n    --- PASS: TestInMonth/negative_days (0.00s)\n=== RUN   TestRangeProperties\n--- PASS: TestRangeProperties (0.00s)\nPASS\nok  \texample.invalid/bean/ledger\t0.002s\n"
+        },
+        "suite_sha256": "0fca1df76b8906ac01fbb1ac7e3b97eb09ebf932d01e9f1ca0c2f14d689a79fd"
+      },
+      "thread_id_sha256": "fe14010b4fe83303852f0467c919ef9a7ca089b91e96e3aad7d426dd87079297",
+      "run_id": 1,
+      "issue_id": 1,
+      "revision": 1,
+      "run_state": "succeeded",
+      "issue_state": "accepted",
+      "input_sha256": "d13de7b0c3da553bf4d84077e5004f0b3e902c9a17e56f17ebb6e6aa72a552ba",
+      "candidate_sha256": "bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c",
+      "actual_path": "bean-deliveries/run-1/ledger/range.go",
+      "write_state": "written",
+      "accepted_by": "main",
+      "accepted_sha256": "bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c",
+      "spec": {
+        "path": "ledger/range.go",
+        "operation": "repair_month_filter",
+        "title": "",
+        "acceptor": "main",
+        "output_path": "bean-deliveries/run-{run_id}/ledger/range.go",
+        "goal": "修复账本月度筛选 InMonth。包含当月第一天，不包含下月第一天。空区间和倒序区间均返回 false。只修改该函数的返回表达式，保留其余源码，运行获准的 Go 回归测试。",
+        "test_suite_sha256": "0fca1df76b8906ac01fbb1ac7e3b97eb09ebf932d01e9f1ca0c2f14d689a79fd",
+        "knowledge_sha256": "e312f3f7e81ff3aa55fc16012dc7826f97dc81f302ef070c31f68c6a594cd02f"
+      },
+      "input": "cGFja2FnZSBsZWRnZXIKCi8vIEluTW9udGggcmVwb3J0cyB3aGV0aGVyIGEgZGF5IGJlbG9uZ3MgdG8gdGhlIGJpbGxpbmcgcGVyaW9kIFtzdGFydCwgbmV4dCkuCmZ1bmMgSW5Nb250aChkYXksIHN0YXJ0LCBuZXh0IGludCkgYm9vbCB7CglyZXR1cm4gZGF5ID4gc3RhcnQgJiYgZGF5IDw9IG5leHQKfQo=",
+      "candidate": "cGFja2FnZSBsZWRnZXIKCi8vIEluTW9udGggcmVwb3J0cyB3aGV0aGVyIGEgZGF5IGJlbG9uZ3MgdG8gdGhlIGJpbGxpbmcgcGVyaW9kIFtzdGFydCwgbmV4dCkuCmZ1bmMgSW5Nb250aChkYXksIHN0YXJ0LCBuZXh0IGludCkgYm9vbCB7CglyZXR1cm4gZGF5ID49IHN0YXJ0ICYmIGRheSA8IG5leHQKfQo=",
+      "actual_file": "cGFja2FnZSBsZWRnZXIKCi8vIEluTW9udGggcmVwb3J0cyB3aGV0aGVyIGEgZGF5IGJlbG9uZ3MgdG8gdGhlIGJpbGxpbmcgcGVyaW9kIFtzdGFydCwgbmV4dCkuCmZ1bmMgSW5Nb250aChkYXksIHN0YXJ0LCBuZXh0IGludCkgYm9vbCB7CglyZXR1cm4gZGF5ID49IHN0YXJ0ICYmIGRheSA8IG5leHQKfQo="
+    },
+    "events": [
+      {
+        "seq": 1,
+        "at": "2026-12-11T01:26:44.992644895Z",
+        "role": "main",
+        "action": "sandbox_verified"
+      },
+      {
+        "seq": 2,
+        "at": "2026-12-11T01:26:50.152046323Z",
+        "role": "main",
+        "action": "read_approved_plan"
+      },
+      {
+        "seq": 3,
+        "at": "2026-12-11T01:26:51.583075847Z",
+        "role": "main",
+        "action": "model_delegated"
+      },
+      {
+        "seq": 4,
+        "at": "2026-12-11T01:26:53.513839764Z",
+        "role": "worker",
+        "action": "sandbox_verified_and_native_session_started"
+      },
+      {
+        "seq": 5,
+        "at": "2026-12-11T01:26:53.513893507Z",
+        "role": "main",
+        "action": "foreground_question"
+      },
+      {
+        "seq": 6,
+        "at": "2026-12-11T01:26:54.65924878Z",
+        "role": "main",
+        "action": "foreground_answer"
+      },
+      {
+        "seq": 7,
+        "at": "2026-12-11T01:26:57.914243213Z",
+        "role": "worker",
+        "action": "read_approved_knowledge",
+        "sha256": "e312f3f7e81ff3aa55fc16012dc7826f97dc81f302ef070c31f68c6a594cd02f",
+        "level": "summary",
+        "layer_sha256": "dd1e3fff7a6d55ba0df2c050b2867b267370c9440a5b580f7a68a7900261bd3c",
+        "bytes": 43
+      },
+      {
+        "seq": 8,
+        "at": "2026-12-11T01:27:00.009152079Z",
+        "role": "worker",
+        "action": "read_selected_file",
+        "path": "ledger/range.go",
+        "sha256": "d13de7b0c3da553bf4d84077e5004f0b3e902c9a17e56f17ebb6e6aa72a552ba"
+      },
+      {
+        "seq": 9,
+        "at": "2026-12-11T01:27:00.011013158Z",
+        "role": "worker",
+        "action": "read_selected_file",
+        "path": "ledger/range_test.go",
+        "sha256": "0fca1df76b8906ac01fbb1ac7e3b97eb09ebf932d01e9f1ca0c2f14d689a79fd"
+      },
+      {
+        "seq": 10,
+        "at": "2026-12-11T01:27:00.188488746Z",
+        "role": "worker",
+        "action": "observed_failing_go_test"
+      },
+      {
+        "seq": 11,
+        "at": "2026-12-11T01:27:02.179001117Z",
+        "role": "worker",
+        "action": "model_edited_source"
+      },
+      {
+        "seq": 12,
+        "at": "2026-12-11T01:27:04.096031304Z",
+        "role": "worker",
+        "action": "observed_passing_go_test"
+      },
+      {
+        "seq": 13,
+        "at": "2026-12-11T01:27:05.512659019Z",
+        "role": "worker",
+        "action": "model_requested_submission"
+      },
+      {
+        "seq": 14,
+        "at": "2026-12-11T01:27:05.538400636Z",
+        "role": "worker",
+        "action": "saved_tested_code",
+        "path": "ledger/range.go",
+        "sha256": "bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c"
+      },
+      {
+        "seq": 15,
+        "at": "2026-12-11T01:27:05.881377658Z",
+        "role": "worker",
+        "action": "retry_saved_code_after_missing_reply",
+        "path": "ledger/range.go",
+        "sha256": "bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c"
+      },
+      {
+        "seq": 16,
+        "at": "2026-12-11T01:27:05.89805854Z",
+        "role": "worker",
+        "action": "result_already_applied",
+        "path": "ledger/range.go",
+        "sha256": "bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c"
+      },
+      {
+        "seq": 17,
+        "at": "2026-12-11T01:27:05.898059021Z",
+        "role": "worker",
+        "action": "published_tested_file"
+      },
+      {
+        "seq": 18,
+        "at": "2026-12-11T01:27:10.856059406Z",
+        "role": "main",
+        "action": "opened_actual_code_and_tests",
+        "path": "bean-deliveries/run-1/ledger/range.go",
+        "sha256": "bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c"
+      },
+      {
+        "seq": 19,
+        "at": "2026-12-11T01:27:12.910186856Z",
+        "role": "main",
+        "action": "model_signed_exact_version",
+        "path": "bean-deliveries/run-1/ledger/range.go",
+        "sha256": "bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c"
+      }
+    ]
+  }
+}

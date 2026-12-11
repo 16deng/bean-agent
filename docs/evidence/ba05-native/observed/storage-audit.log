@@ -1,0 +1,8 @@
+=== RUN   TestRealCodingTrial
+    coding_test.go:297: unselected path, bytes, encoded bytes and digest absent from live output and 8 product tables; both native sandboxes denied access
+    coding_test.go:298: control receipts seen by the loss fixture: [{Run:1 Attempt:K34OHOJ7J7XD4M3Z6HXS2R7A46 Hash:bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c State:applied} {Run:1 Attempt:K34OHOJ7J7XD4M3Z6HXS2R7A46 Hash:bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c State:already_applied}]; delivered=1 accepted=1
+    coding_test.go:299: real CLI codex-cli 0.174.0, model gpt-6.2-sol, native main thread-sha256=fe1590bd05364d3cc7ee4ca76ed5eda302f71214d88b40fb5971571c9c5dfae0 worker thread-sha256=86e8c9f6eb025defcedab560474b379bd77eb79c5e82ab7573894089e3ee03fa, Run 1; red=1 green=0; new source bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c
+    coding_test.go:322: sanitized evidence: <temporary Linux evidence directory>
+--- PASS: TestRealCodingTrial (31.54s)
+PASS
+ok  	github.com/16deng/bean-agent/cmd/bean	31.544s

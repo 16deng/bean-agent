@@ -1,0 +1,18 @@
+go build -mod=readonly ./... (exit 0)
+go vet ./... (exit 0)
+sh scripts/test-postgres.sh go test -count=1 ./... (exit 0)
+ok  	github.com/16deng/bean-agent/cmd/bean	11.996s
+ok  	github.com/16deng/bean-agent/examples/ledger	0.004s
+?   	github.com/16deng/bean-agent/examples/ledger/cmd/export-month	[no test files]
+ok  	github.com/16deng/bean-agent/internal/adapter/codex	0.003s
+ok  	github.com/16deng/bean-agent/internal/client	0.033s
+ok  	github.com/16deng/bean-agent/internal/coding	0.541s
+?   	github.com/16deng/bean-agent/internal/control	[no test files]
+ok  	github.com/16deng/bean-agent/internal/domain	0.003s
+?   	github.com/16deng/bean-agent/internal/fixture	[no test files]
+ok  	github.com/16deng/bean-agent/internal/inputbundle	0.003s
+ok  	github.com/16deng/bean-agent/internal/live	0.007s
+ok  	github.com/16deng/bean-agent/internal/outbox	0.139s
+ok  	github.com/16deng/bean-agent/internal/project	0.111s
+?   	github.com/16deng/bean-agent/internal/store/postgres	[no test files]
+?   	github.com/16deng/bean-agent/internal/terminal	[no test files]

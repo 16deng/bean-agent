@@ -1,0 +1,15 @@
+ok  	github.com/16deng/bean-agent/cmd/bean	112.811s
+ok  	github.com/16deng/bean-agent/examples/ledger	1.020s
+?   	github.com/16deng/bean-agent/examples/ledger/cmd/export-month	[no test files]
+ok  	github.com/16deng/bean-agent/internal/adapter/codex	1.016s
+ok  	github.com/16deng/bean-agent/internal/client	1.115s
+ok  	github.com/16deng/bean-agent/internal/coding	1.555s
+?   	github.com/16deng/bean-agent/internal/control	[no test files]
+ok  	github.com/16deng/bean-agent/internal/domain	1.020s
+?   	github.com/16deng/bean-agent/internal/fixture	[no test files]
+ok  	github.com/16deng/bean-agent/internal/inputbundle	1.024s
+ok  	github.com/16deng/bean-agent/internal/live	1.030s
+ok  	github.com/16deng/bean-agent/internal/outbox	1.168s
+ok  	github.com/16deng/bean-agent/internal/project	1.132s
+?   	github.com/16deng/bean-agent/internal/store/postgres	[no test files]
+?   	github.com/16deng/bean-agent/internal/terminal	[no test files]

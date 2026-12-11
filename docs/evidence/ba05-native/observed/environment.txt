@@ -1,0 +1,8 @@
+head=ede5b8d2830460c4a2b770a756183833cf6c6da7
+5a95c7a239a8f4cffeab394a9b9ca46d49badc2f886818bfd4b458726bc8652f  candidate.tar
+2026-12-11T09:26:39+08:00
+Linux 6.18.33.2-microsoft-standard-WSL2
+go version go1.27.5 linux/amd64
+postgres (PostgreSQL) 16.16 (Ubuntu 16.16-0ubuntu0.24.04.1)
+Python 3.13.12
+codex-cli 0.174.0

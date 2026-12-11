@@ -1,0 +1,27 @@
+=== RUN   TestInMonth
+=== RUN   TestInMonth/first_day
+    range_test.go:19: InMonth(31,31,62) = false, want true
+=== RUN   TestInMonth/next_month
+    range_test.go:19: InMonth(62,31,62) = true, want false
+=== RUN   TestInMonth/last_day
+=== RUN   TestInMonth/before
+=== RUN   TestInMonth/inside
+=== RUN   TestInMonth/empty
+=== RUN   TestInMonth/reversed
+=== RUN   TestInMonth/negative_days
+    range_test.go:19: InMonth(-3,-3,2) = false, want true
+--- FAIL: TestInMonth (0.00s)
+    --- FAIL: TestInMonth/first_day (0.00s)
+    --- FAIL: TestInMonth/next_month (0.00s)
+    --- PASS: TestInMonth/last_day (0.00s)
+    --- PASS: TestInMonth/before (0.00s)
+    --- PASS: TestInMonth/inside (0.00s)
+    --- PASS: TestInMonth/empty (0.00s)
+    --- PASS: TestInMonth/reversed (0.00s)
+    --- FAIL: TestInMonth/negative_days (0.00s)
+=== RUN   TestRangeProperties
+    range_test.go:29: range -4..-3, day -4: got false, want true
+--- FAIL: TestRangeProperties (0.00s)
+FAIL
+FAIL	example.invalid/bean/ledger	0.003s
+FAIL

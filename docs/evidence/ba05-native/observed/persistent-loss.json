@@ -1,0 +1,147 @@
+{
+  "accepted": 0,
+  "delivered": 1,
+  "exact_write_receipts": null,
+  "foreground": "42。",
+  "journal": [
+    {
+      "seq": 1,
+      "at": "2026-12-11T01:28:17.46946061Z",
+      "role": "main",
+      "action": "sandbox_verified"
+    },
+    {
+      "seq": 2,
+      "at": "2026-12-11T01:28:21.944770776Z",
+      "role": "main",
+      "action": "read_approved_plan"
+    },
+    {
+      "seq": 3,
+      "at": "2026-12-11T01:28:23.472466793Z",
+      "role": "main",
+      "action": "model_delegated"
+    },
+    {
+      "seq": 4,
+      "at": "2026-12-11T01:28:25.862685292Z",
+      "role": "worker",
+      "action": "sandbox_verified_and_native_session_started"
+    },
+    {
+      "seq": 5,
+      "at": "2026-12-11T01:28:25.862753103Z",
+      "role": "main",
+      "action": "foreground_question"
+    },
+    {
+      "seq": 6,
+      "at": "2026-12-11T01:28:27.065097074Z",
+      "role": "main",
+      "action": "foreground_answer"
+    },
+    {
+      "seq": 7,
+      "at": "2026-12-11T01:28:32.096040206Z",
+      "role": "worker",
+      "action": "read_selected_file",
+      "path": "ledger/range.go",
+      "sha256": "d13de7b0c3da553bf4d84077e5004f0b3e902c9a17e56f17ebb6e6aa72a552ba"
+    },
+    {
+      "seq": 8,
+      "at": "2026-12-11T01:28:32.09774718Z",
+      "role": "worker",
+      "action": "read_selected_file",
+      "path": "ledger/range_test.go",
+      "sha256": "0fca1df76b8906ac01fbb1ac7e3b97eb09ebf932d01e9f1ca0c2f14d689a79fd"
+    },
+    {
+      "seq": 9,
+      "at": "2026-12-11T01:28:33.980706098Z",
+      "role": "worker",
+      "action": "observed_failing_go_test"
+    },
+    {
+      "seq": 10,
+      "at": "2026-12-11T01:28:35.9389928Z",
+      "role": "worker",
+      "action": "model_edited_source"
+    },
+    {
+      "seq": 11,
+      "at": "2026-12-11T01:28:38.59072511Z",
+      "role": "worker",
+      "action": "observed_passing_go_test"
+    },
+    {
+      "seq": 12,
+      "at": "2026-12-11T01:28:39.925364264Z",
+      "role": "worker",
+      "action": "model_requested_submission"
+    },
+    {
+      "seq": 13,
+      "at": "2026-12-11T01:28:39.944202288Z",
+      "role": "worker",
+      "action": "saved_tested_code",
+      "path": "ledger/range.go",
+      "sha256": "bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c"
+    },
+    {
+      "seq": 14,
+      "at": "2026-12-11T01:28:40.344399463Z",
+      "role": "worker",
+      "action": "retry_saved_code_after_missing_reply",
+      "path": "ledger/range.go",
+      "sha256": "bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c"
+    }
+  ],
+  "mode": "persistent-loss",
+  "native_main": {
+    "thread_id_sha256": "25ce4a19a4404940bfdfd4d4c406b783ce0f0a4de9c6dfb0cc4c5635fc517685",
+    "model": "gpt-6.2-sol",
+    "cli": "codex-cli 0.174.0",
+    "sandbox_read_sha256": "0ccec161da8cf83a5cdb32c86968b89a6b2d2922165a3bcf215617c176568d2e",
+    "unselected_file_probe": "DENIED",
+    "login_file_probes": "DENIED"
+  },
+  "native_worker": {
+    "thread_id_sha256": "df78af3b3709115107b0ac35616fa670f2a263f76e3bcaef88aafcc2289e2df0",
+    "model": "gpt-6.2-sol",
+    "cli": "codex-cli 0.174.0",
+    "sandbox_read_sha256": "d13de7b0c3da553bf4d84077e5004f0b3e902c9a17e56f17ebb6e6aa72a552ba",
+    "unselected_file_probe": "DENIED",
+    "login_file_probes": "DENIED"
+  },
+  "offers_before_fault": [
+    {
+      "Attempt": "YXTWNRB6S46NX5T6III57SHHZS",
+      "Hash": "bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c",
+      "Bytes": 173
+    },
+    {
+      "Attempt": "YXTWNRB6S46NX5T6III57SHHZS",
+      "Hash": "bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c",
+      "Bytes": 173
+    }
+  ],
+  "pending_on_worker": true,
+  "result_receipts_before_fixture": [
+    {
+      "run_id": 1,
+      "attempt_id": "YXTWNRB6S46NX5T6III57SHHZS",
+      "sha256": "bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c",
+      "status": "applied"
+    },
+    {
+      "run_id": 1,
+      "attempt_id": "YXTWNRB6S46NX5T6III57SHHZS",
+      "sha256": "bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c",
+      "status": "already_applied"
+    }
+  ],
+  "run_error": "worker result pending; reconnect with bean retry-result 1 YXTWNRB6S46NX5T6III57SHHZS: did not receive a complete reply from local BeanAgent control",
+  "sign_attempt_http": null,
+  "upstream_rejections": null
+}
