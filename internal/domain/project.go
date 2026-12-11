@@ -1,7 +1,10 @@
 package domain
 
 import (
+	"crypto/rand"
 	"encoding/hex"
+	"net/url"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -18,9 +21,14 @@ type Project struct {
 }
 
 type ProjectRegistration struct {
+	ProjectID     string `json:"project_id,omitempty"`
 	Name          string `json:"name"`
 	GitRemote     string `json:"git_remote,omitempty"`
 	InitialCommit string `json:"initial_commit"`
+}
+
+func NewProjectID() string {
+	return "proj_" + strings.ToLower(rand.Text())
 }
 
 type ProjectBinding struct {
@@ -57,6 +65,9 @@ func ValidGitCommit(s string) bool {
 }
 
 func (r ProjectRegistration) Validate() error {
+	if r.ProjectID != "" && !ValidProjectID(r.ProjectID) {
+		return Invalid
+	}
 	if !utf8.ValidString(r.Name) || len(r.Name) > 128 || strings.TrimSpace(r.Name) == "" || strings.IndexFunc(r.Name, unicode.IsControl) >= 0 {
 		return Invalid
 	}
@@ -64,9 +75,42 @@ func (r ProjectRegistration) Validate() error {
 		if !utf8.ValidString(r.GitRemote) || len(r.GitRemote) > 512 || strings.TrimSpace(r.GitRemote) != r.GitRemote || strings.IndexFunc(r.GitRemote, unicode.IsControl) >= 0 {
 			return Invalid
 		}
+		clean, err := ProjectRemote(r.GitRemote)
+		if err != nil || clean != r.GitRemote {
+			return Invalid
+		}
 	}
 	if !ValidGitCommit(r.InitialCommit) {
 		return Invalid
 	}
 	return nil
+}
+
+var gitRemoteHelper = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*::`)
+
+// ProjectRemote removes transport credentials before registration. The API
+// independently checks that incoming metadata is already in its public form.
+func ProjectRemote(raw string) (string, error) {
+	if !utf8.ValidString(raw) || strings.ContainsFunc(raw, unicode.IsControl) || gitRemoteHelper.MatchString(raw) {
+		return "", Invalid
+	}
+	if !strings.Contains(raw, "://") {
+		return raw, nil // A local path or Git's user@host:path syntax.
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Opaque != "" || (u.Host == "" && u.Scheme != "file") {
+		return "", Invalid
+	}
+	switch u.Scheme {
+	case "ssh", "git+ssh", "ssh+git":
+		if u.User != nil {
+			u.User = url.User(u.User.Username())
+		}
+	case "https", "http", "git", "file":
+		u.User = nil
+	default:
+		return "", Invalid
+	}
+	u.RawQuery, u.Fragment, u.RawFragment, u.ForceQuery = "", "", "", false
+	return u.String(), nil
 }
