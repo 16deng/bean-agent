@@ -162,6 +162,7 @@ var tools = []tool{
 			"run_id": {"integer", "The run ID returned by delegation or the inbox."},
 		},
 	}},
+	workflowPlanReadTool,
 	{"bean_events", "Read one page of event identifiers from the original discussion.", objectSchema{
 		Type: "object", Required: []string{"after"}, Properties: map[string]schema{
 			"after": {"string", "Decimal cursor as an exact string. Use 0 initially or the previous page's next_after."},
@@ -203,6 +204,12 @@ func callTool(ctx context.Context, c client.Client, name string, raw json.RawMes
 			return toolError(domain.Invalid), nil
 		}
 		value, err = c.Call(ctx, http.MethodGet, fmt.Sprintf("%s/%d", inbox, a.Run), nil)
+	case "bean_get_plan":
+		project, revision, ok := decodeWorkflowPlanSelection(raw)
+		if !ok {
+			return toolError(domain.Invalid), nil
+		}
+		value, err = c.WorkflowPlan(ctx, project, revision)
 	case "bean_events":
 		var a struct {
 			After string `json:"after"`
