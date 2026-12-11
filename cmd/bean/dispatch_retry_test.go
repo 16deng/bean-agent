@@ -28,13 +28,13 @@ func loseFirstDispatchReply(t *testing.T, addr string) *droppedReply {
 	return loseFirstReply(t, addr, func(path string) bool { return strings.HasPrefix(path, "/v1/threads/ledger/run-requests/") })
 }
 
-func loseFirstResultReply(t *testing.T, addr string, beforeDrop ...func([]byte)) *droppedReply {
+func loseFirstResultReply(t *testing.T, addr string, observe ...func([]byte)) *droppedReply {
 	return loseFirstReply(t, addr, func(path string) bool {
 		return strings.HasPrefix(path, "/v1/runs/") && strings.HasSuffix(path, "/complete")
-	}, beforeDrop...)
+	}, observe...)
 }
 
-func loseFirstReply(t *testing.T, addr string, match func(string) bool, beforeDrop ...func([]byte)) *droppedReply {
+func loseFirstReply(t *testing.T, addr string, match func(string) bool, observe ...func([]byte)) *droppedReply {
 	t.Helper()
 	trace := &droppedReply{}
 	dst := &url.URL{Scheme: "http", Host: addr}
@@ -53,10 +53,10 @@ func loseFirstReply(t *testing.T, addr string, match func(string) bool, beforeDr
 		defer trace.mu.Unlock()
 		trace.paths = append(trace.paths, r.Request.URL.Path)
 		trace.bodies = append(trace.bodies, b)
+		for _, check := range observe {
+			check(b)
+		}
 		if len(trace.bodies) == 1 {
-			for _, observe := range beforeDrop {
-				observe(b)
-			}
 			return drop
 		}
 		r.Body = io.NopCloser(bytes.NewReader(b))

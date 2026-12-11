@@ -134,6 +134,7 @@ func TestRealCodingTrial(t *testing.T) {
 	}
 	outdir := t.TempDir()
 	var resultLoss *droppedReply
+	var pendingAtReply []string
 	if os.Getenv("BEAN_TEST_DROP_RESULT_REPLY") == "1" {
 		box, err := outbox.Open(outdir)
 		if err != nil {
@@ -142,14 +143,16 @@ func TestRealCodingTrial(t *testing.T) {
 		defer box.Close()
 		resultLoss = loseFirstResultReply(t, addr, func(raw []byte) {
 			var r domain.ResultReceipt
-			if json.Unmarshal(raw, &r) != nil || r.State != "applied" {
-				t.Error("missing first control receipt")
+			if json.Unmarshal(raw, &r) != nil {
+				t.Error("missing control receipt")
 				return
 			}
 			p, err := box.Load(outbox.Key{Run: r.Run, Attempt: r.Attempt})
 			if err != nil || p.Hash != r.Hash || !coding.Safe(p.Code) || bytes.Equal(p.Code, coding.Baseline) {
-				t.Error("tested code was not on disk before the reply was lost", err)
+				t.Error("tested code was not on disk before the worker could read the reply", err)
+				return
 			}
+			pendingAtReply = append(pendingAtReply, p.Hash)
 		})
 		addr = resultLoss.addr
 	}
@@ -179,6 +182,7 @@ func TestRealCodingTrial(t *testing.T) {
 	}
 	r := report.Delivery
 	var observed []domain.ResultReceipt
+	var pendingHashes []string
 	if resultLoss != nil {
 		resultLoss.mu.Lock()
 		for _, b := range resultLoss.bodies {
@@ -189,6 +193,7 @@ func TestRealCodingTrial(t *testing.T) {
 			}
 			observed = append(observed, rec)
 		}
+		pendingHashes = append(pendingHashes, pendingAtReply...)
 		resultLoss.mu.Unlock()
 		want := domain.ResultReceipt{Run: r.Run, Attempt: r.Attempt, Hash: r.OutputHash, State: "applied"}
 		if len(observed) != 2 || observed[0] != want {
@@ -198,6 +203,10 @@ func TestRealCodingTrial(t *testing.T) {
 		if observed[1] != want {
 			t.Fatal("incorrect replay", observed)
 		}
+		if len(pendingHashes) != 2 || pendingHashes[0] != r.OutputHash || pendingHashes[1] != r.OutputHash {
+			t.Fatal("expected the same pending file before both control replies", pendingHashes)
+		}
+		t.Logf("pending source SHA-256 before both result replies: %v", pendingHashes)
 		var recovery []string
 		for _, ev := range report.Events {
 			switch ev.Action {
@@ -304,7 +313,11 @@ func TestRealCodingTrial(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		data, e := json.MarshalIndent(map[string]any{"approval_identity": "synthetic_fixture_owner", "model_invocations": "real", "plan": p, "trial": report, "control_receipts_observed_by_loss_fixture": observed, "delivery_events": delivered, "acceptance_events": dbEvents}, "", "  ")
+		evidence := map[string]any{"approval_identity": "synthetic_fixture_owner", "model_invocations": "real", "plan": p, "trial": report, "control_receipts_observed_by_loss_fixture": observed, "delivery_events": delivered, "acceptance_events": dbEvents}
+		if resultLoss != nil {
+			evidence["pending_code_sha256_before_result_replies"] = pendingHashes
+		}
+		data, e := json.MarshalIndent(evidence, "", "  ")
 		if e != nil {
 			t.Fatal(e)
 		}
