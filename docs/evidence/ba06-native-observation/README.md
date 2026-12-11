@@ -35,3 +35,21 @@ bash docs/evidence/ba06-native-observation/replay.sh "$work/candidate.tar" "$wor
 预期测试通过，启动器以退出码 1 报告原尝试 `needs_check`，结果目录包含脱敏 `receipt.json`、`test.log` 和两个 app-server 的筛选事件。模型线程与尝试编号每次不同。 [复跑脚本](replay.sh) · [透明代理](testdata/codex-proxy.py) · [复测断言](testdata/native_cut_test.go)
 
 使用此目录脚本另起临时项目和数据库复跑，2026-12-11 10:22:48–10:23:15（UTC+08:00）再次通过，尝试 `6EOX6TNZZVBOZVG4ZAFJ3B2I5F`，仍为一次开工、一次失联、零交付、零签收和零待补交文件。
+
+## 重跑修复后的候选
+
+独立复测于 2026-12-11T10:31:15+08:00 至 10:31:43+08:00 在候选 `f138891244ad3fb01afd2e74bc3e594b7d018934` 完成。同一份公开测试和代理只更新归档校验的目标提交。两条独立的真实 GPT-6.2 Sol 会话运行获准的 Go 任务。工作机跑出红灯后在临时区编辑源码，第二次测试尚未转交时工作进程被切断。原 Run 1、尝试 `KNP4KULX6MUAHNPNLDMWXW2HTF` 只有一次开工和一次失联登记。控制服务重启后仍待核对，原件字节不变，零交付、零签收、零待补交文件。[本次脱敏回执](observed/repaired-head-f138891.json)
+
+使用本页所列环境及现有 CLI 登录，在证据分支的工作树运行下面的命令。
+
+```bash
+head=f138891244ad3fb01afd2e74bc3e594b7d018934
+git cat-file -e "$head^{commit}" || git fetch --no-tags origin "$head"
+work=$(mktemp -d /tmp/bean-repaired-observation.XXXXXXXX)
+git -c core.autocrlf=false -c core.eol=lf archive --format=tar --output="$work/candidate.tar" "$head"
+cp -R docs/evidence/ba06-native-observation/testdata "$work/testdata"
+sed "s/^expected=c9bbceed9f6d1acab10fa48d28e8c0c172e150a4$/expected=$head/" docs/evidence/ba06-native-observation/replay.sh > "$work/replay.sh"
+bash "$work/replay.sh" "$work/candidate.tar" "$work/observed"
+```
+
+本次中断在工作机保存合格结果以前发生。已经保存结果、随后暂时读不到文件的情况使用单独的磁盘故障试验。物理断网、跨机运行和真人业务签收均未在这里测试。
