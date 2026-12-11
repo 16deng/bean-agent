@@ -2,7 +2,6 @@ package workspace
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"strings"
@@ -31,18 +30,11 @@ type discussionSend struct {
 }
 
 func (s Store) startDiscussionDraft(ctx context.Context, composer *discussionComposer) (*discussionSend, error) {
-	d := &composer.draft
-	if strings.TrimSpace(d.Text) == "" {
-		return nil, errors.New("Enter a message")
-	}
-	if d.MessageID == "" {
-		d.MessageID = rand.Text()
-	}
-	if err := composer.checkpoint(); err != nil {
+	if err := composer.prepareSend(); err != nil {
 		return nil, err
 	}
 	send := &discussionSend{received: make(chan struct{}), finished: make(chan discussionSendResult, 1)}
-	message := *d
+	message := composer.draft
 	go func() {
 		err := s.submitDiscussionTextWithUpdates(ctx, message.Text, message.MessageID, send)
 		if err == nil {

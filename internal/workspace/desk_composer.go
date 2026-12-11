@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -23,11 +24,16 @@ type discussionDraft struct {
 type discussionComposer struct {
 	draft, saved discussionDraft
 	dir, path    string
+	issue        int
 	unlock       func()
 }
 
-func (s Store) openDiscussionComposer() (result *discussionComposer, err error) {
-	unlock, err := lock(filepath.Join(s.Dir, "discussion-draft.lock"), true)
+func (s Store) openDiscussionComposer(issue int) (result *discussionComposer, err error) {
+	name := "discussion-draft"
+	if issue != 0 {
+		name = fmt.Sprintf("issue-%d-draft", issue)
+	}
+	unlock, err := lock(filepath.Join(s.Dir, name+".lock"), true)
 	if err != nil {
 		return nil, fmt.Errorf("open discussion draft: %w", err)
 	}
@@ -36,7 +42,7 @@ func (s Store) openDiscussionComposer() (result *discussionComposer, err error) 
 			unlock()
 		}
 	}()
-	c := &discussionComposer{dir: s.Dir, path: filepath.Join(s.Dir, "discussion-draft.json"), unlock: unlock}
+	c := &discussionComposer{dir: s.Dir, path: filepath.Join(s.Dir, name+".json"), issue: issue, unlock: unlock}
 	info, err := os.Lstat(c.path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return c, nil
@@ -85,6 +91,16 @@ func (c *discussionComposer) checkpoint() error {
 
 func (c *discussionComposer) close() error {
 	defer c.unlock()
+	return c.checkpoint()
+}
+
+func (c *discussionComposer) prepareSend() error {
+	if strings.TrimSpace(c.draft.Text) == "" {
+		return errors.New("Enter a message")
+	}
+	if c.draft.MessageID == "" {
+		c.draft.MessageID = rand.Text()
+	}
 	return c.checkpoint()
 }
 
@@ -167,19 +183,17 @@ func (c *discussionComposer) edit(key deskKey) string {
 	return ""
 }
 
-func renderDiscussionComposer(d discussionDraft, items []row, width, height int, notice string, reply []string) string {
+func renderDiscussionComposer(d discussionDraft, main string, history []Discussion, width, height int, notice string, reply []string) string {
 	width, height = max(12, width), max(8, height)
 	lines, row, col := layoutDiscussionDraft(d, width-3)
 	visible := min(4, max(1, (height-4-len(reply))/2))
 	start := max(0, row-visible+1)
 	input := lines[start:min(len(lines), start+visible)]
-	screen := []string{"Discussion"}
-	if len(items) > 0 {
-		screen = append(screen, deskLine(items[0].label, width))
-	}
+	screen := []string{"Discussion", deskLine("Talk to "+main, width)}
 	historySize := max(0, height-len(screen)-len(input)-len(reply)-3)
-	for index := min(historySize, len(items)-1); index >= 1; index-- {
-		screen = append(screen, deskLine(items[index].label, width))
+	for _, message := range history[max(0, len(history)-historySize):] {
+		firstLine, _, _ := strings.Cut(message.Text, "\n")
+		screen = append(screen, deskLine(message.Role+"  "+firstLine, width))
 	}
 	for _, line := range reply {
 		screen = append(screen, deskLine(line, width))
@@ -196,6 +210,21 @@ func renderDiscussionComposer(d discussionDraft, items []row, width, height int,
 	}
 	screen = append(screen, deskLine("Enter Send  Ctrl+J Newline", width), deskLine("Tab Switch  Ctrl+G Browse", width))
 	return strings.Join(screen, "\n") + fmt.Sprintf("\x1b[%d;%dH", cursorRow, 3+col)
+}
+
+func (c *discussionComposer) renderIssue(width, height int, notice string) string {
+	width, height = max(12, width), max(8, height)
+	lines, row, col := layoutDiscussionDraft(c.draft, width-3)
+	visible := height - 4
+	start := max(0, row-visible+1)
+	screen := []string{fmt.Sprintf("#%d Issue message", c.issue), detailLines("Enter Send  Ctrl+J Newline  Ctrl+G Back", width-1)[0]}
+	for _, line := range lines[start:min(len(lines), start+visible)] {
+		screen = append(screen, "> "+line)
+	}
+	if notice != "" {
+		screen = append(screen, detailLines(notice, width-1)[0])
+	}
+	return strings.Join(screen, "\n") + fmt.Sprintf("\x1b[%d;%dH", 3+row-start, 3+col)
 }
 
 func layoutDiscussionDraft(d discussionDraft, columns int) ([]string, int, int) {

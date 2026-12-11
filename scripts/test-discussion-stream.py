@@ -55,6 +55,15 @@ for line in sys.stdin:
     elif method == "turn/start":
         assert params["threadId"] == "fixture-thread"
         request = json.loads(params["input"][0]["text"])
+        if request["role"] == "planning":
+            emit(id=packet["id"], result={"turn": {"id": "fixture-turn"}})
+            plan = {"goal": "Concurrent issue fixture", "tickets": [{
+                "id": "task", "title": "Fixture", "brief": "Write an example",
+                "agent": "lead", "read": [], "write": ["example.txt"], "checks": ["fixture"],
+            }]}
+            event("item/completed", item={"id": "plan", "type": "agentMessage", "text": json.dumps(plan)})
+            event("turn/completed", turn={"id": "fixture-turn", "status": "completed"})
+            continue
         body = request["discussion"][-1]["text"]
         success = body == FIRST
         assert success or body in (SECOND, LEAVE)
@@ -116,6 +125,15 @@ def run(binary, root, columns):
     initialized = subprocess.check_output([binary, "workspace", "init", ".", config], env=env, cwd=repo)
     state = Path(json.loads(initialized)["workspace"])
     history, draft = state / "workspace.json", state / "discussion-draft.json"
+    subprocess.run([binary, "workspace", "plan", "Prepare the Issue fixture"], env=env, cwd=repo,
+                   check=True, stdout=subprocess.DEVNULL)
+    initial_discussion = json.loads(history.read_text())["discussion"]
+
+    def replies():
+        discussion = json.loads(history.read_text())["discussion"]
+        assert discussion[:len(initial_discussion)] == initial_discussion
+        return [row["text"] for row in discussion[len(initial_discussion):]]
+
     transcript = bytearray()
     with terminal([binary], env, columns, repo, transcript) as (_, expect, send, leave):
         expect("Talk to lead")
@@ -124,7 +142,17 @@ def run(binary, root, columns):
         expect("Main Agent · Command running")
         expect("首段e\u0301 [31m片段")
         assert transcript.count("Main Agent · Command running".encode()) <= 5
-        assert [row["text"] for row in json.loads(history.read_text())["discussion"]] == [first]
+        assert replies() == [first]
+        send(b"\t\r")
+        expect("#1 Issue discussion", absent=("Command running", "首段e"))
+        send("i")
+        expect("#1 Issue message", absent=("Command running", "首段e"))
+        send("任务内追加\r")
+        expect("Message saved to issue #1", absent=("Command running", "首段e"))
+        assert json.loads(history.read_text())["issues"][0]["comments"][0]["text"] == "任务内追加"
+        assert replies() == [first]
+        send("m")
+        expect("首段e\u0301 [31m片段")
         expect("Ctrl+J Newline")
         send(b"\x1b[200~" + second.encode() + b"\x1b[201~")
         expect("> 下一行")
@@ -134,8 +162,8 @@ def run(binary, root, columns):
         assert saved["cursor"] == len(second.encode())
         assert len((root / "requests.jsonl").read_text().splitlines()) == 1
         (root / "finish").touch()
-        current = await_json(history, lambda value: len(value["discussion"]) == 2)
-        assert [row["text"] for row in current["discussion"]] == [first, final]
+        await_json(history, lambda value: len(value["discussion"]) == len(initial_discussion) + 2)
+        assert replies() == [first, final]
         send(b"\x07")
         expect("完整回复")
         send(b"\r")
@@ -147,8 +175,7 @@ def run(binary, root, columns):
         (root / "fail").touch()
         expect("Message saved; follow-up failed")
         leave()
-    current = json.loads(history.read_text())["discussion"]
-    assert [row["text"] for row in current] == [first, final, second]
+    assert replies() == [first, final, second]
     assert [json.loads(line) for line in (root / "requests.jsonl").read_text().splitlines()] == [first, second]
     for suppressed in (b"hidden fixture command", b"unrelated text", b"\x1b[31m"):
         assert suppressed not in transcript
@@ -167,7 +194,7 @@ def run(binary, root, columns):
         raise AssertionError("app server outlived its frontend")
     assert not list((Path(env["XDG_CACHE_HOME"]) / "bean-agent").glob("codex-*"))
     assert not list(root.glob("bean-agent-call-*"))
-    assert [row["text"] for row in json.loads(history.read_text())["discussion"]] == [first, final, second, quit_early]
+    assert replies() == [first, final, second, quit_early]
 
 
 if __name__ == "__main__":
