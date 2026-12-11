@@ -34,6 +34,7 @@ func New(s *postgres.Store, owner, main, worker string, host *project.Host) (htt
 		h.keys["worker"] = sha256.Sum256([]byte(worker))
 	}
 	mux := http.NewServeMux()
+	h.registerProjectMarkdown(mux)
 	mux.HandleFunc("POST /v1/plans/ledger/revisions", h.auth(201, h.draft))
 	mux.HandleFunc("GET /v1/plans/ledger/revisions/{rev}", h.auth(200, h.plan))
 	mux.HandleFunc("POST /v1/plans/ledger/revisions/{rev}/approve", h.auth(200, h.approve))
