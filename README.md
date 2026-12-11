@@ -1,16 +1,25 @@
-# bean agent
+<div align="center">
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/bean-agent-hero.png">
+  <img alt="bean agent" src="docs/assets/bean-agent-hero.gif" width="896">
+</picture>
 
 **给个人开发者的终端 Agent 工作台。**
 
-你在前台和 Codex 讨论怎么改，批准一份写明范围的方案后，就可以接着问别的。主会话把工作交给独立的执行会话。做完后，在原讨论打开实际文件、核对测试，再签收对应版本。
+批准方案后，把编程任务交给后台 Codex，前台对话可以继续。做完后，在原讨论打开实际文件、核对测试，再签收对应版本。
 
 [快速试用](#快速试用) · [工作流](#工作流) · [真实编程演示](#真实编程演示) · [文档](#文档)
 
 [![CI](https://github.com/16deng/bean-agent/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/16deng/bean-agent/actions/workflows/ci.yml)
 
+</div>
+
 ![真实 Codex 运行记录。后台启动后，主会话继续答复，随后打开并签收通过 Go 测试的源码。](docs/assets/codex-delegation.png)
 
 图中是两个真实 Codex 会话在合成账本上的一次运行。方案由工程测试身份批准。[原始运行记录](docs/evidence/ba-03-coding.json)
+
+---
 
 ## 工作流
 
