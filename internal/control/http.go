@@ -50,6 +50,8 @@ func New(s *postgres.Store, owner, main, worker string, host *project.Host) (htt
 	mux.HandleFunc("GET /v1/threads/ledger/deliveries/{run}/versions", h.auth(200, h.reviewVersions))
 	mux.HandleFunc("POST /v1/runs/{run}/accept", h.auth(200, h.accept))
 	mux.HandleFunc("POST /v1/runs/{run}/claim", h.route(200, true, h.claim))
+	mux.HandleFunc("GET /v1/runs/{run}/attempts/{attempt}/knowledge/{hash}", h.route(200, true, h.knowledge))
+	mux.HandleFunc("GET /v1/runs/{run}/attempts/{attempt}/knowledge/{hash}/layers/{level}", h.route(200, true, h.knowledgeLayer))
 	mux.HandleFunc("POST /v1/runs/{run}/start", h.route(200, true, h.start))
 	mux.HandleFunc("POST /v1/runs/{run}/complete", h.route(200, true, h.complete))
 	mux.HandleFunc("PUT /v1/runs/{run}/attempts/{attempt}/complete", h.route(200, true, h.result))
@@ -99,7 +101,7 @@ func (h handler) route(success int, worker bool, fn action) http.HandlerFunc {
 					code = 403
 				case domain.Missing:
 					code = 404
-				case domain.ReviewRequired, domain.Unapproved, domain.Stale, domain.Pending, domain.Changed, domain.WrongState, domain.BadArtifact, domain.KeyConflict, domain.WrongAttempt:
+				case domain.ReviewRequired, domain.Unapproved, domain.Stale, domain.Pending, domain.Changed, domain.WrongState, domain.BadArtifact, domain.KeyConflict, domain.WrongAttempt, domain.KnowledgeBudget:
 					code = 409
 				case domain.Unavailable:
 					code = 501
