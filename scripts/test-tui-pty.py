@@ -287,6 +287,33 @@ def check_preview(rows, path, digest, input_digest, escaped_file, identity, widt
     check("".join(rows).endswith(escaped_file), "wrong verified file text")
 
 
+def changed_file_case(binary, env, expected):
+    path = Path(expected["second_path"])
+    original = path.read_bytes()
+    changed = b"TUI_UNCONFIRMED_CHANGE\n"
+    check(original == expected["second_file"].encode("utf-8"), "fixture file did not start intact")
+    for key, title in ((b"5", "Results inbox"), (b"6", "Project files")):
+        with Terminal(binary, env, 96) as tty:
+            tty.frame("Project/Main discussion")
+            select_run(tty, title, tty.key(key, title), 2)
+            try:
+                path.write_bytes(changed)
+                rows = tty.key(b"\r", title)
+                check(contains(rows, "No verified file for this selection."),
+                      "preview did not reject bytes changed after selection")
+                check(not contains(rows, changed.decode().strip()) and
+                      not contains(rows, "File SHA-256: " + expected["second_digest"]),
+                      "preview displayed unverified bytes or marked them as verified")
+            finally:
+                path.write_bytes(original)
+            rows = tty.key(b"r", title)
+            check_preview(rows, expected["second_path"], expected["second_digest"],
+                          expected["second_input_digest"], "".join(wrapped(expected["second_file"], 96)),
+                          "Issue 2 · Run 2 · Revision 1", 96)
+            os.write(tty.fd, b"q")
+            check(tty.finish(0) == LEAVE_ALT, "quit did not leave the alternate screen")
+
+
 def blocked_request_cases(binary, env, target):
     ledger = "/v1/threads/ledger"
     sessions = ledger + "/native-sessions"
@@ -440,6 +467,7 @@ def main():
         owner_case(binary, dict(env, BEAN_TOKEN=owner), width, expected)
     main_token = os.environ["BEAN_TUI_TEST_MAIN"]
     owner_case(binary, dict(env, BEAN_TOKEN=main_token), 40, expected)
+    changed_file_case(binary, dict(env, BEAN_TOKEN=owner), expected)
     blocked_output_cases(binary, dict(env, BEAN_TOKEN=owner))
     for target in ("/v1/threads/ledger", "/v1/threads/ledger/comments",
                    "/v1/threads/ledger/native-sessions"):
