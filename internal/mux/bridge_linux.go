@@ -410,7 +410,7 @@ func CommitUpstreamPatches(wtPath string, patches []string) error {
 	}
 	commitCmd := exec.Command("git", "-C", wtPath,
 		"-c", "user.name=BeanAgent", "-c", "user.email=bean@local.invalid",
-		"commit", "--no-gpg-sign", "-qm", "BeanAgent upstream accepted state")
+		"commit", "--no-gpg-sign", "--no-verify", "-qm", "BeanAgent upstream accepted state")
 	if out, err := commitCmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("commit upstream patches: %w (%s)", err, strings.TrimSpace(string(out)))
 	}

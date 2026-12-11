@@ -1,0 +1,198 @@
+//go:build linux
+
+package mux
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// WorktreeHead returns the full commit OID currently checked out at wtPath.
+func WorktreeHead(wtPath string) (string, error) {
+	out, err := exec.Command("git", "-C", wtPath, "rev-parse", "HEAD").Output()
+	if err != nil {
+		return "", fmt.Errorf("read worktree HEAD: %w", err)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// WorktreeDiffFrom captures both committed changes since baseCommit and any
+// uncommitted/untracked working tree changes inside wtPath.
+func WorktreeDiffFrom(wtPath, baseCommit string) (stat string, patch string, err error) {
+	if strings.TrimSpace(wtPath) == "" {
+		return "", "", errors.New("worktree path is empty")
+	}
+	ref := strings.TrimSpace(baseCommit)
+	if ref == "" {
+		ref = "HEAD"
+	}
+	_ = exec.Command("git", "-C", wtPath, "add", "-N", ".").Run()
+	statOut, err := exec.Command("git", "-C", wtPath, "diff", "--stat", ref).Output()
+	if err != nil {
+		return "", "", fmt.Errorf("git diff --stat %s: %w", ref, err)
+	}
+	patchOut, err := exec.Command("git", "-C", wtPath, "diff", "--binary", ref).Output()
+	if err != nil {
+		return "", "", fmt.Errorf("git diff %s: %w", ref, err)
+	}
+	return strings.TrimRight(string(statOut), "\n"), string(patchOut), nil
+}
+
+// DeliverPatchSafely applies an accepted task patch directly into repoDir's
+// working tree when safe, or automatically saves it to a new Git branch
+// (`bean/<planID>/<taskID>`) if any touched path has local modifications or
+// applying to the working tree would conflict — never overwriting user edits.
+// When falling back to a branch from HEAD, upstreamPatches are applied first so
+// downstream dependent tasks produce a complete, self-contained branch.
+func DeliverPatchSafely(repoDir, planID, taskID string, upstreamPatches []string, patch string) (DeliveryReceipt, error) {
+	receipt := DeliveryReceipt{
+		PlanID: planID,
+		TaskID: taskID,
+		At:     time.Now().UTC(),
+	}
+	if strings.TrimSpace(patch) == "" {
+		receipt.Mode = DeliveryNoChanges
+		return receipt, nil
+	}
+	if !taskIDPattern.MatchString(taskID) {
+		return DeliveryReceipt{}, fmt.Errorf("invalid task id %q", taskID)
+	}
+	topOut, err := exec.Command("git", "-C", repoDir, "rev-parse", "--show-toplevel").Output()
+	if err != nil {
+		return DeliveryReceipt{}, fmt.Errorf("delivery requires a Git repository: %w", err)
+	}
+	repoRoot := strings.TrimSpace(string(topOut))
+
+	touched, err := patchTouchedPaths(repoRoot, patch)
+	if err != nil {
+		return DeliveryReceipt{}, err
+	}
+
+	canApplyDirectly := !hasDirtyPaths(repoRoot, touched) && checkPatchApplies(repoRoot, patch)
+	if canApplyDirectly {
+		cmd := exec.Command("git", "-C", repoRoot, "apply", "--whitespace=nowarn", "-")
+		cmd.Stdin = strings.NewReader(patch)
+		if _, err := cmd.CombinedOutput(); err == nil {
+			receipt.Mode = DeliveryWorkingTree
+			return receipt, nil
+		}
+	}
+
+	branchName, err := commitPatchToBranch(repoRoot, planID, taskID, upstreamPatches, patch)
+	if err != nil {
+		return DeliveryReceipt{}, err
+	}
+	receipt.Mode = DeliveryBranch
+	receipt.Branch = branchName
+	return receipt, nil
+}
+
+func patchTouchedPaths(repoRoot, patch string) ([]string, error) {
+	cmd := exec.Command("git", "-C", repoRoot, "apply", "--numstat", "-")
+	cmd.Stdin = strings.NewReader(patch)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return nil, fmt.Errorf("inspect patch paths: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	var paths []string
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if line == "" {
+			continue
+		}
+		fields := strings.SplitN(line, "\t", 3)
+		if len(fields) == 3 && fields[2] != "" {
+			paths = append(paths, fields[2])
+		}
+	}
+	return paths, nil
+}
+
+func hasDirtyPaths(repoRoot string, paths []string) bool {
+	if len(paths) == 0 {
+		return false
+	}
+	args := append([]string{"-C", repoRoot, "status", "--porcelain", "--"}, paths...)
+	out, err := exec.Command("git", args...).Output()
+	if err != nil {
+		return true
+	}
+	return strings.TrimSpace(string(out)) != ""
+}
+
+func checkPatchApplies(repoRoot, patch string) bool {
+	cmd := exec.Command("git", "-C", repoRoot, "apply", "--check", "--whitespace=nowarn", "-")
+	cmd.Stdin = strings.NewReader(patch)
+	return cmd.Run() == nil
+}
+
+func commitPatchToBranch(repoRoot, planID, taskID string, upstreamPatches []string, patch string) (string, error) {
+	baseBranch := fmt.Sprintf("bean/%s/%s", sanitizeBranchPart(planID), sanitizeBranchPart(taskID))
+	branch := baseBranch
+	for n := 2; n <= 100; n++ {
+		if exec.Command("git", "-C", repoRoot, "show-ref", "--verify", "--quiet", "refs/heads/"+branch).Run() != nil {
+			break
+		}
+		branch = fmt.Sprintf("%s-%d", baseBranch, n)
+	}
+
+	tmpDir, err := os.MkdirTemp("", "bean-mux-deliver-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(tmpDir)
+	wtPath := filepath.Join(tmpDir, "wt")
+	if out, err := exec.Command("git", "-C", repoRoot, "worktree", "add", "-b", branch, wtPath, "HEAD").CombinedOutput(); err != nil {
+		return "", fmt.Errorf("create delivery branch %s: %w (%s)", branch, err, strings.TrimSpace(string(out)))
+	}
+	defer func() {
+		_ = exec.Command("git", "-C", repoRoot, "worktree", "remove", "--force", wtPath).Run()
+	}()
+
+	for _, up := range upstreamPatches {
+		if strings.TrimSpace(up) == "" {
+			continue
+		}
+		upCmd := exec.Command("git", "-C", wtPath, "apply", "--whitespace=nowarn", "-")
+		upCmd.Stdin = strings.NewReader(up)
+		if out, err := upCmd.CombinedOutput(); err != nil {
+			return "", fmt.Errorf("apply upstream patch on delivery branch %s: %w (%s)", branch, err, strings.TrimSpace(string(out)))
+		}
+	}
+
+	applyCmd := exec.Command("git", "-C", wtPath, "apply", "--whitespace=nowarn", "-")
+	applyCmd.Stdin = strings.NewReader(patch)
+	if out, err := applyCmd.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("apply patch on delivery branch %s: %w (%s)", branch, err, strings.TrimSpace(string(out)))
+	}
+	if out, err := exec.Command("git", "-C", wtPath, "add", "-A").CombinedOutput(); err != nil {
+		return "", fmt.Errorf("stage delivery branch %s: %w (%s)", branch, err, strings.TrimSpace(string(out)))
+	}
+	commitCmd := exec.Command("git", "-C", wtPath,
+		"-c", "user.name=BeanAgent", "-c", "user.email=bean@local.invalid",
+		"commit", "--no-gpg-sign", "--no-verify", "-qm", fmt.Sprintf("BeanAgent delivery: %s (%s)", taskID, planID))
+	if out, err := commitCmd.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("commit delivery branch %s: %w (%s)", branch, err, strings.TrimSpace(string(out)))
+	}
+	return branch, nil
+}
+
+func sanitizeBranchPart(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "task"
+	}
+	var b strings.Builder
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('-')
+		}
+	}
+	return b.String()
+}

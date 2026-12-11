@@ -481,7 +481,7 @@ func (a *muxApp) openTaskInspectLocked(sess *Session) {
 	a.inspectDiffStat = ""
 	a.inspectPatch = ""
 	if sess.Worktree != "" {
-		if stat, patch, err := WorktreeDiff(sess.Worktree); err == nil {
+		if stat, patch, err := WorktreeDiffFrom(sess.Worktree, sess.BaseCommit); err == nil {
 			a.inspectDiffStat = stat
 			a.inspectPatch = patch
 		} else {
@@ -565,11 +565,11 @@ func (a *muxApp) handleInspectTaskInputLocked(data []byte) {
 			a.statusMsg = rec.Task.ID + ": marked reviewed"
 		}
 	case "y", "a":
-		// Refresh live diff before accepting so we capture the latest worktree changes.
+		// Refresh live diff before accepting so we capture both uncommitted edits and worker commits.
 		for i := len(a.sessions) - 1; i >= 0; i-- {
 			s := a.sessions[i]
 			if s.ID == rec.Task.ID && s.Worktree != "" {
-				stat, patch, err := WorktreeDiff(s.Worktree)
+				stat, patch, err := WorktreeDiffFrom(s.Worktree, s.BaseCommit)
 				if err != nil {
 					a.statusMsg = "diff error: " + err.Error()
 					return
@@ -584,15 +584,41 @@ func (a *muxApp) handleInspectTaskInputLocked(data []byte) {
 			a.statusMsg = err.Error()
 			return
 		}
+
+		// Deliver accepted patch safely: direct working tree when clean, or fallback branch on conflict.
+		upstreamPatches := a.backend.UpstreamPatchesFor(rec.Task.ID)
+		receipt, deliverErr := DeliverPatchSafely(a.dir, rec.PlanID, rec.Task.ID, upstreamPatches, a.inspectPatch)
+		deliveryNote := ""
+		if deliverErr != nil {
+			deliveryNote = fmt.Sprintf("delivery error: %v", deliverErr)
+		} else {
+			receipt.DiffStat = a.inspectDiffStat
+			if len(a.sessions) > 0 {
+				summary := FormatMainDeliverySummary(receipt)
+				if a.sessions[0].WriteInput([]byte(summary)) == nil {
+					receipt.SummarySent = true
+				}
+			}
+			_ = a.backend.RecordDelivery(receipt)
+			switch receipt.Mode {
+			case DeliveryWorkingTree:
+				deliveryNote = "applied to working tree"
+			case DeliveryBranch:
+				deliveryNote = "saved to branch " + receipt.Branch
+			default:
+				deliveryNote = "no file changes"
+			}
+		}
+
 		if len(downstream) > 0 {
 			launched, launchErr := a.launchTasksLocked(rec.PlanID, downstream)
 			if launchErr != nil {
-				a.statusMsg = fmt.Sprintf("accepted %s; downstream error: %v", rec.Task.ID, launchErr)
+				a.statusMsg = fmt.Sprintf("accepted %s (%s); downstream error: %v", rec.Task.ID, deliveryNote, launchErr)
 			} else {
-				a.statusMsg = fmt.Sprintf("accepted %s; started %d next task(s)", rec.Task.ID, launched)
+				a.statusMsg = fmt.Sprintf("accepted %s (%s); started %d next task(s)", rec.Task.ID, deliveryNote, launched)
 			}
 		} else {
-			a.statusMsg = "accepted " + rec.Task.ID
+			a.statusMsg = fmt.Sprintf("accepted %s (%s)", rec.Task.ID, deliveryNote)
 		}
 		a.focus = focusTerminal
 		a.resizeAllLocked()
@@ -677,6 +703,7 @@ func (a *muxApp) launchTasksLocked(planID string, tasks []DispatchTask) (int, er
 			RemoveTaskWorktree(a.dir, wtPath)
 			return launched, err
 		}
+		baseCommit, _ := WorktreeHead(wtPath)
 		argv := splitCommand(task.Worker)
 		reviewVal := "0"
 		if task.RequireReview {
@@ -696,6 +723,7 @@ func (a *muxApp) launchTasksLocked(planID string, tasks []DispatchTask) (int, er
 			return launched, err
 		}
 		sess.Worktree = wtPath
+		sess.BaseCommit = baseCommit
 		a.sessions = append(a.sessions, sess)
 		_ = a.backend.MarkTaskRunning(task.ID)
 		if launched == 0 {

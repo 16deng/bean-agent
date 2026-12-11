@@ -52,6 +52,8 @@ type CollabBackend interface {
 	ToggleActiveTaskReview(taskID string) (bool, error)
 	AcceptTask(taskID, diffStat, patch string) (readyDownstream []DispatchTask, err error)
 	UpstreamPatchesFor(taskID string) []string
+	RecordDelivery(receipt DeliveryReceipt) error
+	Deliveries() []DeliveryReceipt
 }
 
 // ValidateCommentText checks that a steering comment is valid UTF-8 within limits.
@@ -244,6 +246,19 @@ func (m *MemoryDispatchBackend) AcceptTask(taskID, diffStat, patch string) ([]Di
 		}
 	}
 	return newlyReady, nil
+}
+
+func (m *MemoryDispatchBackend) RecordDelivery(receipt DeliveryReceipt) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.deliveries = append(m.deliveries, receipt)
+	return nil
+}
+
+func (m *MemoryDispatchBackend) Deliveries() []DeliveryReceipt {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]DeliveryReceipt(nil), m.deliveries...)
 }
 
 func cloneTaskRuntime(tr TaskRuntime) TaskRuntime {

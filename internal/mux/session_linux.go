@@ -20,13 +20,14 @@ import (
 
 // Session represents one live PTY-backed terminal session (main agent or worker).
 type Session struct {
-	ID       string
-	Name     string
-	Role     string // "main" or "worker"
-	Command  []string
-	Dir      string
-	Worktree string
-	VT       *VT
+	ID         string
+	Name       string
+	Role       string // "main" or "worker"
+	Command    []string
+	Dir        string
+	Worktree   string
+	BaseCommit string
+	VT         *VT
 
 	master   *os.File
 	cmd      *exec.Cmd
