@@ -45,5 +45,38 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - name: Prepare PostgreSQL for Go checks on Ubuntu
+        if: ${{ matrix.os == 'ubuntu-latest' }}
+        shell: bash
+        run: |
+          if [[ ! -f go.mod ]]; then
+            echo '::error::Ubuntu PostgreSQL checks require a root go.mod.'
+            exit 1
+          fi
+
+          verified_pg_bindir() {
+            local bindir tool
+            bindir="$(pg_config --bindir 2>/dev/null)" || return 1
+            [[ "$bindir" == /* && "$bindir" != *$'\n'* && "$bindir" != *$'\r'* && -d "$bindir" ]] || return 1
+            for tool in initdb pg_ctl postgres; do
+              [[ -f "$bindir/$tool" && -x "$bindir/$tool" ]] || return 1
+            done
+            printf '%s\n' "$bindir"
+          }
+
+          if ! pg_bindir="$(verified_pg_bindir)"; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends postgresql libpq-dev
+            pg_bindir="$(verified_pg_bindir)" || {
+              echo '::error::PostgreSQL server binaries are missing after installation.'
+              exit 1
+            }
+          fi
+
+          printf 'PG_BIN=%s\n' "$pg_bindir" >> "$GITHUB_ENV"
+      - name: Check Go module with PostgreSQL
+        if: ${{ matrix.os == 'ubuntu-latest' }}
+        run: bash ci/check_go.sh --postgres
       - name: Check Go module or report its absence
+        if: ${{ matrix.os == 'macos-latest' }}
         run: bash ci/check_go.sh
