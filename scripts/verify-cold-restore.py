@@ -158,8 +158,10 @@ def phase(binary, box, step):
             call("main", "delegate", "1", plan["sha256"])
             result = call("worker", "fixture-worker", "1")
             signed = call("main", "accept", "1", result["candidate_sha256"])
-            pinned = call("main", "draft-code", "main", "--knowledge-stdin", data=NOTE)
+            source = call("owner", "knowledge", "save", "rule", "0", data=NOTE)
+            pinned = call("owner", "draft-code", "main", "--knowledge-version", "rule", "1", source["sha256"])
             call("owner", "approve", "2", pinned["sha256"])
+            updated = call("owner", "knowledge", "save", "rule", "1", data=NOTE + b"\nUpdated.\n")
         os.chmod(project / REPORT, 0o640)
         os.chmod(project / DELIVERY, 0o600)
         subprocess.run([pg_tool("pg_dump"), "--format=custom", "--no-owner", "--no-privileges",
@@ -169,7 +171,7 @@ def phase(binary, box, step):
             shutil.copyfile(project / rel, box / name)
         (box / "receipts.json").write_text(json.dumps({
             "source_cluster": str(sockdir.parent), "plan": plan["sha256"], "pin": pinned["sha256"],
-            "signed": signed["accepted_sha256"], "input": digest(SOURCE),
+            "signed": signed["accepted_sha256"], "input": digest(SOURCE), "note_versions": [updated, source],
             "input_mode": os.stat(project / REPORT).st_mode & 0o777,
             "signed_mode": os.stat(project / DELIVERY).st_mode & 0o777,
             "root_id": [project.stat().st_dev, project.stat().st_ino]}))
@@ -215,6 +217,12 @@ def phase(binary, box, step):
         check(b["sha256"] == saved["pin"] and b["approved_by"] == "owner" and b["active"]
               and b["knowledge_text"].encode() == NOTE and b["spec"]["knowledge_sha256"] == digest(NOTE),
               "lost selected knowledge")
+        history = call("owner", "knowledge", "history", "rule")
+        check(history["versions"] == saved["note_versions"] and b["knowledge_source"] == history["versions"][1],
+              "restored knowledge source or version history differs")
+        for receipt, original in zip(history["versions"], [NOTE + b"\nUpdated.\n", NOTE]):
+            recovered = call("owner", "knowledge", "read", "rule", str(receipt["version"]), receipt["sha256"], raw=True)
+            check(recovered == original, "restored project Markdown differs")
         check(delivery["issue_id"] == delivery["run_id"] == 1 and delivery["accepted_by"] == "main"
               and delivery["actual_path"] == str(DELIVERY) and delivery["accepted_sha256"] == saved["signed"]
               and digest(opened) == saved["signed"], "recovered delivery differs")

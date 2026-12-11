@@ -56,19 +56,23 @@ func (s *Store) SaveProjectMarkdown(ctx context.Context, actor string, host *pro
 }
 
 func (s *Store) ReadProjectMarkdown(ctx context.Context, actor string, host *project.Host, selected domain.ProjectMarkdownReceipt) (domain.ProjectMarkdown, error) {
-	var doc domain.ProjectMarkdown
 	root, err := markdownRoot(actor, host)
 	if err != nil {
-		return doc, err
+		return domain.ProjectMarkdown{}, err
 	}
-	if err = selected.Validate(); err != nil {
+	return readProjectMarkdown(ctx, s.Pool, root, selected)
+}
+
+func readProjectMarkdown(ctx context.Context, q queryer, root string, selected domain.ProjectMarkdownReceipt) (domain.ProjectMarkdown, error) {
+	var doc domain.ProjectMarkdown
+	if err := selected.Validate(); err != nil {
 		return doc, err
 	}
 	// A left join distinguishes a wrong binding from a missing selection in
 	// one snapshot. The digest is part of the selection, not a lookup hint.
 	var alias, digest, author *string
 	var version *int
-	err = s.Pool.QueryRow(ctx, `SELECT m.alias,m.version,m.digest,m.content,m.author
+	err := q.QueryRow(ctx, `SELECT m.alias,m.version,m.digest,m.content,m.author
 		FROM bean_thread t LEFT JOIN bean_project_markdown m
 		ON m.alias=$3 AND m.version=$4 AND m.digest=$5
 		WHERE t.id=$1 AND t.bound_root=$2`, domain.Thread, root, selected.Alias, selected.Version, selected.Digest).Scan(&alias, &version, &digest, &doc.Content, &author)
@@ -89,4 +93,87 @@ func (s *Store) ReadProjectMarkdown(ctx context.Context, actor string, host *pro
 		return domain.ProjectMarkdown{}, errors.New("invalid stored project Markdown")
 	}
 	return doc, nil
+}
+
+func (s *Store) ProjectMarkdownHistory(ctx context.Context, actor string, host *project.Host, alias string, before int) (domain.ProjectMarkdownHistory, error) {
+	var page domain.ProjectMarkdownHistory
+	root, err := markdownRoot(actor, host)
+	if err != nil {
+		return page, err
+	}
+	if !domain.ValidProjectMarkdownAlias(alias) || before < 0 || before > domain.MaxProjectMarkdownVersion {
+		return page, domain.Invalid
+	}
+	err = pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
+		var bound bool
+		if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM bean_thread WHERE id=$1 AND bound_root=$2)", domain.Thread, root).Scan(&bound); err != nil {
+			return err
+		}
+		if !bound {
+			return domain.Denied
+		}
+		rows, err := tx.Query(ctx, `SELECT alias, version, digest FROM bean_project_markdown
+			WHERE alias=$1 AND ($2::integer=0 OR version<$2) ORDER BY version DESC LIMIT $3`, alias, before, domain.ProjectMarkdownPageSize+1)
+		if err != nil {
+			return err
+		}
+		page.Versions, err = pgx.CollectRows(rows, pgx.RowToStructByPos[domain.ProjectMarkdownReceipt])
+		return err
+	})
+	if err != nil {
+		return domain.ProjectMarkdownHistory{}, err
+	}
+	if len(page.Versions) > domain.ProjectMarkdownPageSize {
+		page.Versions = page.Versions[:domain.ProjectMarkdownPageSize]
+		page.NextBefore = page.Versions[len(page.Versions)-1].Version
+	}
+	return page, nil
+}
+
+// A main may reselect an exact document already shared by an approved plan.
+// Only the owner can introduce a private document or a new version.
+func (s *Store) DraftProjectMarkdown(ctx context.Context, actor string, host *project.Host, selected domain.ProjectMarkdownReceipt, acceptor, reviewer string) (domain.Plan, error) {
+	var plan domain.Plan
+	if actor != "owner" && actor != "main" {
+		return plan, domain.Denied
+	}
+	if host == nil || host.Identity() == "" {
+		return plan, domain.Unavailable
+	}
+	spec := domain.CodingSpec(acceptor)
+	spec.Reviewer = reviewer
+	spec.KnowledgeHash = selected.Digest
+	if selected.Validate() != nil || spec.Validate() != nil {
+		return plan, domain.Invalid
+	}
+	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		if err := lockThread(ctx, tx); err != nil {
+			return err
+		}
+		if actor == "main" {
+			var shared bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM bean_plan_note_sources s
+				JOIN bean_review_specs p USING (revision) WHERE s.alias=$1 AND s.version=$2
+				AND p.knowledge_digest=$3 AND p.approved_by='owner')`, selected.Alias, selected.Version, selected.Digest).Scan(&shared); err != nil {
+				return err
+			}
+			if !shared {
+				return domain.Denied
+			}
+		}
+		doc, err := readProjectMarkdown(ctx, tx, host.Identity(), selected)
+		if err != nil {
+			return err
+		}
+		draft := domain.DraftInput{Spec: spec, KnowledgeBytes: doc.Content}
+		if err := draft.Validate(); err != nil {
+			return err
+		}
+		plan, err = insertDraft(ctx, tx, actor, draft, &selected)
+		return err
+	})
+	if err != nil {
+		return domain.Plan{}, err
+	}
+	return plan, nil
 }

@@ -13,7 +13,7 @@ func (s *Store) Knowledge(ctx context.Context, run int, attempt, hash string) (v
 		return v, domain.Invalid
 	}
 	err = s.Pool.QueryRow(ctx, `SELECT r.id,r.attempt_id,p.knowledge_digest,p.knowledge_text
-		FROM bean_runs r JOIN bean_task_specs p ON p.revision=r.revision
+		FROM bean_runs r JOIN bean_review_specs p ON p.revision=r.revision
 		JOIN bean_thread t ON t.active=p.revision
 		WHERE r.id=$1 AND r.attempt_id=$2 AND r.state IN ('running', 'retry_running')
 		AND p.knowledge_digest=$3 AND p.approved_by='owner'`,

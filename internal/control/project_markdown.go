@@ -2,6 +2,7 @@ package control
 
 import (
 	"net/http"
+	"net/url"
 
 	"github.com/16deng/bean-agent/internal/domain"
 	"github.com/16deng/bean-agent/internal/store/postgres"
@@ -10,6 +11,42 @@ import (
 func (h handler) registerProjectMarkdown(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/threads/ledger/project-markdown/{alias}", h.auth(201, h.saveProjectMarkdown))
 	mux.HandleFunc("GET /v1/threads/ledger/project-markdown/{alias}/{version}/{sha}", h.auth(200, h.readProjectMarkdown))
+	mux.HandleFunc("GET /v1/threads/ledger/project-markdown/{alias}/history", h.auth(200, h.projectMarkdownHistory))
+	mux.HandleFunc("POST /v1/threads/ledger/project-markdown/{alias}/{version}/{sha}/draft", h.auth(201, h.draftProjectMarkdown))
+}
+
+func (h handler) projectMarkdownHistory(_ http.ResponseWriter, r *http.Request, actor string) (any, error) {
+	if actor != "owner" {
+		return nil, domain.Denied
+	}
+	var before int
+	if r.URL.RawQuery != "" {
+		q, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil || len(q) != 1 || len(q["before"]) != 1 {
+			return nil, domain.Invalid
+		}
+		before, err = postgres.Revision(q.Get("before"))
+		if err != nil {
+			return nil, err
+		}
+	}
+	return h.store.ProjectMarkdownHistory(r.Context(), actor, h.host, r.PathValue("alias"), before)
+}
+
+func (h handler) draftProjectMarkdown(w http.ResponseWriter, r *http.Request, actor string) (any, error) {
+	version, err := postgres.Revision(r.PathValue("version"))
+	if err != nil {
+		return nil, err
+	}
+	var req struct {
+		Acceptor string `json:"acceptor"`
+		Reviewer string `json:"reviewer,omitempty"`
+	}
+	if err := input(w, r, &req); err != nil {
+		return nil, err
+	}
+	selected := domain.ProjectMarkdownReceipt{Alias: r.PathValue("alias"), Version: version, Digest: r.PathValue("sha")}
+	return h.store.DraftProjectMarkdown(r.Context(), actor, h.host, selected, req.Acceptor, req.Reviewer)
 }
 
 func (h handler) saveProjectMarkdown(w http.ResponseWriter, r *http.Request, actor string) (any, error) {
