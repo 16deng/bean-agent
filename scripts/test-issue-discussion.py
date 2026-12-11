@@ -9,7 +9,107 @@ import sys
 import tempfile
 
 
-terminal = runpy.run_path(str(Path(__file__).with_name("test-discussion-composer.py")))["terminal"]
+composer_fixture = runpy.run_path(str(Path(__file__).with_name("test-discussion-composer.py")))
+terminal = composer_fixture["terminal"]
+await_json = composer_fixture["await_json"]
+
+
+def check_messages(frontend, env, repo, state, second_digest):
+    ledger = state / "workspace.json"
+    original = json.loads(ledger.read_text())
+    main_file = state / "discussion-draft.json"
+    main_draft = "主对话未发送的草稿"
+    main_file.write_text(json.dumps({"text": main_draft, "cursor": len(main_draft.encode())}))
+    main_file.chmod(0o600)
+    main_bytes = main_file.read_bytes()
+    issue_files = {number: state / f"issue-{number}-draft.json" for number in (1, 2)}
+    bodies = {
+        1: "  第一项追加说明 @lead， @unknown\n```go\n\treturn 安好\n```\n记录尾部",
+        2: "/approve " + second_digest,
+    }
+
+    def open_issue(expect, send, number):
+        send(b"\t")
+        expect("#2  draft")
+        if number == 1:
+            send(b"\x1b[B\x1b[B")
+        send(b"\r")
+        expect(f"#{number} Issue discussion")
+        expect("i Write")
+
+    def open_composer(expect, send, number):
+        send("i")
+        expect(f"#{number} Issue message")
+        expect("Ctrl+J Newline")
+
+    def paste(send, text):
+        send(b"\x1b[200~" + text.replace("\n", "\r\n").encode() + b"\x1b[201~")
+
+    with terminal(frontend, env, 40, repo) as (proc, expect, send, _):
+        expect("Talk to lead")
+        open_issue(expect, send, 2)
+        send("p")
+        expect("#2 Plan")
+        expect("q Discussion")
+        send("iq")
+        expect("#2 Issue discussion")
+        expect("i Write")
+        open_composer(expect, send, 2)
+        paste(send, bodies[2])
+        expect("> " + bodies[2][:25])
+        await_json(issue_files[2], lambda value: value["text"] == bodies[2])
+        send(b"\x07")
+        expect("#2 Issue discussion")
+        send("q")
+        expect("#2  draft")
+        send(b"\x1b[B\x1b[B\r")
+        expect("#1 Issue discussion")
+        expect("i Write")
+        open_composer(expect, send, 1)
+        paste(send, bodies[1])
+        expect("> 记录尾部")
+        await_json(issue_files[1], lambda value: value["text"] == bodies[1])
+        proc.kill()
+        proc.wait(timeout=8)
+    assert json.loads(ledger.read_text()) == original
+    assert main_file.read_bytes() == main_bytes
+    assert all(file.stat().st_mode & 0o077 == 0 for file in issue_files.values())
+    second_bytes = issue_files[2].read_bytes()
+
+    for columns, number, preview in ((80, 1, "记录尾部"), (40, 2, bodies[2][:25])):
+        with terminal(frontend, env, columns, repo) as (_, expect, send, leave):
+            expect("Talk to lead")
+            send(b"\r")
+            expect("> " + main_draft)
+            send(b"\x07")
+            expect("Talk to lead")
+            open_issue(expect, send, number)
+            open_composer(expect, send, number)
+            expect("> " + preview)
+            send(b"\r")
+            expect(f"#{number} Issue discussion")
+            expect(f"Message saved to issue #{number}")
+            assert json.loads(ledger.read_text())["issues"][number - 1]["comments"][-1]["text"] == bodies[number]
+            assert json.loads(issue_files[number].read_text())["text"] == ""
+            if number == 1:
+                assert issue_files[2].read_bytes() == second_bytes
+            send("m")
+            expect("Talk to lead")
+            leave()
+        assert main_file.read_bytes() == main_bytes
+
+    updated = json.loads(ledger.read_text())
+    receipts = updated.pop("discussion_commands")
+    assert len(receipts) == len(set(receipts)) == 2
+    for issue in updated["issues"]:
+        number = issue["number"]
+        added = issue["comments"].pop()
+        assert added["text"] == bodies[number] and added["ticket"] == ""
+        assert added.get("mentions", []) == (["lead"] if number == 1 else [])
+    assert updated == original
+    print(json.dumps({"issue_message_columns": [80, 40], "issue_messages": [1, 2],
+                      "drafts_isolated": True, "command_literal": True, "main_draft_preserved": True,
+                      "recorded_receipts": len(receipts), "terminal_restored": True}))
 
 
 def run(binary, root):
@@ -28,18 +128,23 @@ def run(binary, root):
     fixed_agent = root / "fixed-plan.py"
     fixed_agent.write_text(
         "import json, sys\n"
+        "from pathlib import Path\n"
         "request = json.load(sys.stdin)\n"
+        "with Path(sys.argv[1]).open('a') as log:\n"
+        "    log.write(request['role'] + '\\n')\n"
         "assert request['role'] == 'planning'\n"
         "proposal = {'goal':request['discussion'][-1]['text'],'tickets':["
         "{'id':'fixture','title':'fixture task','brief':'scope','agent':'lead',"
         "'write':['README.md'],'checks':['unit']}]}\n"
         "print(json.dumps({'session':'fixed-plan', 'text':json.dumps(proposal)}))\n"
     )
+    agent_calls = root / "agent-calls.txt"
     config = root / "config.json"
     config.write_text(json.dumps({
         "main": "lead", "reviewer": "lead", "context": ["README.md"],
         "checks": {"unit": {"argv": ["true"]}},
-        "agents": {"lead": {"kind": "command", "command": sys.executable, "args": [str(fixed_agent)]}},
+        "agents": {"lead": {"kind": "command", "command": sys.executable,
+                            "args": [str(fixed_agent), str(agent_calls)]}},
     }))
     home = root / "private-state"
     argv = [binary, "workspace", "--state", home]
@@ -96,9 +201,12 @@ def run(binary, root):
             expect("Talk to lead")
             leave()
         assert (home / "workspace.json").read_bytes() == state_bytes
-    assert src.read_text() == "original tracked file\n"
     print(json.dumps({"terminal_columns": [40, 80], "issues": [2, 1], "plan_digests_match": True,
                       "issue_number_pinned_after_scroll": True, "read_only": True, "real_models": False}))
+    check_messages([*argv, "desk"], env, repo, home, second["digest"])
+    assert agent_calls.read_text().splitlines() == ["planning", "planning"]
+    assert src.read_text() == "original tracked file\n"
+    assert subprocess.check_output(["git", "-C", repo, "status", "--porcelain"], env=env) == b""
 
 
 if __name__ == "__main__":

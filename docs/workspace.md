@@ -99,6 +99,8 @@ bean workspace use-model reviewer MODEL_ID
 
 输入中的草稿定期保存在私有项目状态目录，正常返回或退出时再保存一次。重开主对话输入区即可恢复最后落盘的草稿。应用收到后会将消息写入讨论历史，再等待 Agent 的回应。若回应失败，工作台会提示消息已保存，历史中可查到这条消息。
 
+在 Issue 讨论中按 `i` 打开该任务的输入区。用同样的编辑键和粘贴方式输入，按 Enter 保存到当前 Issue，或按 Ctrl+G 保存草稿并返回。每个 Issue 与主对话各用自己的草稿。形如 `/approve` 的文本在 Issue 里原样记录为评论，`@` 提及沿用评论规则。看到 `Message saved to issue #N` 表示消息已记入该 Issue 的工作台历史。审批仍由主对话的显式命令提交。
+
 也可以通过命令行操作同一工作区。
 
 ```sh
@@ -140,6 +142,12 @@ BEAN_TEST_WORKSPACE_BWRAP="$(command -v bwrap)" go test -count=1 -v ./internal/w
 ```sh
 go build -o /tmp/bean-discussion ./cmd/bean
 python3 scripts/test-discussion-composer.py /tmp/bean-discussion
+```
+
+在同样的列宽复验指定 Issue 的评论保存、两项任务与主对话的草稿隔离，以及命令形状的正文。夹具只用固定程序拟定两个未批准任务，写入结果从私有工作台账本核对。
+
+```sh
+python3 scripts/test-issue-discussion.py /tmp/bean-discussion
 ```
 
 ### 跨 harness 协作复验
