@@ -72,7 +72,7 @@ func ServeWithReady(ctx context.Context, c client.Client, in io.Reader, out io.W
 			reply.Error = &rpcError{-32600, "invalid request ID"}
 		default:
 			reply.ID = req.ID
-			reply.Result, reply.Error = dispatch(ctx, c, req, &initialized)
+			reply.Result, reply.Error = dispatch(ctx, c, req, line, &initialized)
 		}
 		if err := writer.Encode(reply); err != nil {
 			return err
@@ -85,7 +85,7 @@ func ServeWithReady(ctx context.Context, c client.Client, in io.Reader, out io.W
 	return scanner.Err()
 }
 
-func dispatch(ctx context.Context, c client.Client, req request, initialized *bool) (any, *rpcError) {
+func dispatch(ctx context.Context, c client.Client, req request, raw []byte, initialized *bool) (any, *rpcError) {
 	switch req.Method {
 	case "initialize":
 		var p struct {
@@ -121,6 +121,9 @@ func dispatch(ctx context.Context, c client.Client, req request, initialized *bo
 		}
 		if json.Unmarshal(req.Params, &p) != nil {
 			return nil, &rpcError{-32602, "invalid tool call"}
+		}
+		if p.Name == workflowIssueDispatchTool.Name && !exactWorkflowDispatchEnvelope(raw) {
+			return toolError(domain.Invalid), nil
 		}
 		return callTool(ctx, c, p.Name, p.Arguments)
 	default:
