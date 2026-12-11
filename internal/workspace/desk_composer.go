@@ -23,11 +23,16 @@ type discussionDraft struct {
 type discussionComposer struct {
 	draft, saved discussionDraft
 	dir, path    string
+	issue        int
 	unlock       func()
 }
 
-func (s Store) openDiscussionComposer() (result *discussionComposer, err error) {
-	unlock, err := lock(filepath.Join(s.Dir, "discussion-draft.lock"), true)
+func (s Store) openDiscussionComposer(issue int) (result *discussionComposer, err error) {
+	name := "discussion-draft"
+	if issue != 0 {
+		name = fmt.Sprintf("issue-%d-draft", issue)
+	}
+	unlock, err := lock(filepath.Join(s.Dir, name+".lock"), true)
 	if err != nil {
 		return nil, fmt.Errorf("open discussion draft: %w", err)
 	}
@@ -36,7 +41,7 @@ func (s Store) openDiscussionComposer() (result *discussionComposer, err error) 
 			unlock()
 		}
 	}()
-	c := &discussionComposer{dir: s.Dir, path: filepath.Join(s.Dir, "discussion-draft.json"), unlock: unlock}
+	c := &discussionComposer{dir: s.Dir, path: filepath.Join(s.Dir, name+".json"), issue: issue, unlock: unlock}
 	info, err := os.Lstat(c.path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return c, nil
@@ -167,12 +172,16 @@ func (c *discussionComposer) edit(key deskKey) string {
 	return ""
 }
 
-func renderDiscussionComposer(d discussionDraft, width, height int, notice string) string {
+func (c *discussionComposer) render(width, height int, notice string) string {
 	width, height = max(12, width), max(8, height)
-	lines, row, col := layoutDiscussionDraft(d, width-3)
+	lines, row, col := layoutDiscussionDraft(c.draft, width-3)
 	visible := height - 4
 	start := max(0, row-visible+1)
-	screen := []string{"Discussion", detailLines("Enter Send  Ctrl+J Newline  Ctrl+G Back", width-1)[0]}
+	heading := "Discussion"
+	if c.issue != 0 {
+		heading = fmt.Sprintf("#%d Issue message", c.issue)
+	}
+	screen := []string{heading, detailLines("Enter Send  Ctrl+J Newline  Ctrl+G Back", width-1)[0]}
 	for _, line := range lines[start:min(len(lines), start+visible)] {
 		screen = append(screen, "> "+line)
 	}
