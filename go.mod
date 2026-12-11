@@ -5,6 +5,7 @@ go 1.25.0
 require (
 	github.com/chzyer/readline v1.5.1
 	github.com/jackc/pgx/v5 v5.13.0
+	github.com/rivo/uniseg v0.4.7
 )
 
 require (
