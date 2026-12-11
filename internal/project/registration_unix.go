@@ -74,26 +74,7 @@ func RepositoryBinding(ctx context.Context, dir string) (domain.ProjectBinding, 
 // common directory and preserves the requested identity before contacting control.
 func RegisterRepository(ctx context.Context, dir, name, controlAddr string, registry Registry) (domain.Project, error) {
 	var zero domain.Project
-	absDir, err := filepath.Abs(dir)
-	if err != nil {
-		return zero, err
-	}
-	top, err := gitWTRunContext(ctx, absDir, "", nil, "rev-parse", "--show-toplevel")
-	if err != nil {
-		if ctx.Err() != nil {
-			return zero, ctx.Err()
-		}
-		return zero, fmt.Errorf("not a git repository: %s", absDir)
-	}
-	worktree, err := filepath.EvalSymlinks(strings.TrimSuffix(string(top), "\n"))
-	if err != nil {
-		return zero, err
-	}
-	common, err := gitWTRunContext(ctx, worktree, "", nil, "rev-parse", "--path-format=absolute", "--git-common-dir")
-	if err != nil {
-		return zero, err
-	}
-	gitDir, err := filepath.EvalSymlinks(strings.TrimSuffix(string(common), "\n"))
+	worktree, gitDir, err := repositoryBindingPaths(ctx, dir)
 	if err != nil {
 		return zero, err
 	}
@@ -163,6 +144,63 @@ func RegisterRepository(ctx context.Context, dir, name, controlAddr string, regi
 		return zero, fmt.Errorf("registration of %s is unconfirmed. Retry bean init (%w)", intent.Request.ProjectID, errors.Join(err, lookupErr))
 	}
 	return finishBinding(host.root, intent, existing)
+}
+
+// ReadRepositoryBinding resolves the same Git common directory as init and
+// returns only a completed binding. It does not register or update anything.
+func ReadRepositoryBinding(ctx context.Context, dir string) (domain.ProjectBinding, error) {
+	var zero domain.ProjectBinding
+	_, gitDir, err := repositoryBindingPaths(ctx, dir)
+	if err != nil {
+		return zero, err
+	}
+	host, err := Open(gitDir)
+	if err != nil {
+		return zero, err
+	}
+	defer host.Close()
+	doc, err := readBinding(host.root)
+	if errors.Is(err, os.ErrNotExist) {
+		return zero, errors.New("git project is not registered; run bean init first")
+	}
+	if err != nil {
+		return zero, err
+	}
+	if doc.Pending != nil {
+		return zero, errors.New("git project registration is pending; retry bean init")
+	}
+	b := doc.ProjectBinding
+	if b == nil || b.ControlAddr == "" || !domain.ValidProjectID(b.ProjectID) || !domain.ValidGitCommit(b.InitialCommit) {
+		return zero, errors.New("invalid Git project binding")
+	}
+	return *b, nil
+}
+
+func repositoryBindingPaths(ctx context.Context, dir string) (worktree, gitDir string, err error) {
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return "", "", err
+	}
+	top, err := gitWTRunContext(ctx, absDir, "", nil, "rev-parse", "--show-toplevel")
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", "", ctx.Err()
+		}
+		return "", "", fmt.Errorf("not a git repository: %s", absDir)
+	}
+	worktree, err = filepath.EvalSymlinks(strings.TrimSuffix(string(top), "\n"))
+	if err != nil {
+		return "", "", err
+	}
+	common, err := gitWTRunContext(ctx, worktree, "", nil, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return "", "", err
+	}
+	gitDir, err = filepath.EvalSymlinks(strings.TrimSuffix(string(common), "\n"))
+	if err != nil {
+		return "", "", err
+	}
+	return worktree, gitDir, nil
 }
 
 func lockRegistration(ctx context.Context, fd int) error {

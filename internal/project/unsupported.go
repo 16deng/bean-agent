@@ -23,4 +23,8 @@ func (h *Host) SaveCopy(string, []byte) error          { return domain.Unavailab
 func RegisterRepository(context.Context, string, string, string, Registry) (domain.Project, error) {
 	return domain.Project{}, domain.Unavailable
 }
+func ReadRepositoryBinding(context.Context, string) (domain.ProjectBinding, error) {
+	return domain.ProjectBinding{}, domain.Unavailable
+}
+
 func (h *Host) ReadCopy(string) ([]byte, error) { return nil, domain.Unavailable }
