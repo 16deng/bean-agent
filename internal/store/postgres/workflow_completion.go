@@ -32,20 +32,9 @@ func (s *Store) CompleteWorkflowExecute(ctx context.Context, ticket string, comp
 		PayloadSHA: payload, DeliveryDigest: delivery, DeliveryID: deliveryID, WorkNoteID: workNoteID,
 	}
 	err = pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		if err := lockDeviceLedger(ctx, tx); err != nil {
-			return err
-		}
-		var device, generation string
-		err := tx.QueryRow(ctx, `SELECT device,generation FROM bean_devices
-			WHERE hash=$1 AND thread_id=$2 AND revoked_at IS NULL`, domain.Hash([]byte(ticket)), domain.Thread).Scan(&device, &generation)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return domain.InvalidDeviceTicket
-		}
+		device, generation, err := lockWorkflowDevice(ctx, tx, ticket)
 		if err != nil {
 			return err
-		}
-		if !domain.ValidRequestKey(device) || !domain.ValidDigest(generation) || device == ticket || generation == ticket {
-			return domain.InvalidDeviceTicket
 		}
 		if err := lockWorkflowProject(ctx, tx, c.ProjectID); err != nil {
 			return err
