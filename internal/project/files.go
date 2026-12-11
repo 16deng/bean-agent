@@ -93,12 +93,12 @@ func openReport(dir *os.File, name string) (*os.File, unix.Stat_t, error) {
 	return f, st, nil
 }
 
-func readReport(f *os.File) ([]byte, error) {
-	b, e := io.ReadAll(io.LimitReader(f, domain.MaxReport+1))
+func readReport(f *os.File, limit int) ([]byte, error) {
+	b, e := io.ReadAll(io.LimitReader(f, int64(limit)+1))
 	if e != nil {
 		return nil, e
 	}
-	if len(b) > domain.MaxReport {
+	if len(b) > limit {
 		return nil, domain.Invalid
 	}
 	return b, nil
@@ -110,7 +110,7 @@ func read(dir *os.File, name string) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
-	return readReport(f)
+	return readReport(f, domain.MaxReport)
 }
 func (h *Host) Read(path string) ([]byte, error) {
 	dir, name, e := h.parent(path, false)
@@ -221,12 +221,21 @@ func (h *Host) RemoveCopy(path string, expected []byte) error {
 // Publish never replaces an existing directory entry. Rename a complete file and
 // verify the bytes under the requested name, including after a lost receipt.
 func (h *Host) Publish(path string, b []byte) error {
-	return h.publish(path, b, false)
+	return h.publish(path, b, domain.MaxReport, false)
 }
+
+// PublishCheckpoint uses the checkpoint size budget and the same exclusive publication.
+func (h *Host) PublishCheckpoint(path string, b []byte) error {
+	if len(b) > domain.MaxCheckpoint {
+		return domain.Invalid
+	}
+	return h.publish(path, b, domain.MaxCheckpoint, false)
+}
+
 func (h *Host) SaveCopy(path string, b []byte) error {
-	return h.publish(path, b, true)
+	return h.publish(path, b, domain.MaxReport, true)
 }
-func (h *Host) publish(path string, b []byte, private bool) error {
+func (h *Host) publish(path string, b []byte, limit int, private bool) error {
 	dir, name, e := h.parent(path, true)
 	if e != nil {
 		return e
@@ -324,18 +333,18 @@ func (h *Host) publish(path string, b []byte, private bool) error {
 		}
 		cleanup = false
 	}
-	return confirmPublication(dir, name, b)
+	return confirmPublication(dir, name, b, limit)
 }
 
 // Confirm durability of the inode at the published name, including when
 // recovery found a byte-identical file already there.
-func confirmPublication(dir *os.File, name string, content []byte) error {
+func confirmPublication(dir *os.File, name string, content []byte, limit int) error {
 	f, before, err := openReport(dir, name)
 	if err != nil {
 		return domain.Pending
 	}
 	defer f.Close()
-	got, err := readReport(f)
+	got, err := readReport(f, limit)
 	if err != nil || !bytes.Equal(got, content) {
 		return domain.Pending
 	}
@@ -353,7 +362,7 @@ func confirmPublication(dir *os.File, name string, content []byte) error {
 	if before.Dev != after.Dev || before.Ino != after.Ino {
 		return domain.Pending
 	}
-	got, err = readReport(current)
+	got, err = readReport(current, limit)
 	if err != nil || !bytes.Equal(got, content) {
 		return domain.Pending
 	}

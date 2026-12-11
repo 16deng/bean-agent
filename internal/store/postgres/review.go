@@ -113,6 +113,9 @@ func (s *Store) Review(ctx context.Context, actor string, run int, in domain.Rev
 		); err != nil {
 			return err
 		}
+		if in.Verdict == "changes_requested" {
+			return recordDeliveryCheckpoint(ctx, tx, v, actor, &in)
+		}
 		return event(ctx, tx, v.Revision, v.Run, "review."+in.Verdict, actor)
 	})
 	if err != nil {
