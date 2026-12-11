@@ -127,7 +127,14 @@ func TestWorkflowRunDispatchScopeAndReplay(t *testing.T) {
 		}
 	}
 	current := approveWorkflowPlanFixture(t, s, draft)
-	requireWorkflowRunFault(t, s, ctx, "owner", workflowProject, request, domain.Stale)
+	replay, err = s.DelegateWorkflowRun(ctx, "owner", workflowProject, request)
+	if err != nil || !reflect.DeepEqual(replay, issued) {
+		t.Fatalf("replay after plan supersession: %+v (%v), want %+v", replay, err, issued)
+	}
+	oldConflict := request
+	oldConflict.Digest = domain.Hash([]byte("a different request for the superseded revision"))
+	requireWorkflowRunFault(t, s, ctx, "owner", workflowProject, oldConflict, domain.KeyConflict)
+	requireWorkflowRunFault(t, s, staleMain, "main", workflowProject, request, domain.Denied)
 	requireWorkflowRunFault(t, s, ctx, "owner", workflowProject, differentKey, domain.Stale)
 	fresh, err := s.DelegateWorkflowRun(ctx, "main", workflowProject, workflowRunRequest(current, request.IssueKey, request.IdempotencyKey))
 	if err != nil || fresh.RunID == issued.RunID || fresh.IssueID == issued.IssueID || fresh.RequestPayloadSHA256 == issued.RequestPayloadSHA256 {

@@ -31,14 +31,17 @@ func (s *Store) DelegateWorkflowRun(ctx context.Context, actor, projectID string
 		if err := lockWorkflowProject(ctx, tx, projectID); err != nil {
 			return err
 		}
-		var acceptor string
-		err := tx.QueryRow(ctx, `SELECT digest, spec_json->>'acceptor' FROM bean_v2_plans WHERE project_id=$1 AND revision=$2 AND status='approved'`,
-			projectID, request.Revision).Scan(&receipt.PlanDigest, &acceptor)
+		var acceptor, planStatus string
+		err := tx.QueryRow(ctx, `SELECT digest, spec_json->>'acceptor', status FROM bean_v2_plans WHERE project_id=$1 AND revision=$2`,
+			projectID, request.Revision).Scan(&receipt.PlanDigest, &acceptor, &planStatus)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return domain.Stale
 		}
 		if err != nil {
 			return err
+		}
+		if planStatus == "draft" {
+			return domain.Stale
 		}
 		var status string
 		var dependencies []string
@@ -46,7 +49,7 @@ func (s *Store) DelegateWorkflowRun(ctx context.Context, actor, projectID string
 			WHERE project_id=$1 AND plan_revision=$2 AND issue_key=$3 FOR UPDATE`,
 			projectID, request.Revision, request.IssueKey).Scan(&receipt.IssueID, &status, &dependencies)
 		if errors.Is(err, pgx.ErrNoRows) {
-			if receipt.PlanDigest != request.Digest {
+			if planStatus != "approved" || receipt.PlanDigest != request.Digest {
 				return domain.Stale
 			}
 			return domain.Missing
@@ -69,7 +72,8 @@ func (s *Store) DelegateWorkflowRun(ctx context.Context, actor, projectID string
 			}
 			return nil
 		}
-		if receipt.PlanDigest != request.Digest {
+		// An archived receipt grants no execution authority. Only a current plan can queue a new Run.
+		if planStatus != "approved" || receipt.PlanDigest != request.Digest {
 			return domain.Stale
 		}
 		if err == nil || status != "ready" {
