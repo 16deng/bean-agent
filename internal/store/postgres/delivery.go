@@ -65,7 +65,7 @@ func (s *Store) RequestRun(ctx context.Context, sel domain.Selection, actor stri
 			return e
 		}
 		var uncertain bool
-		if e = tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM bean_runs WHERE revision=$1 AND state='needs_check')", sel.Revision).Scan(&uncertain); e != nil {
+		if e = tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM bean_runs WHERE revision=$1 AND state IN ('needs_check','retry_ready'))", sel.Revision).Scan(&uncertain); e != nil {
 			return e
 		}
 		if uncertain {
@@ -249,7 +249,12 @@ func (s *Store) complete(ctx context.Context, id int, candidate []byte, attempt 
 	return v.Delivery, e
 }
 func (s *Store) Inspect(ctx context.Context, id int, host *project.Host) (domain.Inspection, error) {
-	v, e := lookup(ctx, s.Pool, id)
+	tx, e := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if e != nil {
+		return domain.Inspection{}, e
+	}
+	defer tx.Rollback(ctx)
+	v, e := lookup(ctx, tx, id)
 	if e != nil {
 		return v.Inspection, e
 	}
@@ -265,7 +270,22 @@ func (s *Store) Inspect(ctx context.Context, id int, host *project.Host) (domain
 			v.File = b
 		}
 	}
-	return v.Inspection, nil
+	rows, e := tx.Query(ctx, "SELECT "+checkColumns+" FROM bean_retry_checks WHERE run_id=$1 ORDER BY id", id)
+	if e != nil {
+		return v.Inspection, e
+	}
+	defer rows.Close()
+	for rows.Next() {
+		c, err := readCheck(rows)
+		if err != nil {
+			return v.Inspection, err
+		}
+		v.RetryChecks = append(v.RetryChecks, c)
+	}
+	if e = rows.Err(); e != nil {
+		return v.Inspection, e
+	}
+	return v.Inspection, tx.Commit(ctx)
 }
 func (s *Store) Inbox(ctx context.Context) ([]int, error) {
 	rows, e := s.Pool.Query(ctx, "SELECT id FROM bean_runs ORDER BY id")
