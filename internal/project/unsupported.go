@@ -12,13 +12,16 @@ type Host struct{}
 
 func (h *Host) Identity() string { return "" }
 
-func Open(string) (*Host, error)                       { return nil, domain.Unavailable }
-func (h *Host) Close() error                           { return nil }
-func (h *Host) Read(string) ([]byte, error)            { return nil, domain.Unavailable }
-func (h *Host) Publish(string, []byte) error           { return domain.Unavailable }
-func (h *Host) PublishCheckpoint(string, []byte) error { return domain.Unavailable }
-func (h *Host) RemoveCopy(string, []byte) error        { return domain.Unavailable }
-func (h *Host) SaveCopy(string, []byte) error          { return domain.Unavailable }
+func Open(string) (*Host, error)                                { return nil, domain.Unavailable }
+func (h *Host) Close() error                                    { return nil }
+func (h *Host) Read(string) ([]byte, error)                     { return nil, domain.Unavailable }
+func (h *Host) Publish(string, []byte) error                    { return domain.Unavailable }
+func (h *Host) PublishCheckpoint(string, []byte) error          { return domain.Unavailable }
+func (h *Host) RemoveCopy(string, []byte) error                 { return domain.Unavailable }
+func (h *Host) SaveCopy(string, []byte) error                   { return domain.Unavailable }
+func (h *Host) SaveWorkflowCopy(string, []byte) error           { return domain.Unavailable }
+func (h *Host) ReadWorkflowCopy(string, string) ([]byte, error) { return nil, domain.Unavailable }
+func (h *Host) RemoveWorkflowCopy(string, []byte) error         { return domain.Unavailable }
 
 func RegisterRepository(context.Context, string, string, string, Registry) (domain.Project, error) {
 	return domain.Project{}, domain.Unavailable
