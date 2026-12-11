@@ -46,20 +46,22 @@ func TestProjectMarkdownPrepareCuration(t *testing.T) {
 		return receipt
 	}
 	first := appendNote("observed-bounds", "# Findings\r\n\r\nUse a half-open interval.\r\n\tRetain <example>\x00as text.\r\n\r\nFULL_RECORD_TAIL\r\n")
-	second := appendNote("title-only", "# 账本边界\u2029")
+	second := appendNote("title-only", "# 账本边界 👩‍💻\u2029")
+	third := appendNote("invisible-summary", "# 保留标题\n\n\uFEFF\x00\n")
 	selected := func(n domain.WorkNoteRef) domain.WorkNoteSelection {
 		return domain.WorkNoteSelection{Issue: n.Issue, ID: n.ID, Digest: n.Digest}
 	}
-	req := domain.ProjectMarkdownPreparation{Title: "月报 [摘录] <notes>", Sources: []domain.WorkNoteSelection{selected(first), selected(second)}}
+	req := domain.ProjectMarkdownPreparation{Title: "月报 [摘录] <notes>", Sources: []domain.WorkNoteSelection{selected(first), selected(second), selected(third)}}
 	prepared, err := main.PrepareProjectMarkdown(ctx, req)
-	if err != nil || !slices.Equal(prepared.Sources, []domain.WorkNoteRef{first, second}) {
+	if err != nil || !slices.Equal(prepared.Sources, []domain.WorkNoteRef{first, second, third}) {
 		t.Fatal("incorrect prepared sources", prepared.Sources, err)
 	}
 	text := string(prepared.Content)
 	for _, want := range []string{
 		"# 月报 \\[摘录\\] \\<notes\\>\n\n",
 		"    Note 1. Use a half-open interval. Retain <example> as text.\n",
-		"    Note 2. # 账本边界\n",
+		"    Note 2. # 账本边界 👩‍💻\n",
+		"    Note 3. # 保留标题\n",
 		"\n## Sources\n\n",
 		fmt.Sprintf("Note 1 · Issue %d · Run %d · Attempt `%s` · Work note %d · SHA-256 `%s`", first.Issue, first.Run, first.Attempt, first.ID, first.Digest),
 		fmt.Sprintf("Work note %d · SHA-256 `%s`", second.ID, second.Digest),
@@ -73,6 +75,11 @@ func TestProjectMarkdownPrepareCuration(t *testing.T) {
 	}
 	if _, err := worker.PrepareProjectMarkdown(ctx, req); !errors.Is(err, domain.Denied) {
 		t.Fatal("worker could prepare project knowledge", err)
+	}
+	invisibleTitle := req
+	invisibleTitle.Title = "\uFEFF"
+	if _, err := main.PrepareProjectMarkdown(ctx, invisibleTitle); !errors.Is(err, domain.Invalid) {
+		t.Fatal("prepare accepted an invisible title", err)
 	}
 	bad := req
 	bad.Sources = slices.Clone(req.Sources)

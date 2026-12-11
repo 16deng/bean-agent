@@ -13,7 +13,7 @@ type ProjectMarkdownPreparation struct {
 }
 
 func (r ProjectMarkdownPreparation) Validate() error {
-	if len(r.Title) > 256 || !utf8.ValidString(r.Title) || strings.TrimSpace(r.Title) == "" || strings.IndexFunc(r.Title, func(r rune) bool {
+	if len(r.Title) > 256 || !utf8.ValidString(r.Title) || !readableMarkdownText(r.Title) || strings.IndexFunc(r.Title, func(r rune) bool {
 		return unicode.IsControl(r) || r == '\u2028' || r == '\u2029'
 	}) >= 0 {
 		return Invalid
@@ -101,9 +101,15 @@ func workNoteExcerpt(note WorkNote) (string, error) {
 		text := strings.Join(strings.FieldsFunc(layer.Text, func(r rune) bool {
 			return unicode.IsSpace(r) || unicode.IsControl(r)
 		}), " ")
-		if text != "" {
+		if readableMarkdownText(text) {
 			return text, nil
 		}
 	}
 	return "No readable excerpt", nil
+}
+
+func readableMarkdownText(text string) bool {
+	return strings.IndexFunc(text, func(r rune) bool {
+		return unicode.IsGraphic(r) && !unicode.IsSpace(r)
+	}) >= 0
 }
