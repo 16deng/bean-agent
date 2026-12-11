@@ -26,8 +26,6 @@ def read_until(fd, expected, initial=b""):
 
 master, slave = pty.openpty()
 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 90, 0, 0))
-# Set and read back the initial attributes before comparing the restored PTY.
-termios.tcsetattr(slave, termios.TCSANOW, termios.tcgetattr(slave))
 original = termios.tcgetattr(slave)
 trigger, signal = os.pipe()
 process = subprocess.Popen(
@@ -50,6 +48,11 @@ try:
         os.write(master, "接着写\r".encode())
     stdout, _ = process.communicate(timeout=10)
     assert process.returncode == 0, stdout
+    # Darwin sets PENDIN when switching back to canonical input. Exercise the
+    # next shell line (including erase) so the kernel processes pending input.
+    os.write(master, b"shellx" + original[6][termios.VERASE] + b" ok\n")
+    assert select.select([slave], [], [], 5)[0], "no canonical input after exit"
+    assert os.read(slave, 128) == b"shell ok\n", "canonical editing did not resume"
     restored = termios.tcgetattr(slave)
     assert restored == original, (original, restored)
 finally:
