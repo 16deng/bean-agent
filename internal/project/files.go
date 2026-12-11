@@ -75,20 +75,25 @@ func (h *Host) parent(path string, create bool) (*os.File, string, error) {
 	}
 	return dir, parts[len(parts)-1], nil
 }
-func read(dir *os.File, name string) ([]byte, error) {
+func openReport(dir *os.File, name string) (*os.File, unix.Stat_t, error) {
+	var st unix.Stat_t
 	fd, e := unix.Openat(int(dir.Fd()), name, unix.O_NOFOLLOW|unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if e != nil {
-		return nil, e
+		return nil, st, e
 	}
 	f := os.NewFile(uintptr(fd), "report")
-	defer f.Close()
-	var st unix.Stat_t
 	if e = unix.Fstat(fd, &st); e != nil {
-		return nil, e
+		_ = f.Close()
+		return nil, st, e
 	}
 	if st.Mode&unix.S_IFMT != unix.S_IFREG || st.Nlink != 1 {
-		return nil, domain.Denied
+		_ = f.Close()
+		return nil, st, domain.Denied
 	}
+	return f, st, nil
+}
+
+func readReport(f *os.File) ([]byte, error) {
 	b, e := io.ReadAll(io.LimitReader(f, domain.MaxReport+1))
 	if e != nil {
 		return nil, e
@@ -97,6 +102,15 @@ func read(dir *os.File, name string) ([]byte, error) {
 		return nil, domain.Invalid
 	}
 	return b, nil
+}
+
+func read(dir *os.File, name string) ([]byte, error) {
+	f, _, err := openReport(dir, name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return readReport(f)
 }
 func (h *Host) Read(path string) ([]byte, error) {
 	dir, name, e := h.parent(path, false)
@@ -310,11 +324,37 @@ func (h *Host) publish(path string, b []byte, private bool) error {
 		}
 		cleanup = false
 	}
-	if e = dir.Sync(); e != nil {
-		return e
+	return confirmPublication(dir, name, b)
+}
+
+// Confirm durability of the inode at the published name, including when
+// recovery found a byte-identical file already there.
+func confirmPublication(dir *os.File, name string, content []byte) error {
+	f, before, err := openReport(dir, name)
+	if err != nil {
+		return domain.Pending
 	}
-	got, e := read(dir, name)
-	if e != nil || !bytes.Equal(got, b) {
+	defer f.Close()
+	got, err := readReport(f)
+	if err != nil || !bytes.Equal(got, content) {
+		return domain.Pending
+	}
+	if err = f.Sync(); err != nil {
+		return err
+	}
+	if err = dir.Sync(); err != nil {
+		return err
+	}
+	current, after, err := openReport(dir, name)
+	if err != nil {
+		return domain.Pending
+	}
+	defer current.Close()
+	if before.Dev != after.Dev || before.Ino != after.Ino {
+		return domain.Pending
+	}
+	got, err = readReport(current)
+	if err != nil || !bytes.Equal(got, content) {
 		return domain.Pending
 	}
 	return nil
