@@ -15,6 +15,20 @@ Keep each save receipt as evidence and as the selector for that immutable versio
 
 Run `sh scripts/test-postgres.sh go test -race -count=1 -v -run TestProjectMarkdown ./cmd/bean` to verify exact versions, restart, concurrent saves, and isolation. The fixture uses separate PostgreSQL schemas, project roots, and local service processes.
 
+## Find a note
+
+Use `bean knowledge search` to list note receipts or pass a keyword to match a literal substring in the alias or saved Markdown. Search uses the latest visible version of each alias, and matches the exact UTF-8 bytes of the keyword. The owner searches the current versions of all notes in the bound project. The current main searches versions already shared in owner-approved plans. A newer, unshared version stays private even when it has the same bytes as a shared version.
+
+The result contains only aliases, version numbers, and SHA-256 digests. Each page contains up to 32 receipts in alias order. When the result contains `next_after`, pass that alias with the same keyword to continue. For an unfiltered listing, pass an empty keyword when continuing.
+
+```sh
+bean knowledge search '部署'
+bean knowledge search '部署' "$NEXT_AFTER"
+bean knowledge search '' "$NEXT_AFTER"
+```
+
+For Markdown that meets the task note rules below, use a returned receipt with `draft-code --knowledge-version` to select the exact version. Search pages reflect the library as each page is read. A receipt continues to identify its immutable version after a newer version is saved.
+
 ## Use a saved version in a coding task
 
 As the owner, list the versions of a named note, inspect the desired bytes with `knowledge read`, and select its receipt when drafting. Saving a later version leaves the earlier draft, approval, and running task pinned to the selected bytes.
@@ -31,7 +45,7 @@ Use the note digest from the history entry as `NOTE_SHA`. The draft returns the 
 
 `knowledge_source` on the plan, delivery inspection, and claim identifies the project Markdown alias, version, and byte digest. The approval selects the plan revision and its existing scope digest, which includes the note's content digest. The worker sees the source reference and reads content through the running attempt's budgeted knowledge tool. Replacing the active approval retires the old attempt's read grant. Use `knowledge-open REV NOTE_SHA` as owner or main to reopen an approved historical snapshot. Existing inline notes retain their previous scope digests and have no project Markdown source.
 
-The owner can select any exact version saved in this bound project. The main coordinator can explicitly reuse an exact source already shared through an owner-approved plan. Another alias or version requires its own selection, even if it contains the same bytes. The knowledge library and its history are available only to the owner.
+The owner can read the full library and history and select any saved version that meets the task note rules. The main coordinator can discover and explicitly reuse exact sources already shared through owner-approved plans. Another alias or version requires its own selection, even if it contains the same bytes.
 
 After restarting the service, an existing authorized running attempt can read its original note. The separate `resume-code` launcher for a checked replacement attempt currently accepts plain coding plans only.
 

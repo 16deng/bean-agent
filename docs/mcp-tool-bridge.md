@@ -19,6 +19,7 @@
 - `bean_inbox` 列出当前身份可见的原讨论 Run。
 - `bean_get_run` 按 `run_id` 读取当前状态及可用交付。结果与 `bean delivery RUN` 使用同一个控制端入口。
 - `bean_events` 分页读取原讨论的事件标识。首次传入字符串 `"0"` 作为 `after`，之后保存并原样使用上一页 `next_after`。游标、水位及事件序号都使用十进制字符串。`more_events` 为 `true` 时继续翻页。交付事件中的 `run_id` 可以传给 `bean_get_run`。事件页只含标识和类型。
+- `bean_knowledge_search` 检索本项目可见笔记的版本回执。传入可选的 `query` 做字面匹配，翻页时用 `after` 传上一页的 `next_after`。当前主会话只会找到 owner 在获批方案中共享过的版本。符合任务笔记规则的版本可以用返回的回执显式选入任务。[项目知识用法](project-markdown.md#find-a-note)
 
 先从 BeanAgent 审批确切的计划版本，再让已接入的 CLI 派工。派工是异步的，结果由工作机会话完成后在原讨论读取。工作机执行和签收仍使用已有入口。
 
