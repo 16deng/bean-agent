@@ -52,6 +52,7 @@ func NewWithFollowObserver(s *postgres.Store, owner, main, worker string, host *
 	h.registerProjects(mux)
 	h.registerWorkflowPlans(mux)
 	h.registerWorkflowRuns(mux)
+	mux.HandleFunc("GET /v2/projects/{project_id}/deliveries/{delivery_id}", h.auth(http.StatusOK, h.workflowDelivery))
 	mux.HandleFunc("POST /v1/pairings", h.auth(201, h.pairDevice))
 	mux.HandleFunc("POST /v1/pairings/redeem", h.redeemDevice)
 	mux.HandleFunc("POST /v1/devices/{id}/revoke", h.auth(200, h.revokeDevice))
