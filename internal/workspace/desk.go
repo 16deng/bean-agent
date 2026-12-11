@@ -33,9 +33,15 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 		return err
 	}
 	ctx, cancel := context.WithCancel(parent)
+	var send *discussionSend
 	runner := make(chan error, 1)
 	go func() { runner <- s.run(ctx, false) }()
-	defer cancel()
+	defer func() {
+		cancel()
+		if send != nil {
+			<-send.finished
+		}
+	}()
 	fd := int(input.Fd())
 	mode, err := term.MakeRaw(fd)
 	if err != nil {
@@ -61,7 +67,6 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 		}()
 	}
 	var composer *discussionComposer
-	var send *discussionSend
 	var received <-chan struct{}
 	var finished <-chan discussionSendResult
 	clearSentDraft := func() error {

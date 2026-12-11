@@ -1,6 +1,7 @@
 """Exercise the native app-server protocol through a Linux BeanAgent PTY."""
 
 import json
+import os
 import runpy
 import subprocess
 import sys
@@ -13,6 +14,7 @@ terminal, await_json = composer["terminal"], composer["await_json"]
 
 APP_SERVER = r'''
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -55,7 +57,7 @@ for line in sys.stdin:
         request = json.loads(params["input"][0]["text"])
         body = request["discussion"][-1]["text"]
         success = body == FIRST
-        assert success or body == SECOND
+        assert success or body in (SECOND, LEAVE)
         with (ROOT / "requests.jsonl").open("a", encoding="utf-8") as log:
             log.write(json.dumps(body, ensure_ascii=False) + "\n")
         emit(id=packet["id"], result={"turn": {"id": "fixture-turn"}})
@@ -69,10 +71,14 @@ for line in sys.stdin:
             wait(ROOT / "finish")
             event("item/completed", item={"id": "message", "type": "agentMessage", "text": FINAL})
             event("turn/completed", turn={"id": "fixture-turn", "status": "completed"})
-        else:
+        elif body == SECOND:
             event("item/agentMessage/delta", itemId="message", delta="中断片段")
             wait(ROOT / "fail")
             event("turn/completed", turn={"id": "fixture-turn", "status": "failed"})
+        else:
+            (ROOT / "active.pid").write_text(str(os.getpid()))
+            event("item/agentMessage/delta", itemId="message", delta="退出前的片段")
+            wait(ROOT / "never-finish")
 '''
 
 
@@ -80,10 +86,11 @@ def run(binary, root, columns):
     first = "请打开增量"
     second = "并发草稿e\u0301\n下一行"
     final = "完整回复\n首段e\u0301和后续正文。"
+    quit_early = "回复期间退出"
     env = {
         "HOME": str(root / "home"), "CODEX_HOME": str(root / "codex"),
         "XDG_CACHE_HOME": str(root / "cache"), "PATH": "/usr/bin:/bin",
-        "LANG": "C.UTF-8", "TERM": "xterm",
+        "TMPDIR": str(root), "LANG": "C.UTF-8", "TERM": "xterm",
     }
     for key in ("HOME", "CODEX_HOME", "XDG_CACHE_HOME"):
         Path(env[key]).mkdir()
@@ -92,6 +99,7 @@ def run(binary, root, columns):
     peer.write_text(
         "#!/usr/bin/python3\nfrom pathlib import Path\n"
         + f"ROOT = Path({str(root)!r})\nFIRST = {first!r}\nSECOND = {second!r}\nFINAL = {final!r}\n"
+        + f"LEAVE = {quit_early!r}\n"
         + APP_SERVER
     )
     peer.chmod(0o700)
@@ -146,10 +154,27 @@ def run(binary, root, columns):
     assert [json.loads(line) for line in (root / "requests.jsonl").read_text().splitlines()] == [first, second]
     for suppressed in (b"hidden fixture command", b"unrelated text", b"\x1b[31m"):
         assert suppressed not in transcript
+    with terminal([binary], env, columns, repo) as (_, expect, send, leave):
+        expect("Talk to lead")
+        send(b"\r")
+        expect("Ctrl+J Newline")
+        send(quit_early + "\r")
+        expect("退出前的片段")
+        pid = int((root / "active.pid").read_text())
+        leave()
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        pass
+    else:
+        raise AssertionError("app server outlived its frontend")
+    assert not list((Path(env["XDG_CACHE_HOME"]) / "bean-agent").glob("codex-*"))
+    assert not list(root.glob("bean-agent-call-*"))
+    assert [row["text"] for row in json.loads(history.read_text())["discussion"]] == [first, final, second, quit_early]
 
 
 if __name__ == "__main__":
     for columns in (40, 80):
         with tempfile.TemporaryDirectory(prefix="bean-native-stream-") as temp:
             run(Path(sys.argv[1]).resolve(), Path(temp), columns)
-    print("PASS: native delta before completion, responsive editor, sanitized preview, exact history and failed turn at 40 and 80 columns")
+    print("PASS: native delta, responsive editor, exact history, failed turn, and frontend cleanup at 40 and 80 columns")
