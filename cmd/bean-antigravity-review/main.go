@@ -28,6 +28,8 @@ var (
 	modelSlug     = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
 	errUsage      = errors.New("usage: bean-antigravity-review --agy /absolute/path/to/agy [--model MODEL]")
 	errEventLimit = errors.New("Antigravity event stream exceeds 8 MiB")
+	cliEnvNames   = []string{"PATH", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "SystemRoot",
+		"WINDIR", "TEMP", "TMP", "TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "LANG", "LC_ALL"}
 )
 
 func main() {
@@ -103,9 +105,8 @@ func run(parent context.Context, args []string, input io.Reader, output io.Write
 }
 
 func cliEnv() []string {
-	env := []string{} // A nil Cmd.Env would inherit unrelated credentials.
-	for _, name := range []string{"PATH", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "SystemRoot",
-		"WINDIR", "TEMP", "TMP", "TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "LANG", "LC_ALL"} {
+	env := make([]string, 0, len(cliEnvNames)) // A nil Cmd.Env would inherit unrelated credentials.
+	for _, name := range cliEnvNames {
 		if value, ok := os.LookupEnv(name); ok {
 			env = append(env, name+"="+value)
 		}

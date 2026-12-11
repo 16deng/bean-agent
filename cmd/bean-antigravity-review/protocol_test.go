@@ -48,7 +48,6 @@ func TestAntigravityReviewCommand(t *testing.T) {
 		model, stdin, wantError string
 	}{
 		{"fixture-ok", fixtureRequest, ""},
-		{"fixture-key-only-env", fixtureRequest, ""},
 		{"fixture-exit", fixtureRequest, "Antigravity did not exit successfully"},
 		{"fixture-tool", fixtureRequest, errTool.Error()},
 		{"fixture-mismatch", fixtureRequest, errDecision.Error()},
@@ -60,10 +59,8 @@ func TestAntigravityReviewCommand(t *testing.T) {
 			temp := t.TempDir()
 			cmd := exec.CommandContext(t.Context(), adapter, "--agy", agy, "--model", tc.model)
 			cmd.Dir = t.TempDir()
-			cmd.Env = []string{"OPENAI_API_KEY=synthetic-openai-key", "GEMINI_API_KEY=synthetic-google-key", "CODEBUDDY_API_KEY=synthetic-codebuddy-key"}
-			if tc.model != "fixture-key-only-env" {
-				cmd.Env = append(cmd.Env, "TMPDIR="+temp, "TMP="+temp, "TEMP="+temp)
-			}
+			cmd.Env = []string{"TMPDIR=" + temp, "TMP=" + temp, "TEMP=" + temp,
+				"OPENAI_API_KEY=synthetic-openai-key", "GEMINI_API_KEY=synthetic-google-key", "CODEBUDDY_API_KEY=synthetic-codebuddy-key"}
 			cmd.Stdin = strings.NewReader(tc.stdin)
 			var stderr bytes.Buffer
 			cmd.Stderr = &stderr
@@ -84,6 +81,19 @@ func TestAntigravityReviewCommand(t *testing.T) {
 				t.Fatalf("adapter did not clean its private directory: %v (%d entries)", err, len(files))
 			}
 		})
+	}
+}
+
+func TestAntigravityReviewKeyOnlyEnv(t *testing.T) {
+	for _, name := range cliEnvNames {
+		t.Setenv(name, "synthetic-setting")
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("OPENAI_API_KEY", "synthetic-openai-key")
+	if env := cliEnv(); env == nil || len(env) != 0 {
+		t.Fatal("credentials-only environment must produce an explicit empty child environment")
 	}
 }
 
