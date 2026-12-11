@@ -172,22 +172,27 @@ func prepareGitWorktree(root, commit, parent string, selection *GitWorktreeFile,
 // Use system Git with no inherited Git environment. For standalone apply,
 // ceiling is the checkout itself and dir is its sole selected subdirectory.
 func gitWTRun(dir, ceiling string, input []byte, args ...string) ([]byte, error) {
-	flags := []string{"--no-replace-objects", "--no-lazy-fetch",
+	flags := []string{"--no-replace-objects",
 		"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
 		"-c", "core.untrackedCache=false", "-c", "gc.auto=0",
 		"-c", "maintenance.auto=false", "-c", "submodule.recurse=false",
 		"-c", "protocol.allow=never", "-c", "core.attributesFile=/dev/null",
 		"-c", "apply.ignoreWhitespace=no"}
-	cmd := exec.Command("/usr/bin/git", append(flags, args...)...)
-	cmd.Dir = dir
-	cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "GIT_ATTR_NOSYSTEM=1"}
+	gitArgs := append(flags, args...)
+	cmd := exec.Command("/usr/bin/git", gitArgs...)
+	env := []string{"PATH=/usr/bin:/bin", "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "GIT_ATTR_NOSYSTEM=1", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL="}
 	if ceiling != "" {
 		// Git interprets colons as separators, not as literal path bytes.
 		if strings.Contains(ceiling, ":") {
 			return nil, errors.New("checkout path cannot be used as a Git discovery ceiling")
 		}
-		cmd.Env = append(cmd.Env, "GIT_CEILING_DIRECTORIES="+ceiling)
+		// Git apply may recreate a file. Keep the new inode private without
+		// changing the parent process's umask or interpolating arguments.
+		cmd = exec.Command("/bin/sh", append([]string{"-c", "umask 077 && exec /usr/bin/git \"$@\"", "git"}, gitArgs...)...)
+		env = append(env, "GIT_CEILING_DIRECTORIES="+ceiling)
 	}
+	cmd.Dir = dir
+	cmd.Env = env
 	cmd.Stdin = bytes.NewReader(input)
 	out, err := cmd.Output()
 	if err != nil {
