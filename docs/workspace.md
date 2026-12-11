@@ -124,7 +124,7 @@ bean workspace use-model reviewer MODEL_ID
 
 Codex 担任主 Agent 时，Discussion 在完整回复前显示原生文本增量和最近的工具状态。回复期间输入区保持可用，可以编辑下一条草稿，当前回复结束后即可发送。讨论历史保存完整回复。Claude Code 和外部命令按当前适配器返回整段答复，期间显示等待状态。
 
-在 Issue 讨论中按 `i` 打开该任务的输入区。用同样的编辑键和粘贴方式输入，按 Enter 保存到当前 Issue，或按 Ctrl+G 保存草稿并返回。每个 Issue 与主对话各用自己的草稿。形如 `/approve` 的文本在 Issue 里原样记录为评论，`@` 提及沿用评论规则。看到 `Message saved to issue #N` 表示消息已记入该 Issue 的工作台历史。审批仍由主对话的显式命令提交。
+在 Issue 讨论中按 `i` 打开该任务的输入区。用 Tab 缩进，按 Enter 保存到当前 Issue，或按 Ctrl+G 保存草稿并返回。每个 Issue 与主对话各用自己的草稿。形如 `/approve` 的文本在 Issue 里原样记录为评论，`@` 提及沿用评论规则。看到 `Message saved to issue #N` 表示消息已记入该 Issue 的工作台历史。审批仍由主对话的显式命令提交。
 
 也可以通过命令行操作同一工作区。
 
