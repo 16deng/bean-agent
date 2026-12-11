@@ -183,7 +183,7 @@ func (c *discussionComposer) edit(key deskKey) string {
 	return ""
 }
 
-func renderDiscussionComposer(d discussionDraft, main string, history []Discussion, width, height int, notice string, reply []string) string {
+func renderDiscussionComposer(d discussionDraft, main string, history []string, width, height int, notice string, reply []string) string {
 	width, height = max(12, width), max(8, height)
 	lines, row, col := layoutDiscussionDraft(d, width-3)
 	visible := min(4, max(1, (height-4-len(reply))/2))
@@ -191,10 +191,7 @@ func renderDiscussionComposer(d discussionDraft, main string, history []Discussi
 	input := lines[start:min(len(lines), start+visible)]
 	screen := []string{"Discussion", deskLine("Talk to "+main, width)}
 	historySize := max(0, height-len(screen)-len(input)-len(reply)-3)
-	for _, message := range history[max(0, len(history)-historySize):] {
-		firstLine, _, _ := strings.Cut(message.Text, "\n")
-		screen = append(screen, deskLine(message.Role+"  "+firstLine, width))
-	}
+	screen = append(screen, history[max(0, len(history)-historySize):]...)
 	for _, line := range reply {
 		screen = append(screen, deskLine(line, width))
 	}
