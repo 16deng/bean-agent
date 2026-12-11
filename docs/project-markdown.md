@@ -29,6 +29,21 @@ bean knowledge search '' "$NEXT_AFTER"
 
 For Markdown that meets the task note rules below, use a returned receipt with `draft-code --knowledge-version` to select the exact version. Search pages reflect the library as each page is read. A receipt continues to identify its immutable version after a newer version is saved.
 
+## Publish a note from a work record
+
+Use `bean work-note list ISSUE` to choose a receipt and `bean work-note open ISSUE NOTE_ID WORK_SHA256` to inspect the exact record. Prepare the Markdown to keep in the project, then publish it with the owner token. [Read work records](work-notes.md)
+
+```sh
+bean knowledge curate bounds 0 "$ISSUE" "$NOTE_ID" "$WORK_SHA256" < bounds.md
+bean knowledge source bounds 1 "$NOTE_SHA256"
+```
+
+`curate` saves the editor's exact Markdown bytes and records the verified Issue, Run, Attempt, note ID and original SHA-256 in the same transaction. Use the `sha256` from the resulting receipt as `NOTE_SHA256`. The published version uses the same expected-version rule as `save`. If the response was lost, use `source` with the intended version and the digest of the submitted Markdown to verify its origin before sending another request.
+
+The owner can retrieve provenance for each curated version. The current main can retrieve provenance for exact versions already shared by owner-approved plans. `source` returns metadata. Use `work-note open` when an authorized reader needs the original work record. To give a worker the curated Markdown, select its published version in a plan and follow the existing approval path.
+
+Run `sh scripts/test-postgres.sh go test -race -count=1 -v -run '^TestCuratedProjectMarkdownProvenance$' ./cmd/bean` to exercise curation, same-byte versions, independent attempts, restart and the task read grant.
+
 ## Use a saved version in a coding task
 
 As the owner, list the versions of a named note, inspect the desired bytes with `knowledge read`, and select its receipt when drafting. Saving a later version leaves the earlier draft, approval, and running task pinned to the selected bytes.

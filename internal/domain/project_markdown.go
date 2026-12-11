@@ -44,6 +44,30 @@ func (v ProjectMarkdownReceipt) Validate() error {
 	return nil
 }
 
+type ProjectMarkdownCuration struct {
+	ProjectMarkdownSave
+	Source WorkNoteSelection `json:"source"`
+}
+
+func (v ProjectMarkdownCuration) Validate(alias string) error {
+	if err := v.ProjectMarkdownSave.Validate(alias); err != nil {
+		return err
+	}
+	return v.Source.Validate()
+}
+
+type CuratedProjectMarkdown struct {
+	ProjectMarkdownReceipt
+	Source WorkNoteRef `json:"source"`
+}
+
+func (v CuratedProjectMarkdown) Validate() error {
+	if err := v.ProjectMarkdownReceipt.Validate(); err != nil {
+		return err
+	}
+	return v.Source.Validate()
+}
+
 type ProjectMarkdown struct {
 	ProjectMarkdownReceipt
 	Content []byte `json:"content"`

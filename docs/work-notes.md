@@ -15,4 +15,4 @@ bean work-note list ISSUE
 bean work-note open ISSUE NOTE_ID SHA256
 ```
 
-The record stays attached to its original attempt after restart or main-session handoff. Work notes live in the bound project's database and provide a source for later knowledge curation.
+The record stays attached to its original attempt after restart or main-session handoff. The owner can publish edited Markdown in the project library and keep the exact work record as its source. [Publish a note from a work record](project-markdown.md#publish-a-note-from-a-work-record)
