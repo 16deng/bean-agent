@@ -18,12 +18,13 @@ import (
 	"github.com/16deng/bean-agent/internal/control"
 	"github.com/16deng/bean-agent/internal/domain"
 	fixed "github.com/16deng/bean-agent/internal/fixture"
+	"github.com/16deng/bean-agent/internal/outbox"
 	"github.com/16deng/bean-agent/internal/project"
 	"github.com/16deng/bean-agent/internal/store/postgres"
 	"github.com/16deng/bean-agent/internal/terminal"
 )
 
-const usage = "bean shell | serve | draft TITLE main|owner [version] | draft-code main|owner [--knowledge-stdin] | show REV | approve REV SHA256 | live-code REV SHA256 [--scripted] | comment TEXT | delegate REV SHA256 [--key KEY] | status | comments | native-sessions [LAUNCH_ID] | inbox | delivery RUN | open RUN | knowledge-open REV SHA256 | export RUN ISSUE ATTEMPT REV SHA256 OUTDIR | accept RUN SHA256 | publish RUN | fixture-main REV SHA256 | fixture-worker RUN"
+const usage = "bean shell | serve | draft TITLE main|owner [version] | draft-code main|owner [--knowledge-stdin] | show REV | approve REV SHA256 | live-code REV SHA256 [--scripted] | comment TEXT | delegate REV SHA256 [--key KEY] | status | desk | comments | native-sessions [LAUNCH_ID] | inbox | delivery RUN | conflicts RUN | conflict RUN ATTEMPT SHA256 | open RUN | knowledge-open REV SHA256 | export RUN ISSUE ATTEMPT REV SHA256 OUTDIR | accept RUN SHA256 | publish RUN | fixture-main REV SHA256 | fixture-worker RUN"
 
 func main() {
 	if e := run(os.Args[1:]); e != nil {
@@ -44,7 +45,7 @@ func address() (string, error) {
 }
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New(usage)
+		return errors.New(clientUsage)
 	}
 	if args[0] == "shell" {
 		if len(args) != 1 {
@@ -64,6 +65,24 @@ func run(args []string) error {
 		return errors.New("set BEAN_TOKEN for this client")
 	}
 	c := client.Client{Addr: a, Token: token}
+	if args[0] == "retry-result" && len(args) == 3 {
+		id, err := postgres.Revision(args[1])
+		if err != nil {
+			return err
+		}
+		b, err := outbox.OpenWorker()
+		if err != nil {
+			return err
+		}
+		defer b.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer cancel()
+		v, err := b.Resend(ctx, c, outbox.Key{Run: id, Attempt: args[2]})
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(v)
+	}
 	if args[0] == "live-code" {
 		return liveCode(args, c)
 	}
@@ -104,7 +123,7 @@ func run(args []string) error {
 	}
 	if args[0] == "fixture-main" || args[0] == "fixture-worker" {
 		if len(args) < 2 {
-			return errors.New(usage)
+			return errors.New(clientUsage)
 		}
 		id, e := postgres.Revision(args[1])
 		if e != nil {
@@ -117,7 +136,7 @@ func run(args []string) error {
 		case args[0] == "fixture-worker" && len(args) == 2:
 			d, e = fixed.Worker(ctx, c, id)
 		default:
-			return errors.New(usage)
+			return errors.New(clientUsage)
 		}
 		if e != nil {
 			var fault domain.Fault
@@ -166,6 +185,25 @@ func request(args []string) (string, string, any, error) {
 				s.Output = domain.VersionPath
 			}
 			return "POST", base, s, nil
+		}
+	case "desk":
+		if len(args) == 1 {
+			return "GET", "/v1/threads/ledger/pending-deliveries", nil, nil
+		}
+	case "conflicts", "conflict":
+		if len(args) < 2 {
+			break
+		}
+		id, err := postgres.Revision(args[1])
+		if err != nil {
+			return "", "", nil, err
+		}
+		path := fmt.Sprintf("/v1/threads/ledger/deliveries/%d/conflicts", id)
+		if args[0] == "conflicts" && len(args) == 2 {
+			return "GET", path, nil, nil
+		}
+		if args[0] == "conflict" && len(args) == 4 {
+			return "GET", path + "/" + url.PathEscape(args[2]) + "/" + url.PathEscape(args[3]), nil, nil
 		}
 	case "inbox":
 		if len(args) == 1 {
@@ -228,7 +266,7 @@ func request(args []string) (string, string, any, error) {
 			return "GET", "/v1/threads/ledger", nil, nil
 		}
 	}
-	return "", "", nil, errors.New(usage)
+	return "", "", nil, errors.New(clientUsage)
 }
 func serve(a string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -278,3 +316,5 @@ func serve(a string) error {
 	}
 	return e
 }
+
+const clientUsage = usage + " | retry-result RUN ATTEMPT"
