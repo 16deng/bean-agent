@@ -302,6 +302,9 @@ func (s *Store) publish(ctx context.Context, id int, host *project.Host, attempt
 		case readErr != nil:
 			result = domain.Pending
 		case domain.Hash(current) != v.InputHash:
+			if e := s.recordConflict(ctx, tx, v, current); e != nil {
+				return e
+			}
 			result = domain.Changed
 		case v.Spec.Output == domain.VersionPath || v.Spec.Output == coding.OutputPath:
 			dest := fmt.Sprintf("bean-deliveries/run-%d/%s", id, v.Spec.Path)
