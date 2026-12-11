@@ -44,6 +44,10 @@ func (c Client) request(ctx context.Context, method, path string, body any, want
 }
 
 func (c Client) requestWithReplyLimit(ctx context.Context, method, path string, body any, wantStatus int, authorization string, exposeFault bool, status *int, replyLimit int) (json.RawMessage, error) {
+	return c.sendRequest(ctx, method, path, body, wantStatus, authorization, exposeFault, status, replyLimit, true)
+}
+
+func (c Client) sendRequest(ctx context.Context, method, path string, body any, wantStatus int, authorization string, exposeFault bool, status *int, replyLimit int, rewindBody bool) (json.RawMessage, error) {
 	timeout := 10 * time.Second
 	if (method == "POST" || method == "PUT") && strings.HasPrefix(path, "/v1/runs/") && strings.HasSuffix(path, "/complete") {
 		timeout = 160 * time.Second
@@ -59,6 +63,9 @@ func (c Client) requestWithReplyLimit(ctx context.Context, method, path string, 
 	req, e := http.NewRequestWithContext(ctx, method, "http://"+c.Addr+path, &b)
 	if e != nil {
 		return nil, e
+	}
+	if !rewindBody {
+		req.GetBody = nil
 	}
 	if authorization != "" {
 		req.Header.Set("Authorization", authorization)

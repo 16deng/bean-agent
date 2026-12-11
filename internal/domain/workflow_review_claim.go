@@ -4,13 +4,25 @@ import "math"
 
 // WorkflowReviewClaimRequest selects a review attempt and its exact delivery.
 type WorkflowReviewClaimRequest struct {
-	RunID          string
-	Attempt        int
-	Revision       int
-	Digest         string
-	Harness        string
-	DeliveryID     string
-	DeliveryDigest string
+	RunID          string `json:"-"`
+	Attempt        int    `json:"-"`
+	Revision       int    `json:"revision"`
+	Digest         string `json:"digest"`
+	Harness        string `json:"harness"`
+	DeliveryID     string `json:"delivery_id"`
+	DeliveryDigest string `json:"delivery_digest"`
+}
+
+func (r *WorkflowReviewClaimRequest) UnmarshalJSON(raw []byte) error {
+	var request WorkflowReviewClaimRequest
+	if err := decodeWorkflowFields(raw, map[string]any{
+		"revision": &request.Revision, "digest": &request.Digest, "harness": &request.Harness,
+		"delivery_id": &request.DeliveryID, "delivery_digest": &request.DeliveryDigest,
+	}); err != nil {
+		return err
+	}
+	*r = request
+	return nil
 }
 
 func (r WorkflowReviewClaimRequest) Validate() error {
