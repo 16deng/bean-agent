@@ -478,7 +478,7 @@ func (s *Session) runTurn(ctx context.Context, text string, handle Handler, obse
 			}
 			var value any
 			var err error
-			if a.ThreadID == s.ID && a.TurnID == t.Turn.ID {
+			if !s.nativeThread && handle != nil && a.ThreadID == s.ID && a.TurnID == t.Turn.ID {
 				value, err = handle(ctx, a.Tool, a.Arguments)
 			} else {
 				err = errors.New("scope_denied")

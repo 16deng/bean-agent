@@ -19,10 +19,8 @@ func lockNativeHome(dir string, create bool) (release func(), err error) {
 	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
 		return nil, errors.New("persistent Codex state needs an absolute private directory")
 	}
-	parent := filepath.Dir(dir)
-	actual, err := filepath.EvalSymlinks(parent)
-	if err != nil || actual != parent {
-		return nil, errors.New("persistent Codex state needs a canonical parent directory")
+	if !protectedNativeParent(filepath.Dir(dir)) {
+		return nil, errors.New("persistent Codex state needs protected parent directories")
 	}
 	if create {
 		if err = os.Mkdir(dir, 0700); err != nil && !errors.Is(err, os.ErrExist) {
@@ -55,6 +53,20 @@ func lockNativeHome(dir string, create bool) (release func(), err error) {
 		return nil, err
 	}
 	return unlock, nil
+}
+
+func protectedNativeParent(path string) bool {
+	// Check the root first so each subsequent name is anchored by a protected
+	// directory. The namespace root has no replaceable parent entry. Sticky
+	// directories such as /tmp protect entries owned by the caller or root.
+	parent := filepath.Dir(path)
+	if parent != path && !protectedNativeParent(parent) {
+		return false
+	}
+	var info unix.Stat_t
+	return unix.Lstat(path, &info) == nil && info.Mode&unix.S_IFMT == unix.S_IFDIR &&
+		(path == "/" || info.Uid == 0 || int(info.Uid) == os.Geteuid()) &&
+		(info.Mode&0022 == 0 || info.Mode&unix.S_ISVTX != 0)
 }
 
 func verifyNativeHome(dir string, create bool) error {

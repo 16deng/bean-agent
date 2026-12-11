@@ -4,6 +4,7 @@ package codex
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,13 +20,33 @@ import (
 
 const syntheticProjectKey = "fixture-project-key"
 
+func nativeFixtureDirectory(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if protectedNativeParent(dir) {
+		return dir
+	}
+	// Some user namespaces cannot identify the owner of the system temp
+	// directory. A protected test checkout can host the fixture instead.
+	current, err := os.Getwd()
+	if err != nil || !protectedNativeParent(current) {
+		t.Skip("set TMPDIR to a protected directory for the native thread fixture")
+	}
+	dir, err = os.MkdirTemp(current, ".bean-native-test-")
+	if err != nil {
+		t.Fatalf("create the native thread fixture in the protected checkout: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
 func nativeThreadFixture(t *testing.T) (Options, string) {
 	t.Helper()
 	python, err := exec.LookPath("python3")
 	if err != nil {
 		t.Fatal(err)
 	}
-	root := t.TempDir()
+	root := nativeFixtureDirectory(t)
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(root, "cache"))
 	t.Setenv("CODEX_HOME", filepath.Join(root, "personal"))
 	t.Setenv("OPENAI_API_KEY", syntheticProjectKey)
@@ -274,13 +295,63 @@ func TestPersistentThreadFailsClosedOnMissingOrUnverifiedState(t *testing.T) {
 	}
 }
 
+func TestPersistentThreadRequiresProtectedParents(t *testing.T) {
+	root := nativeFixtureDirectory(t)
+	shared := filepath.Join(root, "shared")
+	parent := filepath.Join(shared, "private")
+	if err := os.MkdirAll(parent, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(shared, 0777); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(parent, "native")
+	if unlock, err := lockNativeHome(path, true); err == nil {
+		unlock()
+		t.Fatal("native Home accepted an unprotected ancestor")
+	}
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("directory was created before its parent was verified: %v", err)
+	}
+}
+
+func TestPersistentThreadDeniesUnexpectedToolCalls(t *testing.T) {
+	var sent bytes.Buffer
+	s := &Session{ID: "thread", Dir: t.TempDir(), nativeThread: true,
+		enc: json.NewEncoder(&sent), rx: make(chan packet, 4)}
+	s.rx <- packet{ID: json.RawMessage("1"), Result: json.RawMessage(`{"turn":{"id":"turn"}}`)}
+	s.rx <- packet{Method: "item/tool/call", ID: json.RawMessage("2"),
+		Params: json.RawMessage(`{"threadId":"thread","turnId":"turn","tool":"fixture","arguments":{}}`)}
+	s.rx <- packet{Method: "turn/completed",
+		Params: json.RawMessage(`{"threadId":"thread","turn":{"id":"turn","status":"completed"}}`)}
+	close(s.rx)
+	if _, err := s.Turn(t.Context(), "fixture", func(context.Context, string, json.RawMessage) (any, error) {
+		t.Fatal("persistent discussion invoked a tool handler")
+		return nil, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	decoder := json.NewDecoder(&sent)
+	var request packet
+	if err := decoder.Decode(&request); err != nil {
+		t.Fatal(err)
+	}
+	var denied struct {
+		ID     int
+		Result struct{ Success *bool }
+	}
+	if err := decoder.Decode(&denied); err != nil || denied.ID != 2 || denied.Result.Success == nil || *denied.Result.Success {
+		t.Fatalf("tool call was not denied: %+v, %v", denied, err)
+	}
+}
+
 // Opt in from a network-disabled test environment. This seeds one synthetic
 // history item locally and does not ask the provider to generate a response.
 func TestPersistentThreadInstalledAppServer(t *testing.T) {
 	if os.Getenv("BEAN_TEST_CODEX_OFFLINE") != "1" {
 		t.Skip("opt in with BEAN_TEST_CODEX_OFFLINE=1 and an installed Codex App Server")
 	}
-	root := t.TempDir()
+	root := nativeFixtureDirectory(t)
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(root, "cache"))
 	t.Setenv("CODEX_HOME", filepath.Join(root, "unused-operator-home"))
 	t.Setenv("OPENAI_API_KEY", syntheticProjectKey)
