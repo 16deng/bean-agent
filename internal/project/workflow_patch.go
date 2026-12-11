@@ -14,10 +14,14 @@ import (
 // WorkflowPatchPaths returns the paths Git would touch in either direction with
 // the normal a/ and b/ prefixes. The reverse scan also exposes rename sources.
 func WorkflowPatchPaths(ctx context.Context, patch string) ([]string, error) {
+	return workflowPatchPaths(ctx, "", patch)
+}
+
+func workflowPatchPaths(ctx context.Context, parent, patch string) ([]string, error) {
 	if patch == "" {
 		return nil, nil
 	}
-	dir, err := os.MkdirTemp("", "bean-patch-paths-")
+	dir, err := os.MkdirTemp(parent, "bean-patch-paths-")
 	if err != nil {
 		return nil, domain.Unavailable
 	}
