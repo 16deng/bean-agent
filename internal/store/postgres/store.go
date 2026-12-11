@@ -58,6 +58,9 @@ func (s *Store) Draft(ctx context.Context, actor string, draft domain.DraftInput
 		return p, err
 	}
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		if err := lockThread(ctx, tx); err != nil {
+			return err
+		}
 		var rev int
 		if e := tx.QueryRow(ctx, "UPDATE bean_thread SET latest=latest+1 RETURNING latest").Scan(&rev); e != nil {
 			return e
@@ -114,8 +117,13 @@ func (s *Store) Approve(ctx context.Context, actor string, sel domain.Selection)
 	return p, err
 }
 func (s *Store) Comment(ctx context.Context, actor, body string) error {
-	_, e := s.Pool.Exec(ctx, "INSERT INTO bean_events(kind,actor,detail) VALUES('comment',$1,$2)", actor, body)
-	return e
+	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		if err := lockThread(ctx, tx); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, "INSERT INTO bean_events(kind,actor,detail) VALUES('comment',$1,$2)", actor, body)
+		return err
+	})
 }
 
 type Summary struct {

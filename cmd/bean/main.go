@@ -24,7 +24,7 @@ import (
 	"github.com/16deng/bean-agent/internal/terminal"
 )
 
-const usage = "bean shell | serve | draft TITLE main|owner [version] | draft-code main|owner [--knowledge-stdin|--review-owner] | show REV | approve REV SHA256 | live-code REV SHA256 [--scripted] | comment TEXT | delegate REV SHA256 [--key KEY] | review-input RUN ATTEMPT SHA | review RUN ATTEMPT SHA VERDICT REASON EVIDENCE | review-status RUN | rework RUN ATTEMPT SHA | review-versions RUN | status | desk | comments | native-sessions [LAUNCH_ID] | inbox | delivery RUN | conflicts RUN | conflict RUN ATTEMPT SHA256 | open RUN | knowledge-open REV SHA256 | export RUN ISSUE ATTEMPT REV SHA256 OUTDIR | accept RUN SHA256 | publish RUN | fixture-main REV SHA256 | fixture-worker RUN"
+const usage = "bean shell | serve | draft TITLE main|owner [version] | draft-code main|owner [--knowledge-stdin|--review-owner] | show REV | approve REV SHA256 | live-code REV SHA256 [--scripted] | main | handoff EPOCH NAME < NEW_TOKEN | comment TEXT | delegate REV SHA256 [--key KEY] | review-input RUN ATTEMPT SHA | review RUN ATTEMPT SHA VERDICT REASON EVIDENCE | review-status RUN | rework RUN ATTEMPT SHA | review-versions RUN | status | desk | comments | native-sessions [LAUNCH_ID] | inbox | delivery RUN | conflicts RUN | conflict RUN ATTEMPT SHA256 | open RUN | knowledge-open REV SHA256 | export RUN ISSUE ATTEMPT REV SHA256 OUTDIR | accept RUN SHA256 | publish RUN | fixture-main REV SHA256 | fixture-worker RUN"
 
 func main() {
 	if e := run(os.Args[1:]); e != nil {
@@ -294,6 +294,25 @@ func request(args []string) (string, string, any, error) {
 		if len(args) == 2 {
 			return "POST", "/v1/threads/ledger/comments", map[string]string{"body": args[1]}, nil
 		}
+	case "main":
+		if len(args) == 1 {
+			return "GET", "/v1/threads/ledger/main", nil, nil
+		}
+	case "handoff":
+		if len(args) == 3 {
+			epoch, err := postgres.Revision(args[1])
+			if err != nil {
+				return "", "", nil, err
+			}
+			if !domain.ValidRequestKey(args[2]) {
+				return "", "", nil, domain.Invalid
+			}
+			digest, err := readHandoffDigest(os.Stdin)
+			if err != nil {
+				return "", "", nil, err
+			}
+			return "POST", "/v1/threads/ledger/main", domain.MainHandoff{ExpectedEpoch: epoch, Name: args[2], Digest: digest}, nil
+		}
 	case "comments":
 		if len(args) == 1 {
 			return "GET", "/v1/threads/ledger/comments", nil, nil
@@ -314,6 +333,32 @@ func request(args []string) (string, string, any, error) {
 	}
 	return "", "", nil, errors.New(clientUsage)
 }
+func readHandoffDigest(r io.Reader) (string, error) {
+	const maxTokenBytes = 1024
+	const maxInputBytes = maxTokenBytes + len("\r\n")
+	// Read one extra byte to distinguish an exact-limit input from a truncated prefix.
+	raw, err := io.ReadAll(io.LimitReader(r, int64(maxInputBytes+1)))
+	if err != nil {
+		return "", err
+	}
+	if len(raw) > maxInputBytes {
+		return "", domain.Invalid
+	}
+	token := string(raw)
+	if strings.HasSuffix(token, "\n") {
+		token = strings.TrimSuffix(strings.TrimSuffix(token, "\n"), "\r")
+	}
+	if len(token) < 32 || len(token) > maxTokenBytes {
+		return "", domain.Invalid
+	}
+	for i := range len(token) {
+		if token[i] <= ' ' || token[i] >= 127 {
+			return "", domain.Invalid
+		}
+	}
+	return domain.Hash([]byte(token)), nil
+}
+
 func serve(a string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
