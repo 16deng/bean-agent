@@ -85,6 +85,14 @@ func TestRD01CurrentProjectCLI(t *testing.T) {
 	wantLocalFailure(repo, "registration is pending", "projects", "--current")
 	write(map[string]any{})
 	wantLocalFailure(repo, "invalid Git project binding", "projects", "--current")
+	write(map[string]string{"project_id": binding.ProjectID, "control_addr": binding.ControlAddr, "initial_commit": binding.InitialCommit})
+	wantLocalFailure(repo, "invalid Git project binding", "projects", "--current")
+	for _, name := range []string{" ", "bad\nname", strings.Repeat("x", 129)} {
+		badName := binding
+		badName.Name = name
+		write(badName)
+		wantLocalFailure(repo, "invalid Git project binding", "projects", "--current")
+	}
 	mismatch := binding
 	mismatch.ControlAddr = "127.0.0.1:1"
 	write(mismatch)
