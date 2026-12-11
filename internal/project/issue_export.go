@@ -48,7 +48,7 @@ type issueExportManifest struct {
 }
 
 // ExportIssueFiles publishes only the verified actual file from an authorized inspection.
-// A nonempty receipt returned with an error identifies an accepted archive whose durability could not be confirmed.
+// A nonempty receipt with an error means directory sync failed but the archive path was revalidated.
 func ExportIssueFiles(parent string, s IssueExportSelection, v domain.Inspection) (IssueExport, error) {
 	var result IssueExport
 	if err := s.Validate(); err != nil {
@@ -156,18 +156,36 @@ func publishIssueExport(h *Host, parent, name string, data []byte, syncDir func(
 		return result, err
 	}
 	tmp = ""
-	if err = compareIssueExport(fd, name, data); err != nil {
+	if err = compareIssueExport(fd, name, data, true); err != nil {
 		return result, err
 	}
+	syncErr := syncDir()
+
+	// Revalidate the path even when sync fails: a partial receipt must also
+	// point to the checked archive. Compare the saved descriptor identity.
+	current, err := Open(parent)
+	if err != nil {
+		return result, fmt.Errorf("output directory path could not be reopened: %w", domain.Changed)
+	}
+	defer current.Close()
+	currentFD := int(current.root.Fd())
+	var binding unix.Stat_t
+	if unix.Fstat(currentFD, &binding) != nil || binding.Dev != directory.Dev || binding.Ino != directory.Ino {
+		return result, fmt.Errorf("output directory path no longer identifies the publication directory: %w", domain.Changed)
+	}
+	if err = compareIssueExport(currentFD, name, data, false); err != nil {
+		return result, fmt.Errorf("archive at receipt path could not be revalidated: %w", err)
+	}
+
 	result = IssueExport{File: filepath.Join(parent, name), Digest: domain.Hash(data)}
-	if err = syncDir(); err != nil {
-		return result, fmt.Errorf("archive visible but durability not confirmed: sync output directory: %w", err)
+	if syncErr != nil {
+		return result, fmt.Errorf("archive visible but durability not confirmed: sync output directory: %w", syncErr)
 	}
 	result.DurabilityConfirmed = true
 	return result, nil
 }
 
-func compareIssueExport(dir int, name string, expected []byte) error {
+func compareIssueExport(dir int, name string, expected []byte, syncFile bool) error {
 	fd, err := unix.Openat(dir, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return domain.Changed
@@ -182,5 +200,8 @@ func compareIssueExport(dir int, name string, expected []byte) error {
 	if err != nil || !bytes.Equal(got, expected) {
 		return domain.Changed
 	}
-	return f.Sync()
+	if syncFile {
+		return f.Sync()
+	}
+	return nil
 }

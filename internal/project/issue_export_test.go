@@ -69,6 +69,47 @@ func TestIssueExportDirectorySyncRetry(t *testing.T) {
 	}
 }
 
+func TestIssueExportDirectoryReplacedDuringSync(t *testing.T) {
+	base := t.TempDir()
+	parent := filepath.Join(base, "output")
+	moved := filepath.Join(base, "original")
+	if err := os.Mkdir(parent, 0700); err != nil {
+		t.Fatal(err)
+	}
+	h, err := Open(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+
+	const name = "archive.zip"
+	data := []byte("deterministic synthetic archive")
+	got, err := publishIssueExport(h, parent, name, data, func() error {
+		// Interleave the rename after publication and before receipt validation.
+		if err := os.Rename(parent, moved); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(parent, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.root.Sync(); err != nil {
+			t.Fatal(err)
+		}
+		return nil
+	})
+	if !errors.Is(err, domain.Changed) || got != (IssueExport{}) {
+		t.Fatalf("replaced directory: got %+v, %v; want no receipt and domain.Changed", got, err)
+	}
+	b, err := os.ReadFile(filepath.Join(moved, name))
+	if err != nil || !bytes.Equal(b, data) {
+		t.Fatalf("original directory does not contain completed archive: %v", err)
+	}
+	entries, err := os.ReadDir(parent)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("replacement directory must remain empty: %v, %v", entries, err)
+	}
+}
+
 func TestIssueExportPrivateUnderStrictUmask(t *testing.T) {
 	parent := t.TempDir()
 	h, err := Open(parent)
