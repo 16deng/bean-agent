@@ -1,0 +1,50 @@
+{
+  "attempt_id": "LQEQ2HQEMGP5P6D3TVC7NFWVW6",
+  "tests": {
+    "before": {
+      "exit": 1,
+      "output": "=== RUN   TestInMonth\n=== RUN   TestInMonth/first_day\n    range_test.go:19: InMonth(31,31,62) = false, want true\n=== RUN   TestInMonth/next_month\n    range_test.go:19: InMonth(62,31,62) = true, want false\n=== RUN   TestInMonth/last_day\n=== RUN   TestInMonth/before\n=== RUN   TestInMonth/inside\n=== RUN   TestInMonth/empty\n=== RUN   TestInMonth/reversed\n=== RUN   TestInMonth/negative_days\n    range_test.go:19: InMonth(-3,-3,2) = false, want true\n--- FAIL: TestInMonth (0.00s)\n    --- FAIL: TestInMonth/first_day (0.00s)\n    --- FAIL: TestInMonth/next_month (0.00s)\n    --- PASS: TestInMonth/last_day (0.00s)\n    --- PASS: TestInMonth/before (0.00s)\n    --- PASS: TestInMonth/inside (0.00s)\n    --- PASS: TestInMonth/empty (0.00s)\n    --- PASS: TestInMonth/reversed (0.00s)\n    --- FAIL: TestInMonth/negative_days (0.00s)\n=== RUN   TestRangeProperties\n    range_test.go:29: range -4..-3, day -4: got false, want true\n--- FAIL: TestRangeProperties (0.00s)\nFAIL\nFAIL\texample.invalid/bean/ledger\t0.002s\nFAIL\n"
+    },
+    "after": {
+      "exit": 0,
+      "output": "=== RUN   TestInMonth\n=== RUN   TestInMonth/first_day\n=== RUN   TestInMonth/next_month\n=== RUN   TestInMonth/last_day\n=== RUN   TestInMonth/before\n=== RUN   TestInMonth/inside\n=== RUN   TestInMonth/empty\n=== RUN   TestInMonth/reversed\n=== RUN   TestInMonth/negative_days\n--- PASS: TestInMonth (0.00s)\n    --- PASS: TestInMonth/first_day (0.00s)\n    --- PASS: TestInMonth/next_month (0.00s)\n    --- PASS: TestInMonth/last_day (0.00s)\n    --- PASS: TestInMonth/before (0.00s)\n    --- PASS: TestInMonth/inside (0.00s)\n    --- PASS: TestInMonth/empty (0.00s)\n    --- PASS: TestInMonth/reversed (0.00s)\n    --- PASS: TestInMonth/negative_days (0.00s)\n=== RUN   TestRangeProperties\n--- PASS: TestRangeProperties (0.00s)\nPASS\nok  \texample.invalid/bean/ledger\t0.002s\n"
+    },
+    "suite_sha256": "0fca1df76b8906ac01fbb1ac7e3b97eb09ebf932d01e9f1ca0c2f14d689a79fd"
+  },
+  "thread_id": "ledger",
+  "run_id": 1,
+  "issue_id": 1,
+  "revision": 1,
+  "run_state": "succeeded",
+  "issue_state": "accepted",
+  "input_sha256": "d13de7b0c3da553bf4d84077e5004f0b3e902c9a17e56f17ebb6e6aa72a552ba",
+  "candidate_sha256": "bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c",
+  "actual_path": "bean-deliveries/run-1/ledger/range.go",
+  "write_state": "written",
+  "accepted_by": "main",
+  "accepted_sha256": "bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c",
+  "retry_checks": [
+    {
+      "run_id": 1,
+      "previous_attempt_id": "VJ2DRSNBXJZW27MKXNZ3BLHWBR",
+      "next_attempt_id": "LQEQ2HQEMGP5P6D3TVC7NFWVW6",
+      "input_sha256": "d13de7b0c3da553bf4d84077e5004f0b3e902c9a17e56f17ebb6e6aa72a552ba",
+      "stopped_evidence": "synthetic worker process 93813 exited without returning a result",
+      "checked_by": "owner",
+      "checked_at": "2026-12-11T08:42:11.743638+08:00"
+    }
+  ],
+  "spec": {
+    "path": "ledger/range.go",
+    "operation": "repair_month_filter",
+    "title": "",
+    "acceptor": "main",
+    "output_path": "bean-deliveries/run-{run_id}/ledger/range.go",
+    "goal": "修复账本月度筛选 InMonth。包含当月第一天，不包含下月第一天。空区间和倒序区间均返回 false。只修改该函数的返回表达式，保留其余源码，运行获准的 Go 回归测试。",
+    "test_suite_sha256": "0fca1df76b8906ac01fbb1ac7e3b97eb09ebf932d01e9f1ca0c2f14d689a79fd",
+    "knowledge_sha256": "e698389cdf093c5685c556efe5775eb129b35e0dd6ddb882b3ed7bf173de3261"
+  },
+  "input": "cGFja2FnZSBsZWRnZXIKCi8vIEluTW9udGggcmVwb3J0cyB3aGV0aGVyIGEgZGF5IGJlbG9uZ3MgdG8gdGhlIGJpbGxpbmcgcGVyaW9kIFtzdGFydCwgbmV4dCkuCmZ1bmMgSW5Nb250aChkYXksIHN0YXJ0LCBuZXh0IGludCkgYm9vbCB7CglyZXR1cm4gZGF5ID4gc3RhcnQgJiYgZGF5IDw9IG5leHQKfQo=",
+  "candidate": "cGFja2FnZSBsZWRnZXIKCi8vIEluTW9udGggcmVwb3J0cyB3aGV0aGVyIGEgZGF5IGJlbG9uZ3MgdG8gdGhlIGJpbGxpbmcgcGVyaW9kIFtzdGFydCwgbmV4dCkuCmZ1bmMgSW5Nb250aChkYXksIHN0YXJ0LCBuZXh0IGludCkgYm9vbCB7CglyZXR1cm4gZGF5ID49IHN0YXJ0ICYmIGRheSA8IG5leHQKfQo=",
+  "actual_file": "cGFja2FnZSBsZWRnZXIKCi8vIEluTW9udGggcmVwb3J0cyB3aGV0aGVyIGEgZGF5IGJlbG9uZ3MgdG8gdGhlIGJpbGxpbmcgcGVyaW9kIFtzdGFydCwgbmV4dCkuCmZ1bmMgSW5Nb250aChkYXksIHN0YXJ0LCBuZXh0IGludCkgYm9vbCB7CglyZXR1cm4gZGF5ID49IHN0YXJ0ICYmIGRheSA8IG5leHQKfQo="
+}

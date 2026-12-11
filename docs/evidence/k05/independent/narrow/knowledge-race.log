@@ -1,0 +1,12 @@
+=== RUN   TestOnlyRunningAttemptReadsPinnedKnowledge
+--- PASS: TestOnlyRunningAttemptReadsPinnedKnowledge (6.34s)
+=== RUN   TestApprovedKnowledgeIsAnExactSnapshot
+--- PASS: TestApprovedKnowledgeIsAnExactSnapshot (4.27s)
+PASS
+ok  	github.com/16deng/bean-agent/cmd/bean	11.626s
+=== RUN   TestKnowledgeRequiresBoundBytes
+--- PASS: TestKnowledgeRequiresBoundBytes (0.02s)
+=== RUN   TestKnowledgeDoesNotForwardArbitraryErrorText
+--- PASS: TestKnowledgeDoesNotForwardArbitraryErrorText (0.00s)
+PASS
+ok  	github.com/16deng/bean-agent/internal/client	1.035s

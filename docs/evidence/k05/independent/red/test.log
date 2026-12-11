@@ -1,0 +1,18 @@
+=== RUN   TestK05CheckedRetryReadsApprovedKnowledgeAndSignsCode
+    k05_joint_knowledge_test.go:146: original attempt before start: HTTP 404 not_found
+    k05_joint_knowledge_test.go:160: original attempt before recorded loss: HTTP 200 run=1 attempt=PADQGHSOCG23R4CZYO4ULOMLZR bytes=63 note_sha256=e698389cdf093c5685c556efe5775eb129b35e0dd6ddb882b3ed7bf173de3261
+    k05_joint_knowledge_test.go:167: lost attempt: HTTP 404 not_found
+    k05_joint_knowledge_test.go:167: old attempt after retry check: HTTP 404 not_found
+    k05_joint_knowledge_test.go:167: reserved replacement before claim: HTTP 404 not_found
+    k05_joint_knowledge_test.go:167: claimed replacement before start: HTTP 404 not_found
+    k05_joint_knowledge_test.go:168: old attempt after replacement start: HTTP 404 not_found
+    k05_joint_knowledge_test.go:169: wrong note digest: HTTP 404 not_found
+    k05_joint_knowledge_test.go:170: other run's running attempt: HTTP 404 not_found
+    k05_joint_knowledge_test.go:171: replacement attempt with other run ID: HTTP 404 not_found
+    k05_joint_knowledge_test.go:172: main on worker knowledge endpoint: HTTP 403 scope_denied
+    k05_joint_knowledge_test.go:173: started replacement in stored retry_running: HTTP 404 not_found
+    k05_joint_knowledge_test.go:173: started replacement in stored retry_running: knowledge read failed: not_found
+--- FAIL: TestK05CheckedRetryReadsApprovedKnowledgeAndSignsCode (0.33s)
+FAIL
+FAIL	github.com/16deng/bean-agent/cmd/bean	0.350s
+FAIL

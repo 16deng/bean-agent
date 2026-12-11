@@ -1,0 +1,2 @@
+* text eol=lf
+testdata/snapshot/knowledge.md -text !eol whitespace=cr-at-eol

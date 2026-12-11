@@ -1,0 +1,24 @@
+=== RUN   TestK05CheckedRetryReadsApprovedKnowledgeAndSignsCode
+    k05_joint_knowledge_test.go:146: original attempt before start: HTTP 404 not_found
+    k05_joint_knowledge_test.go:160: original attempt before recorded loss: HTTP 200 run=1 attempt=VYBAKVPSSVSNJRJYFHJEFB7SZL bytes=63 note_sha256=e698389cdf093c5685c556efe5775eb129b35e0dd6ddb882b3ed7bf173de3261
+    k05_joint_knowledge_test.go:167: lost attempt: HTTP 404 not_found
+    k05_joint_knowledge_test.go:167: old attempt after retry check: HTTP 404 not_found
+    k05_joint_knowledge_test.go:167: reserved replacement before claim: HTTP 404 not_found
+    k05_joint_knowledge_test.go:167: claimed replacement before start: HTTP 404 not_found
+    k05_joint_knowledge_test.go:168: old attempt after replacement start: HTTP 404 not_found
+    k05_joint_knowledge_test.go:169: wrong note digest: HTTP 404 not_found
+    k05_joint_knowledge_test.go:170: other run's running attempt: HTTP 404 not_found
+    k05_joint_knowledge_test.go:171: replacement attempt with other run ID: HTTP 404 not_found
+    k05_joint_knowledge_test.go:172: main on worker knowledge endpoint: HTTP 403 scope_denied
+    k05_joint_knowledge_test.go:173: started replacement in stored retry_running: HTTP 200 run=1 attempt=3NL2N6KQFEKYWRWE5TSHJV6MGG bytes=63 note_sha256=e698389cdf093c5685c556efe5775eb129b35e0dd6ddb882b3ed7bf173de3261
+    k05_joint_knowledge_test.go:184: replacement after completion: HTTP 404 not_found
+    k05_joint_knowledge_test.go:203: lost attempt: HTTP 404 not_found
+    k05_joint_knowledge_test.go:203: old attempt after retry check: HTTP 404 not_found
+    k05_joint_knowledge_test.go:203: reserved replacement before claim: HTTP 404 not_found
+    k05_joint_knowledge_test.go:203: claimed replacement before start: HTTP 404 not_found
+    k05_joint_knowledge_test.go:204: control replacement before approval supersession: HTTP 200 run=2 attempt=HLNR5WWQYBOMG5ITLDFCVMA7Q6 bytes=63 note_sha256=e698389cdf093c5685c556efe5775eb129b35e0dd6ddb882b3ed7bf173de3261
+    k05_joint_knowledge_test.go:207: running control replacement with superseded approval: HTTP 404 not_found
+    k05_joint_knowledge_test.go:222: synthetic signature: thread=ledger issue=1 run=1 attempt=3NL2N6KQFEKYWRWE5TSHJV6MGG file=bean-deliveries/run-1/ledger/range.go source_sha256=bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c approval_sha256=46b239451153db08ff28a54de1e6fadaa87e4879bcd757f06594fca57cca3589 note_sha256=e698389cdf093c5685c556efe5775eb129b35e0dd6ddb882b3ed7bf173de3261 go_before=1 go_after=0 actor=main
+--- PASS: TestK05CheckedRetryReadsApprovedKnowledgeAndSignsCode (10.97s)
+PASS
+ok  	github.com/16deng/bean-agent/cmd/bean	11.987s

@@ -1,0 +1,12 @@
+go version go1.27.5 linux/amd64
+ok  	github.com/16deng/bean-agent/cmd/bean	6.665s
+ok  	github.com/16deng/bean-agent/internal/adapter/codex	0.003s
+ok  	github.com/16deng/bean-agent/internal/client	0.035s
+ok  	github.com/16deng/bean-agent/internal/coding	0.556s
+?   	github.com/16deng/bean-agent/internal/control	[no test files]
+ok  	github.com/16deng/bean-agent/internal/domain	0.003s
+?   	github.com/16deng/bean-agent/internal/fixture	[no test files]
+ok  	github.com/16deng/bean-agent/internal/live	0.299s
+ok  	github.com/16deng/bean-agent/internal/outbox	0.128s
+ok  	github.com/16deng/bean-agent/internal/project	0.107s
+?   	github.com/16deng/bean-agent/internal/store/postgres	[no test files]
