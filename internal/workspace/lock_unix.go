@@ -5,6 +5,7 @@ package workspace
 import (
 	"fmt"
 	"os"
+	"sync"
 
 	"golang.org/x/sys/unix"
 )
@@ -26,5 +27,12 @@ func lock(path string, nonblocking bool) (func(), error) {
 		}
 		return nil, err
 	}
-	return func() { _ = file.Close() }, nil
+	var release sync.Once
+	return func() {
+		release.Do(func() {
+			// A forked child can retain the locked file description until exec.
+			_ = unix.Flock(fd, unix.LOCK_UN)
+			_ = file.Close()
+		})
+	}, nil
 }
