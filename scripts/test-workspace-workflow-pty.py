@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import stat
 import subprocess
 import sys
 import tempfile
@@ -41,6 +42,7 @@ def run(binary, agent, sandbox, root, columns, rows):
     (repo / "legacy.sh").write_text("owner unstaged source edit\n")
     source_status = git("status", "--porcelain=v1", "-z")
     source_index = git("ls-files", "--stage", "-z")
+    source_files = {path: ((repo / path).read_bytes(), (repo / path).stat().st_mode) for path in original}
 
     config = root / "config.json"
     command = {"kind": "command", "command": str(agent), "args": ["-test.run=^TestWorkspaceAgentProcess$"]}
@@ -139,7 +141,8 @@ def run(binary, agent, sandbox, root, columns, rows):
 
     receipt = json.loads(subprocess.check_output([binary, "workspace", "receipt", "1"], cwd=repo, env=env))
     patch = base64.b64decode(receipt["patch"])
-    assert len(receipt["tests"]) == 2 and all(result["exit"] == 0 for result in receipt["tests"])
+    assert len(receipt["tests"]) == 2
+    assert {result["name"]: result["exit"] for result in receipt["tests"]} == {"alpha": 0, "beta": 0}
     assert subprocess.check_output([binary, "workspace", "patch", "1"], cwd=repo, env=env) == patch
     clone = root / "clone"
     git("clone", "-q", repo, clone, cwd=root)
@@ -148,13 +151,17 @@ def run(binary, agent, sandbox, root, columns, rows):
     assert (clone / "new.txt").read_text() == "new artifact\n\n"
     assert (clone / "alpha.txt").read_text() == "alpha after\n"
     assert (clone / "beta.txt").read_text() == "beta after\n"
+    assert not (clone / "old.txt").exists() and not (clone / "legacy.sh").exists()
     assert (clone / "scripts/maintain.sh").read_text(encoding="utf-8") == original["legacy.sh"]
+    assert (clone / "scripts/maintain.sh").stat().st_mode & stat.S_IXUSR
     assert git("status", "--porcelain=v1", "-z") == source_status and git("ls-files", "--stage", "-z") == source_index
-    assert (repo / "legacy.sh").read_text() == "owner unstaged source edit\n"
+    for path, (contents, mode) in source_files.items():
+        assert ((repo / path).read_bytes(), (repo / path).stat().st_mode) == (contents, mode), path
     print(json.dumps({"terminal": [columns, rows], "approval_rechecked_after_resize": True,
                       "approval_to_preview_ms": delivery_ms,
                       "parallel_fixture_workers": 2, "reviewed_candidates": 3, "passed_checks": 2,
-                      "signed_receipts": 1, "git_patch_verified": True, "real_models": 0}))
+                      "signed_receipts": 1, "git_patch_verified": True, "source_files_preserved": len(source_files),
+                      "real_models": 0}))
 
 
 if __name__ == "__main__":
