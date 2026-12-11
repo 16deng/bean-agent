@@ -137,7 +137,6 @@ def run(binary, root, columns):
     transcript = bytearray()
     with terminal([binary], env, columns, repo, transcript) as (_, expect, send, leave):
         expect("Talk to lead")
-        send(b"\r")
         expect("Ctrl+J Newline")
         send(first + "\r")
         expect("Main Agent · Command running")
@@ -154,7 +153,6 @@ def run(binary, root, columns):
         assert replies() == [first]
         send("m")
         expect("首段e\u0301 [31m片段")
-        send(b"\r")
         expect("Ctrl+J Newline")
         send(b"\x1b[200~" + second.encode() + b"\x1b[201~")
         expect("> 下一行")
@@ -172,7 +170,7 @@ def run(binary, root, columns):
         expect("> 下一行")
         send(b"\r")
         expect("中断片段")
-        send(b"\x1b[B\x1b[B\r")
+        send(b"\x07\x1b[B\x1b[B\r")
         expect("首段e\u0301和后续正文。")
         (root / "fail").touch()
         expect("Message saved; follow-up failed")
@@ -183,7 +181,6 @@ def run(binary, root, columns):
         assert suppressed not in transcript
     with terminal([binary], env, columns, repo) as (_, expect, send, leave):
         expect("Talk to lead")
-        send(b"\r")
         expect("Ctrl+J Newline")
         send(quit_early + "\r")
         expect("退出前的片段")
