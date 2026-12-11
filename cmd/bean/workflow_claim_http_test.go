@@ -165,6 +165,13 @@ func TestRD02WorkflowExecuteClaimHTTP(t *testing.T) {
 	}
 	expectStart(defaultWorker, start, domain.Denied)
 	expectStart(unadmitted, start, domain.Denied)
+	expectHeartbeat := func(device client.DeviceClient, r domain.WorkflowStartRequest, want error) {
+		t.Helper()
+		if _, err := device.HeartbeatWorkflowExecute(ctx, projectID, r); !errors.Is(err, want) {
+			t.Fatalf("heartbeat returned %v, want %v", err, want)
+		}
+	}
+	expectHeartbeat(admitted, start, domain.WrongState)
 	badStart := start
 	badStart.BaseCommit = strings.Repeat("c", 40)
 	expectStart(admitted, badStart, domain.Stale)
@@ -199,10 +206,41 @@ func TestRD02WorkflowExecuteClaimHTTP(t *testing.T) {
 		Scan(&replayHeartbeat); err != nil || !replayHeartbeat.Equal(heartbeat) {
 		t.Fatalf("start replay refreshed the heartbeat: %v vs %v (%v)", heartbeat, replayHeartbeat, err)
 	}
+	expectHeartbeat(defaultWorker, start, domain.Denied)
+	expectHeartbeat(unadmitted, start, domain.Denied)
+	badHeartbeat := start
+	badHeartbeat.BaseCommit = strings.Repeat("d", 40)
+	expectHeartbeat(admitted, badHeartbeat, domain.Stale)
+	past := heartbeat.Add(-time.Minute)
+	if _, err := pool.Exec(ctx, `UPDATE bean_v2_runs SET last_heartbeat_at=$2 WHERE run_id=$1`, run.RunID, past); err != nil {
+		t.Fatal(err)
+	}
+	beat, err := admitted.HeartbeatWorkflowExecute(ctx, projectID, start)
+	if err != nil || beat.WorkflowStartReceipt != started || !beat.LastHeartbeatAt.After(past) {
+		t.Fatalf("running exact heartbeat: %+v (%v)", beat, err)
+	}
+	var persisted time.Time
+	if err := pool.QueryRow(ctx, `SELECT r.last_heartbeat_at FROM bean_v2_runs r JOIN bean_v2_issues i USING(issue_id)
+		WHERE r.run_id=$1 AND r.status='running' AND i.status='running'`, run.RunID).Scan(&persisted); err != nil || !persisted.Equal(beat.LastHeartbeatAt) {
+		t.Fatalf("heartbeat must only refresh the running clock: %v (%v)", persisted, err)
+	}
 	expectClaim(admitted, request, domain.WrongState)
+	if _, err := pool.Exec(ctx, `UPDATE bean_v2_runs SET status='needs_check' WHERE run_id=$1`, run.RunID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE bean_v2_issues SET status='needs_check' WHERE issue_id=$1`, claim.IssueID); err != nil {
+		t.Fatal(err)
+	}
+	expectHeartbeat(admitted, start, domain.WrongState)
+	expectStart(admitted, start, domain.WrongState)
+	if err := pool.QueryRow(ctx, `SELECT r.last_heartbeat_at FROM bean_v2_runs r JOIN bean_v2_issues i USING(issue_id)
+		WHERE r.run_id=$1 AND r.status='needs_check' AND i.status='needs_check'`, run.RunID).Scan(&persisted); err != nil || !persisted.Equal(beat.LastHeartbeatAt) {
+		t.Fatalf("late signal changed the held attempt: %v (%v)", persisted, err)
+	}
 	if err := owner.RevokeDevice(ctx, worker.Device, worker.Generation); err != nil {
 		t.Fatal(err)
 	}
 	expectClaim(admitted, request, domain.InvalidDeviceTicket)
 	expectStart(admitted, start, domain.InvalidDeviceTicket)
+	expectHeartbeat(admitted, start, domain.InvalidDeviceTicket)
 }

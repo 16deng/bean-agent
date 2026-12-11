@@ -10,19 +10,35 @@ import (
 )
 
 func (h handler) startWorkflowExecute(w http.ResponseWriter, r *http.Request, _ string) (any, error) {
+	ticket, request, err := h.workflowExecutionInput(w, r)
+	if err != nil {
+		return nil, err
+	}
+	return h.store.StartWorkflowExecute(r.Context(), ticket, r.PathValue("project_id"), request, h.admitWorkflow)
+}
+
+func (h handler) heartbeatWorkflowExecute(w http.ResponseWriter, r *http.Request, _ string) (any, error) {
+	ticket, request, err := h.workflowExecutionInput(w, r)
+	if err != nil {
+		return nil, err
+	}
+	return h.store.HeartbeatWorkflowExecute(r.Context(), ticket, r.PathValue("project_id"), request, h.admitWorkflow)
+}
+
+func (h handler) workflowExecutionInput(w http.ResponseWriter, r *http.Request) (string, domain.WorkflowStartRequest, error) {
 	ticket, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Device ")
 	if !ok || h.admitWorkflow == nil {
-		return nil, domain.Denied
+		return "", domain.WorkflowStartRequest{}, domain.Denied
 	}
 	rawAttempt := r.PathValue("attempt")
 	attempt, err := postgres.Revision(rawAttempt)
 	if err != nil || strconv.Itoa(attempt) != rawAttempt {
-		return nil, domain.Invalid
+		return "", domain.WorkflowStartRequest{}, domain.Invalid
 	}
 	var request domain.WorkflowStartRequest
 	if err := input(w, r, &request); err != nil {
-		return nil, err
+		return "", domain.WorkflowStartRequest{}, err
 	}
 	request.RunID, request.Attempt = r.PathValue("run_id"), attempt
-	return h.store.StartWorkflowExecute(r.Context(), ticket, r.PathValue("project_id"), request, h.admitWorkflow)
+	return ticket, request, nil
 }
