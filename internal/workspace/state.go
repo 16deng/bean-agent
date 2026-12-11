@@ -35,6 +35,12 @@ func initStore(ctx context.Context, repo, dir string, c Config) (Store, error) {
 			return Store{}, err
 		}
 	}
+	if dir == "" {
+		dir, err = defaultProjectDir(root, true)
+		if err != nil {
+			return Store{}, err
+		}
+	}
 	dir, err = filepath.Abs(dir)
 	if err != nil {
 		return Store{}, err
@@ -44,8 +50,7 @@ func initStore(ctx context.Context, repo, dir string, c Config) (Store, error) {
 		return Store{}, err
 	}
 	dir = filepath.Join(parent, filepath.Base(dir))
-	relative, err := filepath.Rel(root, dir)
-	if err != nil || (relative != ".." && !strings.HasPrefix(relative, ".."+string(os.PathSeparator))) {
+	if !outsideRepository(root, dir) {
 		return Store{}, errors.New("choose a state directory outside the repository")
 	}
 	if err = os.Mkdir(dir, 0700); err != nil {
