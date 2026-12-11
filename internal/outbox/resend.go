@@ -29,21 +29,27 @@ type Returned struct {
 }
 
 func (b *Box) Resend(ctx context.Context, c client.Client, k Key) (Returned, error) {
-	return b.resend(ctx, c, k, false)
+	return b.ResendWithProgress(ctx, c, k, nil)
+}
+
+// ResendWithProgress reports verified receipts as each remote step completes.
+// A replay can report the same receipt again.
+func (b *Box) ResendWithProgress(ctx context.Context, c client.Client, k Key, progress func(Returned)) (Returned, error) {
+	return b.resend(ctx, c, k, false, progress)
 }
 
 // WaitResend retries an incomplete reply while the selected pending bytes remain available.
 func (b *Box) WaitResend(ctx context.Context, c client.Client, k Key) (Returned, error) {
-	return b.resend(ctx, c, k, true)
+	return b.resend(ctx, c, k, true, nil)
 }
 
-func (b *Box) resend(ctx context.Context, c client.Client, k Key, wait bool) (Returned, error) {
+func (b *Box) resend(ctx context.Context, c client.Client, k Key, wait bool, progress func(Returned)) (Returned, error) {
 	p, err := b.Load(k)
 	if err != nil {
 		return Returned{}, err
 	}
 	for {
-		v, err := b.send(ctx, c, p)
+		v, err := b.send(ctx, c, p, progress)
 		if !wait || !errors.Is(err, client.ErrNoReply) {
 			return v, err
 		}
@@ -62,14 +68,20 @@ func (b *Box) resend(ctx context.Context, c client.Client, k Key, wait bool) (Re
 	}
 }
 
-func (b *Box) send(ctx context.Context, c client.Client, p Pending) (v Returned, err error) {
+func (b *Box) send(ctx context.Context, c client.Client, p Pending, progress func(Returned)) (v Returned, err error) {
 	v.Receipt, err = c.Report(ctx, p.Run, p.Attempt, p.Hash, p.Code)
 	if err != nil {
 		return v, err
 	}
+	if progress != nil {
+		progress(v)
+	}
 	v.Write, err = c.PublishCode(ctx, p.Run, p.Attempt, p.Hash)
 	if err != nil {
 		return v, err
+	}
+	if progress != nil {
+		progress(v)
 	}
 	return v, b.Confirm(p, v.Receipt)
 }

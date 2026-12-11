@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -166,13 +167,11 @@ func TestRealCodingTrial(t *testing.T) {
 		}
 	}
 	var report live.Report
+	var terminal bytes.Buffer
+	cmd.Stderr = &terminal
 	raw, e := cmd.Output()
 	if e != nil {
-		var msg []byte
-		if ex, ok := e.(*exec.ExitError); ok {
-			msg = ex.Stderr
-		}
-		t.Fatalf("real coding CLI failed: %v %s", e, msg)
+		t.Fatalf("real coding CLI failed: %v %s", e, terminal.Bytes())
 	}
 	if e = json.Unmarshal(raw, &report); e != nil {
 		t.Fatal(e)
@@ -181,6 +180,10 @@ func TestRealCodingTrial(t *testing.T) {
 		loss.check(t, "coding-"+report.Main.ID)
 	}
 	r := report.Delivery
+	notice := fmt.Sprintf("任务 #%d · 可验收 · Go 回归测试通过\n%s\n输入 bean open %d", r.Run, r.ActualPath, r.Run)
+	if strings.Count(terminal.String(), notice) != 1 {
+		t.Fatal("expected one notice for the published, tested version")
+	}
 	var observed []domain.ResultReceipt
 	var pendingHashes []string
 	if resultLoss != nil {

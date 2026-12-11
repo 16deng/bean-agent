@@ -62,8 +62,9 @@ type Options struct {
 	// main turn, then hold submission until that turn returns to measure overlap.
 	Hold bool
 	// A terminal supplies real user turns; the test supplies only user utterances.
-	Ask   func(context.Context, int) (string, error)
-	Reply func(stage int, message string)
+	Ask              func(context.Context, int) (string, error)
+	Reply            func(stage int, message string)
+	DeliveryProgress func(outbox.Returned)
 }
 type journal struct {
 	mu     sync.Mutex
@@ -477,10 +478,10 @@ func execute(ctx context.Context, o Options, id int, checked *reservation, j *jo
 			}
 			saved = true // A later reporting failure is recoverable from the outbox.
 			j.record("worker", "saved_tested_code", coding.Path, green)
-			result, e := box.Resend(c, o.Worker, key)
+			result, e := box.ResendWithProgress(c, o.Worker, key, o.DeliveryProgress)
 			if errors.Is(e, client.ErrNoReply) && c.Err() == nil {
 				j.record("worker", "retry_saved_code_after_missing_reply", coding.Path, green)
-				result, e = box.Resend(c, o.Worker, key)
+				result, e = box.ResendWithProgress(c, o.Worker, key, o.DeliveryProgress)
 			}
 			if e != nil {
 				submissionErr = fmt.Errorf("worker result pending; reconnect with bean retry-result %d %s: %w", id, work.Attempt, e)

@@ -1,14 +1,11 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"os/signal"
-	"strings"
 	"time"
 
 	"github.com/16deng/bean-agent/internal/client"
@@ -44,39 +41,17 @@ func liveCode(args []string, mainClient client.Client) error {
 		return json.NewEncoder(os.Stdout).Encode(result)
 	}
 	o.Selection = domain.Selection{Revision: rev, Digest: args[2]}
+	terminal := &liveTerminal{out: os.Stderr, main: mainClient}
 	if !scripted {
-		scan := bufio.NewScanner(os.Stdin)
-		lines := make(chan string)
-		go func() {
-			defer close(lines)
-			for scan.Scan() {
-				select {
-				case lines <- scan.Text():
-				case <-ctx.Done():
-					return
-				}
-			}
-		}()
-		o.Ask = func(turnCtx context.Context, stage int) (string, error) {
-			fmt.Fprintln(os.Stderr, []string{"请输入获批的代码修复目标。", "请继续在原讨论输入问题。", "后台已返回，请在原讨论检查交付并决定是否签收。"}[stage])
-			var input string
-			var ok bool
-			select {
-			case <-turnCtx.Done():
-				return "", context.Cause(turnCtx)
-			case input, ok = <-lines:
-			}
-			if !ok {
-				return "", errors.New("terminal closed")
-			}
-			v := strings.TrimSpace(input)
-			if v == "" {
-				return "", errors.New("empty user input")
-			}
-			return v, nil
+		closeInput, err := terminal.connectInput(ctx, os.Stdin, os.Stderr)
+		if err != nil {
+			return err
 		}
+		defer closeInput()
+		o.Ask = terminal.ask
 	}
-	o.Reply = func(_ int, text string) { fmt.Fprintln(os.Stderr, text) }
+	o.DeliveryProgress = terminal.progress
+	o.Reply = terminal.reply
 	result, e := live.Run(ctx, o)
 	if e != nil {
 		return e
