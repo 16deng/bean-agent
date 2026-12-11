@@ -1,0 +1,105 @@
+{
+  "head": "c9bbceed9f6d1acab10fa48d28e8c0c172e150a4",
+  "cli": "codex-cli 0.174.0",
+  "passed": false,
+  "failure_stage": "restart_receipt",
+  "launcher_exit": 1,
+  "native_main": {
+    "at": "2026-12-11T02:17:21.501049+00:00",
+    "kind": "thread_ready",
+    "role": "main",
+    "wrapper_pid": 494403,
+    "child_pid": 494404,
+    "thread_id": "01a262e4-0198-7f50-951b-0f65b9cb1686",
+    "model": "gpt-6.2-sol"
+  },
+  "native_worker": {
+    "at": "2026-12-11T02:17:30.743183+00:00",
+    "kind": "thread_ready",
+    "role": "worker",
+    "wrapper_pid": 494713,
+    "child_pid": 494714,
+    "thread_id": "01a262e4-23d6-76f0-8684-c49673ae79d5",
+    "model": "gpt-6.2-sol"
+  },
+  "observed_red": {
+    "at": "2026-12-11T02:17:36.625424+00:00",
+    "kind": "red_forwarded",
+    "role": "worker",
+    "wrapper_pid": 494713,
+    "child_pid": 494714,
+    "output_sha256": "ef025d71c814f4c9271c01d94703fda87892f76c549b3f748e4b978d2c82e260",
+    "go_exit": 1,
+    "failing_test": "TestInMonth"
+  },
+  "fault_injection": {
+    "at": "2026-12-11T02:17:40.271632+00:00",
+    "kind": "worker_child_cut",
+    "role": "worker",
+    "wrapper_pid": 494713,
+    "child_pid": 494714,
+    "thread_id": "01a262e4-23d6-76f0-8684-c49673ae79d5",
+    "blocked_tool": "bean_go_test",
+    "red_preceded_cut": true,
+    "scratch_edit_before_cut": true
+  },
+  "worker_exit": {
+    "at": "2026-12-11T02:17:40.277626+00:00",
+    "kind": "owned_app_server_exit",
+    "role": "worker",
+    "wrapper_pid": 494713,
+    "child_pid": 494714,
+    "status": -9,
+    "injected": true
+  },
+  "control_exchanges": [
+    {
+      "method": "PUT",
+      "path": "/v1/threads/ledger/run-requests/coding-01a262e4-0198-7f50-951b-0f65b9cb1686",
+      "role": "main",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/v1/runs/1/claim",
+      "role": "worker",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/v1/runs/1/start",
+      "role": "worker",
+      "status": 200,
+      "receipt": {
+        "attempt_id": "JI67JBNZTZE4COBX6QG73A2ZA3",
+        "thread_id": "ledger",
+        "run_id": 1,
+        "issue_id": 1,
+        "revision": 1,
+        "run_state": "running",
+        "issue_state": "open",
+        "input_sha256": "d13de7b0c3da553bf4d84077e5004f0b3e902c9a17e56f17ebb6e6aa72a552ba",
+        "write_state": "pending"
+      }
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/runs/1/attempts/JI67JBNZTZE4COBX6QG73A2ZA3/lost",
+      "role": "main",
+      "status": 200,
+      "receipt": {
+        "attempt_id": "JI67JBNZTZE4COBX6QG73A2ZA3",
+        "thread_id": "ledger",
+        "run_id": 1,
+        "issue_id": 1,
+        "revision": 1,
+        "run_state": "needs_check",
+        "issue_state": "open",
+        "input_sha256": "d13de7b0c3da553bf4d84077e5004f0b3e902c9a17e56f17ebb6e6aa72a552ba",
+        "write_state": "pending"
+      }
+    }
+  ],
+  "harness_route_used": "/v1/runs/1/delivery",
+  "correct_inspection_route": "/v1/threads/ledger/deliveries/1"
+}

@@ -1,0 +1,299 @@
+{
+  "after_controller_restart": {
+    "attempt_id": "URM3E6JOS5FLYQSZERM2XPAZDT",
+    "thread_id": "ledger",
+    "run_id": 1,
+    "issue_id": 1,
+    "revision": 1,
+    "run_state": "needs_check",
+    "issue_state": "open",
+    "input_sha256": "d13de7b0c3da553bf4d84077e5004f0b3e902c9a17e56f17ebb6e6aa72a552ba",
+    "write_state": "pending"
+  },
+  "app_server_events": [
+    {
+      "at": "2026-12-11T02:18:13.282909+00:00",
+      "kind": "real_app_server_started",
+      "role": "unclassified",
+      "wrapper_pid": 498459,
+      "child_pid": 498460
+    },
+    {
+      "at": "2026-12-11T02:18:13.515676+00:00",
+      "kind": "thread_start",
+      "role": "main",
+      "wrapper_pid": 498459,
+      "child_pid": 498460,
+      "ephemeral": true
+    },
+    {
+      "at": "2026-12-11T02:18:15.203938+00:00",
+      "kind": "thread_ready",
+      "role": "main",
+      "wrapper_pid": 498459,
+      "child_pid": 498460,
+      "thread_id": "01a262e4-d490-7b11-887c-43265daca739",
+      "model": "gpt-6.2-sol"
+    },
+    {
+      "at": "2026-12-11T02:18:19.270735+00:00",
+      "kind": "model_tool",
+      "role": "main",
+      "wrapper_pid": 498459,
+      "child_pid": 498460,
+      "thread_id": "01a262e4-d490-7b11-887c-43265daca739",
+      "tool": "bean_plan"
+    },
+    {
+      "at": "2026-12-11T02:18:20.831708+00:00",
+      "kind": "model_tool",
+      "role": "main",
+      "wrapper_pid": 498459,
+      "child_pid": 498460,
+      "thread_id": "01a262e4-d490-7b11-887c-43265daca739",
+      "tool": "bean_delegate"
+    },
+    {
+      "at": "2026-12-11T02:18:21.560247+00:00",
+      "kind": "real_app_server_started",
+      "role": "unclassified",
+      "wrapper_pid": 498801,
+      "child_pid": 498802
+    },
+    {
+      "at": "2026-12-11T02:18:21.784732+00:00",
+      "kind": "thread_start",
+      "role": "worker",
+      "wrapper_pid": 498801,
+      "child_pid": 498802,
+      "ephemeral": true
+    },
+    {
+      "at": "2026-12-11T02:18:23.305926+00:00",
+      "kind": "thread_ready",
+      "role": "worker",
+      "wrapper_pid": 498801,
+      "child_pid": 498802,
+      "thread_id": "01a262e4-f4dd-74d2-8206-f3b96cf90bf7",
+      "model": "gpt-6.2-sol"
+    },
+    {
+      "at": "2026-12-11T02:18:27.988555+00:00",
+      "kind": "model_tool",
+      "role": "worker",
+      "wrapper_pid": 498801,
+      "child_pid": 498802,
+      "thread_id": "01a262e4-f4dd-74d2-8206-f3b96cf90bf7",
+      "tool": "bean_read_file"
+    },
+    {
+      "at": "2026-12-11T02:18:27.991288+00:00",
+      "kind": "selected_file_read",
+      "role": "worker",
+      "wrapper_pid": 498801,
+      "child_pid": 498802,
+      "path": "ledger/range.go",
+      "sha256": "d13de7b0c3da553bf4d84077e5004f0b3e902c9a17e56f17ebb6e6aa72a552ba"
+    },
+    {
+      "at": "2026-12-11T02:18:28.000245+00:00",
+      "kind": "model_tool",
+      "role": "worker",
+      "wrapper_pid": 498801,
+      "child_pid": 498802,
+      "thread_id": "01a262e4-f4dd-74d2-8206-f3b96cf90bf7",
+      "tool": "bean_read_file"
+    },
+    {
+      "at": "2026-12-11T02:18:28.007674+00:00",
+      "kind": "selected_file_read",
+      "role": "worker",
+      "wrapper_pid": 498801,
+      "child_pid": 498802,
+      "path": "ledger/range_test.go",
+      "sha256": "0fca1df76b8906ac01fbb1ac7e3b97eb09ebf932d01e9f1ca0c2f14d689a79fd"
+    },
+    {
+      "at": "2026-12-11T02:18:29.551859+00:00",
+      "kind": "model_tool",
+      "role": "worker",
+      "wrapper_pid": 498801,
+      "child_pid": 498802,
+      "thread_id": "01a262e4-f4dd-74d2-8206-f3b96cf90bf7",
+      "tool": "bean_go_test"
+    },
+    {
+      "at": "2026-12-11T02:18:29.733490+00:00",
+      "kind": "red_forwarded",
+      "role": "worker",
+      "wrapper_pid": 498801,
+      "child_pid": 498802,
+      "output_sha256": "cde6b6360fbc5934f2f51f31ce84a6c18a1e018a867708b1658790fbd95e14eb",
+      "go_exit": 1,
+      "failing_test": "TestInMonth"
+    },
+    {
+      "at": "2026-12-11T02:18:31.447426+00:00",
+      "kind": "model_tool",
+      "role": "worker",
+      "wrapper_pid": 498801,
+      "child_pid": 498802,
+      "thread_id": "01a262e4-f4dd-74d2-8206-f3b96cf90bf7",
+      "tool": "bean_edit_source"
+    },
+    {
+      "at": "2026-12-11T02:18:31.450870+00:00",
+      "kind": "scratch_edit_forwarded",
+      "role": "worker",
+      "wrapper_pid": 498801,
+      "child_pid": 498802,
+      "sha256": "bcc8632054b8594c588ac769c47c8e6178f36ed377e767c9c59f1e68c06c243c"
+    },
+    {
+      "at": "2026-12-11T02:18:33.043393+00:00",
+      "kind": "worker_child_cut",
+      "role": "worker",
+      "wrapper_pid": 498801,
+      "child_pid": 498802,
+      "thread_id": "01a262e4-f4dd-74d2-8206-f3b96cf90bf7",
+      "blocked_tool": "bean_go_test",
+      "red_preceded_cut": true,
+      "scratch_edit_before_cut": true
+    },
+    {
+      "at": "2026-12-11T02:18:33.049064+00:00",
+      "kind": "owned_app_server_exit",
+      "role": "worker",
+      "wrapper_pid": 498801,
+      "child_pid": 498802,
+      "status": -9,
+      "injected": true
+    }
+  ],
+  "approval": "synthetic_fixture_owner",
+  "cli": "codex-cli 0.174.0",
+  "control_exchanges": [
+    {
+      "method": "PUT",
+      "path": "/v1/threads/ledger/run-requests/coding-01a262e4-d490-7b11-887c-43265daca739",
+      "role": "main",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/v1/runs/1/claim",
+      "role": "worker",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/v1/runs/1/start",
+      "role": "worker",
+      "status": 200,
+      "receipt": {
+        "attempt_id": "URM3E6JOS5FLYQSZERM2XPAZDT",
+        "thread_id": "ledger",
+        "run_id": 1,
+        "issue_id": 1,
+        "revision": 1,
+        "run_state": "running",
+        "issue_state": "open",
+        "input_sha256": "d13de7b0c3da553bf4d84077e5004f0b3e902c9a17e56f17ebb6e6aa72a552ba",
+        "write_state": "pending"
+      }
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/runs/1/attempts/URM3E6JOS5FLYQSZERM2XPAZDT/lost",
+      "role": "main",
+      "status": 200,
+      "receipt": {
+        "attempt_id": "URM3E6JOS5FLYQSZERM2XPAZDT",
+        "thread_id": "ledger",
+        "run_id": 1,
+        "issue_id": 1,
+        "revision": 1,
+        "run_state": "needs_check",
+        "issue_state": "open",
+        "input_sha256": "d13de7b0c3da553bf4d84077e5004f0b3e902c9a17e56f17ebb6e6aa72a552ba",
+        "write_state": "pending"
+      }
+    }
+  ],
+  "controller_transport": "local_loopback_http",
+  "database_counts": {
+    "runs": 1,
+    "issues": 1,
+    "queued": 1,
+    "started": 1,
+    "needs_check": 1,
+    "delivered": 0,
+    "accepted": 0
+  },
+  "fault_fixture": "stdio proxy interrupts only its own real worker app-server child",
+  "fault_injection": {
+    "at": "2026-12-11T02:18:33.043393+00:00",
+    "kind": "worker_child_cut",
+    "role": "worker",
+    "wrapper_pid": 498801,
+    "child_pid": 498802,
+    "thread_id": "01a262e4-f4dd-74d2-8206-f3b96cf90bf7",
+    "blocked_tool": "bean_go_test",
+    "red_preceded_cut": true,
+    "scratch_edit_before_cut": true
+  },
+  "head": "c9bbceed9f6d1acab10fa48d28e8c0c172e150a4",
+  "launcher_diagnostic": "Codex disconnected",
+  "launcher_exit": 1,
+  "launcher_stdout_bytes": 0,
+  "native_main": {
+    "at": "2026-12-11T02:18:15.203938+00:00",
+    "kind": "thread_ready",
+    "role": "main",
+    "wrapper_pid": 498459,
+    "child_pid": 498460,
+    "thread_id": "01a262e4-d490-7b11-887c-43265daca739",
+    "model": "gpt-6.2-sol"
+  },
+  "native_thread_counts": {
+    "main": 1,
+    "worker": 1
+  },
+  "native_worker": {
+    "at": "2026-12-11T02:18:23.305926+00:00",
+    "kind": "thread_ready",
+    "role": "worker",
+    "wrapper_pid": 498801,
+    "child_pid": 498802,
+    "thread_id": "01a262e4-f4dd-74d2-8206-f3b96cf90bf7",
+    "model": "gpt-6.2-sol"
+  },
+  "observed_red": {
+    "at": "2026-12-11T02:18:29.733490+00:00",
+    "kind": "red_forwarded",
+    "role": "worker",
+    "wrapper_pid": 498801,
+    "child_pid": 498802,
+    "output_sha256": "cde6b6360fbc5934f2f51f31ce84a6c18a1e018a867708b1658790fbd95e14eb",
+    "go_exit": 1,
+    "failing_test": "TestInMonth"
+  },
+  "original_bytes": 173,
+  "original_sha256": "d13de7b0c3da553bf4d84077e5004f0b3e902c9a17e56f17ebb6e6aa72a552ba",
+  "outbox_candidate_or_digest_files": 0,
+  "passed": true,
+  "plan_sha256": "9b3a70d09a42dda131993a1a09adac4a42f398416ae10498afec13b11811ec64",
+  "planned_operation": "repair_month_filter",
+  "recorded_loss_is_not_retry_permission": true,
+  "suite_sha256": "0fca1df76b8906ac01fbb1ac7e3b97eb09ebf932d01e9f1ca0c2f14d689a79fd",
+  "terminal_indication": "original attempt needs_check; Codex disconnected",
+  "worker_exit": {
+    "at": "2026-12-11T02:18:33.049064+00:00",
+    "kind": "owned_app_server_exit",
+    "role": "worker",
+    "wrapper_pid": 498801,
+    "child_pid": 498802,
+    "status": -9,
+    "injected": true
+  }
+}
