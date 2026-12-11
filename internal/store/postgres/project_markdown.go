@@ -69,22 +69,11 @@ func (s *Store) saveProjectMarkdown(ctx context.Context, actor string, host *pro
 		}
 	}
 	err = pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		// Use the existing singleton ledger row as the transaction lock. The
-		// next statement sees the winning insert after waiting for that lock.
-		var id string
-		err := tx.QueryRow(ctx, `SELECT id FROM bean_thread WHERE id=$1 AND bound_root=$2 FOR UPDATE`, domain.Thread, root).Scan(&id)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return domain.Denied
-		}
-		if err != nil {
+		if _, err := lockProjectMarkdown(ctx, tx, root); err != nil {
 			return err
 		}
-		var current int
-		if err = tx.QueryRow(ctx, `SELECT COALESCE(max(version),0) FROM bean_project_markdown WHERE alias=$1`, alias).Scan(&current); err != nil {
+		if err := checkProjectMarkdownVersion(ctx, tx, alias, *req.Expected); err != nil {
 			return err
-		}
-		if current != *req.Expected {
-			return domain.Stale
 		}
 		for _, source := range sources {
 			note, err := readWorkNote(ctx, tx, source)
@@ -93,10 +82,11 @@ func (s *Store) saveProjectMarkdown(ctx context.Context, actor string, host *pro
 			}
 			receipt.Sources = append(receipt.Sources, note.WorkNoteRef)
 		}
-		if err := tx.QueryRow(ctx, `INSERT INTO bean_project_markdown(alias,version,digest,content,author)
-			VALUES($1,$2,$3,$4,$5) RETURNING alias,version,digest`, alias, current+1, req.Digest, req.Content, actor).Scan(&receipt.Alias, &receipt.Version, &receipt.Digest); err != nil {
+		saved, err := insertProjectMarkdown(ctx, tx, alias, req)
+		if err != nil {
 			return err
 		}
+		receipt.ProjectMarkdownReceipt = saved
 		for i, source := range receipt.Sources {
 			if _, err := tx.Exec(ctx, `INSERT INTO bean_project_markdown_sources(alias,version,source_order,note_id,note_digest)
 				VALUES($1,$2,$3,$4,$5)`, receipt.Alias, receipt.Version, i+1, source.ID, source.Digest); err != nil {
@@ -109,6 +99,34 @@ func (s *Store) saveProjectMarkdown(ctx context.Context, actor string, host *pro
 		return domain.ProjectMarkdownLineage{}, err
 	}
 	return receipt, nil
+}
+
+func lockProjectMarkdown(ctx context.Context, tx pgx.Tx, root string) (string, error) {
+	// Serialize version checks and inserts on the bound ledger row.
+	var projectID string
+	err := tx.QueryRow(ctx, `SELECT markdown_project_id::text FROM bean_thread WHERE id=$1 AND bound_root=$2 FOR UPDATE`, domain.Thread, root).Scan(&projectID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", domain.Denied
+	}
+	return projectID, err
+}
+
+func checkProjectMarkdownVersion(ctx context.Context, tx pgx.Tx, alias string, expected int) error {
+	var current int
+	if err := tx.QueryRow(ctx, `SELECT COALESCE(max(version),0) FROM bean_project_markdown WHERE alias=$1`, alias).Scan(&current); err != nil {
+		return err
+	}
+	if current != expected {
+		return domain.Stale
+	}
+	return nil
+}
+
+func insertProjectMarkdown(ctx context.Context, tx pgx.Tx, alias string, req domain.ProjectMarkdownSave) (domain.ProjectMarkdownReceipt, error) {
+	var receipt domain.ProjectMarkdownReceipt
+	err := tx.QueryRow(ctx, `INSERT INTO bean_project_markdown(alias,version,digest,content,author)
+		VALUES($1,$2,$3,$4,'owner') RETURNING alias,version,digest`, alias, *req.Expected+1, req.Digest, req.Content).Scan(&receipt.Alias, &receipt.Version, &receipt.Digest)
+	return receipt, err
 }
 
 func (s *Store) ReadProjectMarkdown(ctx context.Context, actor string, host *project.Host, selected domain.ProjectMarkdownReceipt) (domain.ProjectMarkdown, error) {
@@ -186,6 +204,10 @@ func (s *Store) ProjectMarkdownHistory(ctx context.Context, actor string, host *
 // Saving the same bytes under a new alias or version does not share that source.
 const approvedMarkdownSources = `SELECT s.alias,s.version,p.knowledge_digest AS digest
 	FROM bean_plan_note_sources s JOIN bean_review_specs p USING (revision)
+	WHERE p.approved_by='owner'
+	UNION ALL
+	SELECT entry.alias,entry.version,entry.sha256 FROM bean_context_specs p
+	CROSS JOIN LATERAL jsonb_to_recordset(p.knowledge_manifest->'entries') AS entry(alias text,version integer,sha256 text)
 	WHERE p.approved_by='owner'`
 
 func checkSharedProjectMarkdown(ctx context.Context, q queryer, selected domain.ProjectMarkdownReceipt) error {

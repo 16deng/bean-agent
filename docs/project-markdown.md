@@ -88,6 +88,28 @@ Use the `sha256` from the multi-source receipt as `COMBINED_SHA256`. The `source
 
 Run `sh scripts/test-postgres.sh go test -race -count=1 -v -run '^Test(CuratedProjectMarkdownProvenance|ProjectMarkdownMultipleSources)$' ./cmd/bean` to exercise curation, same-byte versions, independent attempts, restart and the task read grant.
 
+## Copy an exact excerpt to another project
+
+Use the source project's owner configuration to export a selected note version. `START` and `END` are zero-based UTF-8 byte offsets with an exclusive end. The selected bytes must form nonblank UTF-8. Omit both offsets to export the complete version.
+
+```sh
+bean knowledge export bounds 2 "$SOURCE_SHA256" "$START" "$END" > excerpt.json
+```
+
+The export contains the chosen bytes in base64, the source project's persistent ID, the note receipt, and the selected range. Record `export_sha256` from the source export before transferring the file. It binds the origin and the selected bytes. The origin is the importing owner's attribution and can be checked against the pinned version in the source project.
+
+Switch to the destination project's owner configuration. Provide the recorded export digest and the destination alias's expected version. `0` creates a new alias.
+
+```sh
+bean knowledge import date-bounds 0 "$EXPORT_SHA256" < excerpt.json
+bean knowledge origin date-bounds 1 "$IMPORTED_SHA256"
+bean knowledge read date-bounds 1 "$IMPORTED_SHA256" > imported.md
+```
+
+The import receipt's `sha256` identifies the selected bytes saved in the destination. `origin` returns the same receipt and `export_sha256` after restart or edits to the source. Use it with the intended version and digest to confirm a commit after a lost reply. Import into the same project is refused, including a restored ledger with the same project ID. The transfer file contains project material and can be handled through the owner's existing private file exchange.
+
+An imported version can be selected and approved like any other project note. The current main can read its origin after the exact version is shared in an approved single-note plan or pair. Readers use the destination's copy under its existing project permissions. Source credentials, later source versions, and other source bytes stay with the source project.
+
 ## Use a saved version in a coding task
 
 As the owner, list the versions of a named note, inspect the desired bytes with `knowledge read`, and select its receipt when drafting. Saving a later version leaves the earlier draft, approval, and running task pinned to the selected bytes.
