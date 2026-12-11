@@ -1,0 +1,200 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/16deng/bean-agent/internal/client"
+	"github.com/16deng/bean-agent/internal/domain"
+	"github.com/jackc/pgx/v5"
+)
+
+func TestRD02WorkflowReviewHTTP(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	owner := client.Client{Addr: f.addr, Token: f.owner}
+	main := client.Client{Addr: f.addr, Token: f.main}
+	origin := "http://" + f.addr
+	const projectID = "review-dispatch-fixture"
+	base := strings.Repeat("a", 40)
+	if _, err := owner.RegisterProject(ctx, domain.ProjectRegistration{ProjectID: projectID, Name: projectID, InitialCommit: base}); err != nil {
+		t.Fatal(err)
+	}
+	spec := domain.WorkflowPlanSpec{
+		Goal: "Queue an exact delivery for review", BaseCommit: base, Acceptor: "owner", Reviewer: "reviewer",
+		Issues: []domain.WorkflowIssueSpec{{IssueKey: "prepare", Title: "Prepare", Role: "developer"}},
+	}
+	draft, err := main.DraftWorkflowPlan(ctx, projectID, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := domain.WorkflowReviewRequest{
+		WorkflowRunRequest: domain.WorkflowRunRequest{Revision: draft.Revision, Digest: draft.Digest, IssueKey: "prepare", IdempotencyKey: "first-review"},
+		DeliveryID:         "unavailable", DeliveryDigest: strings.Repeat("b", 64),
+	}
+	expect := func(r domain.WorkflowReviewRequest, want error) {
+		t.Helper()
+		if _, err := main.DelegateWorkflowReview(ctx, projectID, r); !errors.Is(err, want) {
+			t.Fatalf("review dispatch %s: got %v, want %v", r.IdempotencyKey, err, want)
+		}
+	}
+	expect(request, domain.Stale)
+	if _, err := owner.ApproveWorkflowPlan(ctx, projectID, draft.Revision, draft.Digest); err != nil {
+		t.Fatal(err)
+	}
+	expect(request, domain.Stale)
+	executeRequest := request.WorkflowRunRequest
+	executeRequest.IdempotencyKey = "first-execute"
+	execution, err := main.DelegateWorkflowRun(ctx, projectID, executeRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	envelope, err := owner.PairDevice(ctx, "review-dispatch-executor", 300)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pairing, err := client.NewPairing(origin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker, err := pairing.Redeem(ctx, envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	device, err := client.NewDeviceClient(origin, worker.Ticket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := pgx.Connect(ctx, f.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := conn.Exec(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pins := []domain.WorkflowUpstreamDelivery{{IssueKey: "input", DeliveryID: "accepted-input", Digest: strings.Repeat("c", 64)}}
+	// The Worker claim and frozen upstream inputs are supplied by the fixture;
+	// execute completion and review dispatch use the real control routes.
+	lifecycle := worker.Device + ":" + worker.Generation
+	exec(`UPDATE bean_v2_runs SET status='running',worker_device=$2,harness='fixture',upstream_deliveries_json=$3 WHERE run_id=$1`,
+		execution.RunID, lifecycle, pins)
+	complete := func(run string, attempt int, summary string) domain.WorkflowCompletionReceipt {
+		t.Helper()
+		exec(`UPDATE bean_v2_issues SET status='running' WHERE issue_id=$1`, execution.IssueID)
+		result, err := device.CompleteWorkflowExecute(ctx, domain.WorkflowExecuteCompletion{
+			ProjectID: projectID, PlanRevision: draft.Revision, PlanDigest: draft.Digest,
+			IssueID: execution.IssueID, RunID: run, Attempt: attempt, CompletionKey: "completion",
+			WorkflowDeliveryEvidence: domain.WorkflowDeliveryEvidence{Summary: summary, Checks: []domain.WorkflowCheckResult{}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	first := complete(execution.RunID, execution.Attempt, "First candidate")
+	request.DeliveryID, request.DeliveryDigest = first.DeliveryID, first.DeliveryDigest
+	path := "/v2/projects/" + projectID + "/plans/1/issues/prepare/review-requests/first-review"
+	body, err := json.Marshal(map[string]string{"digest": request.Digest, "delivery_id": request.DeliveryID, "delivery_digest": request.DeliveryDigest})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, origin+path, bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Device "+worker.Ticket)
+	req.Header.Set("Content-Type", "application/json")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("Device dispatch got HTTP %d", res.StatusCode)
+	}
+	invalid := request
+	invalid.DeliveryDigest = strings.Repeat("d", 64)
+	expect(invalid, domain.Stale)
+	wrongIssue := request
+	wrongIssue.IssueKey = "unrelated"
+	expect(wrongIssue, domain.Missing)
+	collision := request
+	collision.IdempotencyKey = executeRequest.IdempotencyKey
+	expect(collision, domain.KeyConflict)
+
+	var receipts [4]domain.WorkflowReviewReceipt
+	var failures [4]error
+	var group sync.WaitGroup
+	for i, caller := range []client.Client{owner, main, owner, main} {
+		group.Go(func() { receipts[i], failures[i] = caller.DelegateWorkflowReview(ctx, projectID, request) })
+	}
+	group.Wait()
+	for i, receipt := range receipts {
+		if failures[i] != nil || !reflect.DeepEqual(receipt, receipts[0]) || receipt.Kind != "review" || receipt.Attempt != 2 ||
+			receipt.IssueID != execution.IssueID || receipt.TargetDeliveryID != first.DeliveryID ||
+			receipt.TargetDeliveryDigest != first.DeliveryDigest || !reflect.DeepEqual(receipt.UpstreamDeliveries, pins) {
+			t.Fatalf("unexpected or unequal review receipt %d: %+v (%v)", i, receipt, failures[i])
+		}
+	}
+	expect(invalid, domain.KeyConflict)
+	duplicate := request
+	duplicate.IdempotencyKey = "second-key-same-candidate"
+	expect(duplicate, domain.WrongState)
+	if _, err := owner.AcceptWorkflowDelivery(ctx, projectID, first.DeliveryID, first.DeliveryDigest); !errors.Is(err, domain.WrongState) {
+		t.Fatalf("queueing a review must not permit sign-off: %v", err)
+	}
+
+	const replacementRun = "fixture-rework"
+	exec(`UPDATE bean_v2_runs SET status='completed' WHERE run_id=$1`, receipts[0].RunID)
+	exec(`INSERT INTO bean_v2_runs (run_id,issue_id,attempt,kind,idempotency_key,request_payload_sha256,
+		worker_device,harness,status) VALUES ($1,$2,3,'execute',$1,$3,$4,'fixture','running')`,
+		replacementRun, execution.IssueID, draft.Digest, lifecycle)
+	second := complete(replacementRun, 3, "Replacement candidate")
+	if _, err := owner.AcceptWorkflowDelivery(ctx, projectID, first.DeliveryID, first.DeliveryDigest); !errors.Is(err, domain.Stale) {
+		t.Fatalf("old candidate must be stale after replacement: %v", err)
+	}
+	expect(duplicate, domain.Stale)
+	replay, err := main.DelegateWorkflowReview(ctx, projectID, request)
+	if err != nil || !reflect.DeepEqual(replay, receipts[0]) {
+		t.Fatalf("old key must still return the original receipt: %+v (%v)", replay, err)
+	}
+	next := request
+	next.IdempotencyKey, next.DeliveryID, next.DeliveryDigest = "replacement-review", second.DeliveryID, second.DeliveryDigest
+	review, err := main.DelegateWorkflowReview(ctx, projectID, next)
+	if err != nil || review.Attempt != 4 || review.TargetDeliveryID != second.DeliveryID || review.TargetDeliveryDigest != second.DeliveryDigest {
+		t.Fatalf("replacement review: %+v (%v)", review, err)
+	}
+	var count int
+	var retainedState string
+	if err := conn.QueryRow(ctx, `SELECT count(*),min(i.status) FROM bean_v2_runs r
+		JOIN bean_v2_issues i USING(issue_id) WHERE i.issue_id=$1 AND r.kind='review'`, execution.IssueID).
+		Scan(&count, &retainedState); err != nil || count != 2 || retainedState != "in_review" {
+		t.Fatalf("two exact review attempts must retain the current review gate: %d, %s (%v)", count, retainedState, err)
+	}
+
+	spec.Goal = "New approved revision"
+	replacementPlan, err := main.DraftWorkflowPlan(ctx, projectID, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := owner.ApproveWorkflowPlan(ctx, projectID, replacementPlan.Revision, replacementPlan.Digest); err != nil {
+		t.Fatal(err)
+	}
+	newKey := next
+	newKey.IdempotencyKey = "superseded-plan-review"
+	expect(newKey, domain.Stale)
+	archivedReview, err := owner.DelegateWorkflowReview(ctx, projectID, next)
+	if err != nil || !reflect.DeepEqual(archivedReview, review) {
+		t.Fatalf("plan supersession changed an existing receipt: %+v (%v)", archivedReview, err)
+	}
+}
