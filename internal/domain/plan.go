@@ -39,9 +39,13 @@ type Spec struct {
 	Suite         string `json:"test_suite_sha256,omitempty"`
 	KnowledgeHash string `json:"knowledge_sha256,omitempty"`
 	Reviewer      string `json:"reviewer,omitempty"`
+	Follow        string `json:"follow,omitempty"`
 }
 
 func (s Spec) Validate() error {
+	if s.Follow != "" && (s.Follow != FollowVerifyDeliveredOnce || s.Operation != FirstLine || s.Output != VersionPath) {
+		return Invalid
+	}
 	if s.Operation == coding.Operation {
 		base := CodingSpec(s.Acceptor)
 		base.KnowledgeHash = s.KnowledgeHash
