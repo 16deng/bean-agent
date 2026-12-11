@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import pty
+import re
 import select
 import struct
 import subprocess
@@ -15,6 +16,17 @@ import sys
 import tempfile
 import termios
 import time
+
+
+def painted_text(screen):
+    # Replay the workbench's row writes from the latest full clear.
+    frame = screen.rsplit(b"\x1b[H\x1b[2J", 1)[-1]
+    initial = frame.split(b"\x1b", 1)[0]
+    rows = dict(enumerate(initial.split(b"\r\n"), 1))
+    for row, text, erase in re.findall(rb"\x1b\[(\d+);1H([^\x1b]*)(\x1b\[K)?", frame):
+        if text or erase:
+            rows[int(row)] = text
+    return b"\n".join(rows[row] for row in sorted(rows))
 
 
 @contextmanager
@@ -32,7 +44,7 @@ def terminal(argv, env, columns, cwd, transcript=None, controls=None):
     screen = bytearray() if transcript is None else transcript
     offset = 0
 
-    def expect(text, *, absent=()):
+    def expect(text, *, absent=(), visible=(), hidden=()):
         nonlocal offset
         wanted = text.encode()
         deadline = time.monotonic() + 8
@@ -42,7 +54,11 @@ def terminal(argv, env, columns, cwd, transcript=None, controls=None):
                 section = screen[offset:found + len(wanted)]
                 assert all(value.encode() not in section for value in absent), section
                 offset = found + len(wanted)
-                return
+                if visible or hidden:
+                    painted = painted_text(screen[:offset])
+                    assert all(value.encode() in painted for value in visible), painted
+                    assert all(value.encode() not in painted for value in hidden), painted
+                return bytes(section)
             left = deadline - time.monotonic()
             if left <= 0 or not select.select([master], [], [], left)[0]:
                 raise AssertionError(f"missing {text!r} in {screen[-2400:]!r}")
@@ -210,7 +226,7 @@ def run(binary, root, project_entry):
         assert len(reads.read_text().splitlines()) == 1
         assert json.loads(reads.read_text()) == draft
         assert not json.loads(draft_file.read_text())["text"]
-        expect("Ctrl+J Newline")
+        expect("\x1b[18;3H", visible=("Ctrl+J Newline",))
         send("fixture response fails\r")
         expect("Message saved; follow-up failed")
         assert not json.loads(draft_file.read_text())["text"]

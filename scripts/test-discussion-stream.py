@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import runpy
 import subprocess
 import sys
@@ -11,6 +12,7 @@ from pathlib import Path
 
 composer = runpy.run_path(str(Path(__file__).with_name("test-discussion-composer.py")))
 terminal, await_json = composer["terminal"], composer["await_json"]
+CLEAR = b"\x1b[H\x1b[2J"
 
 APP_SERVER = r'''
 import json
@@ -76,6 +78,7 @@ for line in sys.stdin:
                 event("item/started", item={"id": str(index), "type": "commandExecution",
                       "status": "inProgress", "command": "hidden fixture command"})
             event("item/agentMessage/delta", itemId="message", delta="首段e")
+            wait(ROOT / "extend-preview")
             event("item/agentMessage/delta", itemId="message", delta="\u0301\x1b[31m片段")
             wait(ROOT / "finish")
             event("item/completed", item={"id": "message", "type": "agentMessage", "text": FINAL})
@@ -134,28 +137,45 @@ def run(binary, root, columns):
         assert discussion[:len(initial_discussion)] == initial_discussion
         return [row["text"] for row in discussion[len(initial_discussion):]]
 
-    transcript = bytearray()
-    with terminal([binary], env, columns, repo, transcript) as (_, expect, send, leave):
+    transcript, controls = bytearray(), {}
+    preview = "首段e\u0301 [31m片段"
+    with terminal([binary], env, columns, repo, transcript, controls=controls) as (_, expect, send, leave):
         expect("Talk to lead")
         expect("Ctrl+J Newline")
+        expect("\x1b[18;3H", visible=("\n> \n", "Tab Switch"))
+        assert transcript.count(CLEAR) == 1
         send(first + "\r")
         expect("Main Agent · Command running")
-        expect("首段e\u0301 [31m片段")
+        expect("首段e")
+        expect("\x1b[18;3H", visible=("\n> \n",))
+        (root / "extend-preview").touch()
+        update = expect(preview) + expect("\x1b[18;3H", visible=("\n> \n", preview))
+        changed_row = re.fullmatch(rb"\x1b\[(\d+);1H" + re.escape(preview.encode()) + rb"\x1b\[K\x1b\[18;3H", update)
+        assert changed_row is not None and 2 < int(changed_row[1]) < 18, update
         assert transcript.count("Main Agent · Command running".encode()) <= 5
         assert replies() == [first]
+        controls["resize"](columns, 24)
+        resized = expect(preview) + expect("\x1b[22;3H", visible=(preview, "\n> \n", "Ctrl+J Newline"))
+        assert resized.startswith(CLEAR) and resized.count(CLEAR) == 1, resized
         send(b"\t\r")
         expect("#1 Issue discussion", absent=("Command running", "首段e"))
+        expect("\x1b[7;36H", visible=("#1 Issue discussion", "i Write"), hidden=("Command running", "首段e"))
         send("i")
         expect("#1 Issue message", absent=("Command running", "首段e"))
-        send("任务内追加\r")
+        send("任务内追加")
+        expect("> 任务内追加")
+        expect("\x1b[3;13H", visible=("#1 Issue message", "> 任务内追加"), hidden=("Command running", "首段e"))
+        send("\r")
         expect("Message saved to issue #1", absent=("Command running", "首段e"))
         assert json.loads(history.read_text())["issues"][0]["comments"][0]["text"] == "任务内追加"
         assert replies() == [first]
         send("m")
-        expect("首段e\u0301 [31m片段")
+        expect(preview)
         expect("Ctrl+J Newline")
+        expect("\x1b[22;3H", visible=(preview, "\n> \n"))
         send(b"\x1b[200~" + second.encode() + b"\x1b[201~")
         expect("> 下一行")
+        expect("\x1b[22;9H", visible=(preview, "> 下一行"))
         send(b"\r")
         expect("Wait for the current reply")
         saved = await_json(draft, lambda value: value["text"] == second)
@@ -175,6 +195,7 @@ def run(binary, root, columns):
         (root / "fail").touch()
         expect("Message saved; follow-up failed")
         leave()
+    assert transcript.count(CLEAR) == 2
     assert replies() == [first, final, second]
     assert [json.loads(line) for line in (root / "requests.jsonl").read_text().splitlines()] == [first, second]
     for suppressed in (b"hidden fixture command", b"unrelated text", b"\x1b[31m"):
@@ -195,6 +216,9 @@ def run(binary, root, columns):
     assert not list((Path(env["XDG_CACHE_HOME"]) / "bean-agent").glob("codex-*"))
     assert not list(root.glob("bean-agent-call-*"))
     assert replies() == [first, final, second, quit_early]
+    print(json.dumps({"columns": columns, "preview_row": int(changed_row[1]), "preview_delta_bytes": len(update),
+                      "full_clears": transcript.count(CLEAR), "resident_cursor_rows": [18, 22],
+                      "issue_cursor": [3, 13], "real_models": 0}))
 
 
 if __name__ == "__main__":
