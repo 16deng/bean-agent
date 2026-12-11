@@ -48,7 +48,8 @@ type issueExportManifest struct {
 }
 
 // ExportIssueFiles publishes only the verified actual file from an authorized inspection.
-// A nonempty receipt with an error means directory sync failed but the archive path was revalidated.
+// A nonempty receipt with an error means directory sync failed but the receipt
+// path was revalidated against the same archive inode that was synced.
 func ExportIssueFiles(parent string, s IssueExportSelection, v domain.Inspection) (IssueExport, error) {
 	var result IssueExport
 	if err := s.Validate(); err != nil {
@@ -156,13 +157,18 @@ func publishIssueExport(h *Host, parent, name string, data []byte, syncDir func(
 		return result, err
 	}
 	tmp = ""
-	if err = compareIssueExport(fd, name, data, true); err != nil {
+	archive, identity, err := compareIssueExport(fd, name, data)
+	if err != nil {
+		return result, err
+	}
+	// Keep the synced inode open through revalidation so it cannot be reused.
+	defer archive.Close()
+	if err = archive.Sync(); err != nil {
 		return result, err
 	}
 	syncErr := syncDir()
 
-	// Revalidate the path even when sync fails: a partial receipt must also
-	// point to the checked archive. Compare the saved descriptor identity.
+	// Even a partial receipt must point to the same checked and synced inode.
 	current, err := Open(parent)
 	if err != nil {
 		return result, fmt.Errorf("output directory path could not be reopened: %w", domain.Changed)
@@ -173,8 +179,13 @@ func publishIssueExport(h *Host, parent, name string, data []byte, syncDir func(
 	if unix.Fstat(currentFD, &binding) != nil || binding.Dev != directory.Dev || binding.Ino != directory.Ino {
 		return result, fmt.Errorf("output directory path no longer identifies the publication directory: %w", domain.Changed)
 	}
-	if err = compareIssueExport(currentFD, name, data, false); err != nil {
+	final, finalIdentity, err := compareIssueExport(currentFD, name, data)
+	if err != nil {
 		return result, fmt.Errorf("archive at receipt path could not be revalidated: %w", err)
+	}
+	defer final.Close()
+	if finalIdentity.Dev != identity.Dev || finalIdentity.Ino != identity.Ino {
+		return result, fmt.Errorf("archive at receipt path no longer identifies the synced file: %w", domain.Changed)
 	}
 
 	result = IssueExport{File: filepath.Join(parent, name), Digest: domain.Hash(data)}
@@ -185,23 +196,23 @@ func publishIssueExport(h *Host, parent, name string, data []byte, syncDir func(
 	return result, nil
 }
 
-func compareIssueExport(dir int, name string, expected []byte, syncFile bool) error {
+// compareIssueExport validates the opened file and returns it and its stat.
+// On success, the caller owns the descriptor.
+func compareIssueExport(dir int, name string, expected []byte) (*os.File, unix.Stat_t, error) {
+	var st unix.Stat_t
 	fd, err := unix.Openat(dir, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return domain.Changed
+		return nil, st, domain.Changed
 	}
 	f := os.NewFile(uintptr(fd), "existing issue export")
-	defer f.Close()
-	var st unix.Stat_t
 	if unix.Fstat(fd, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Nlink != 1 || st.Size != int64(len(expected)) || st.Uid != uint32(os.Geteuid()) || st.Mode&0077 != 0 {
-		return domain.Changed
+		_ = f.Close()
+		return nil, st, domain.Changed
 	}
 	got, err := io.ReadAll(io.LimitReader(f, int64(len(expected))+1))
 	if err != nil || !bytes.Equal(got, expected) {
-		return domain.Changed
+		_ = f.Close()
+		return nil, st, domain.Changed
 	}
-	if syncFile {
-		return f.Sync()
-	}
-	return nil
+	return f, st, nil
 }

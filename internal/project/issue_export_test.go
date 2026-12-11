@@ -110,6 +110,45 @@ func TestIssueExportDirectoryReplacedDuringSync(t *testing.T) {
 	}
 }
 
+func TestIssueExportArchiveReplacedDuringSync(t *testing.T) {
+	for _, phase := range []string{"sync succeeds", "sync fails"} {
+		t.Run(phase, func(t *testing.T) {
+			parent := t.TempDir()
+			h, err := Open(parent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer h.Close()
+
+			const name = "archive.zip"
+			data := []byte("deterministic synthetic archive")
+			replacement := filepath.Join(parent, "fixture")
+			// Create a distinct inode before publication, with identical bytes and mode.
+			if err := os.WriteFile(replacement, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(replacement, 0600); err != nil {
+				t.Fatal(err)
+			}
+			got, err := publishIssueExport(h, parent, name, data, func() error {
+				if err := os.Rename(replacement, filepath.Join(parent, name)); err != nil {
+					t.Fatal(err)
+				}
+				if phase == "sync fails" {
+					return errors.New("forced directory sync failure")
+				}
+				if err := h.root.Sync(); err != nil {
+					t.Fatal(err)
+				}
+				return nil
+			})
+			if !errors.Is(err, domain.Changed) || got != (IssueExport{}) {
+				t.Fatalf("identical archive on a different inode: got %+v, %v; want no receipt and domain.Changed", got, err)
+			}
+		})
+	}
+}
+
 func TestIssueExportPrivateUnderStrictUmask(t *testing.T) {
 	parent := t.TempDir()
 	h, err := Open(parent)
