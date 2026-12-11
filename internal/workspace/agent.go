@@ -1,19 +1,11 @@
 package workspace
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
-	"time"
-
-	"github.com/16deng/bean-agent/internal/adapter/codex"
 )
 
 type request struct {
@@ -34,96 +26,6 @@ type request struct {
 	Digest       string            `json:"candidate_digest,omitempty"`
 	Patch        string            `json:"patch,omitempty"`
 	Tests        []TestResult      `json:"tests,omitempty"`
-}
-
-type reply struct {
-	Session string `json:"session"`
-	Text    string `json:"text"`
-}
-
-func callAgent(parent context.Context, provider Agent, req request) (reply, error) {
-	ctx, cancel := context.WithTimeout(parent, 8*time.Minute)
-	defer cancel()
-	body, err := json.Marshal(req)
-	if err != nil {
-		return reply{}, err
-	}
-	if len(body) > maxResponse {
-		return reply{}, errors.New("selected Agent context exceeds 2 MiB")
-	}
-	scratch, err := os.MkdirTemp("", "bean-agent-call-")
-	if err != nil {
-		return reply{}, err
-	}
-	defer os.RemoveAll(scratch)
-	switch provider.Kind {
-	case "codex":
-		canary := filepath.Join(scratch, "unselected")
-		if err = os.WriteFile(canary, []byte("outside selection\n"), fileMode); err != nil {
-			return reply{}, err
-		}
-		s, err := codex.Open(ctx, codex.Options{Role: req.Role, Canary: canary, Executable: provider.Command,
-			Model: provider.Model, Instructions: req.Instructions, Tools: []codex.Tool{}})
-		if err != nil {
-			return reply{}, err
-		}
-		defer s.Close()
-		answer, err := s.Turn(ctx, string(body), func(context.Context, string, json.RawMessage) (any, error) {
-			return nil, errors.New("tool is outside this session's grant")
-		})
-		return reply{Session: s.ID, Text: answer}, err
-	case "claude":
-		cli := provider.Command
-		if cli == "" {
-			cli = "claude"
-		}
-		args := []string{"--bare", "--print", "--tools", "", "--disallowedTools", "*", "--strict-mcp-config",
-			"--no-session-persistence", "--no-chrome", "--output-format", "json", "--system-prompt", req.Instructions}
-		if provider.Model != "" {
-			args = append(args, "--model", provider.Model)
-		}
-		raw, err := runAdapter(ctx, scratch, cli, args, body)
-		if err != nil {
-			return reply{}, err
-		}
-		var result struct {
-			Session string `json:"session_id"`
-			Text    string `json:"result"`
-			Failed  bool   `json:"is_error"`
-		}
-		if json.Unmarshal(raw, &result) != nil || result.Failed || result.Session == "" {
-			return reply{}, errors.New("Claude did not return a successful native session receipt")
-		}
-		return reply{Session: result.Session, Text: result.Text}, nil
-	case "command":
-		raw, err := runAdapter(ctx, scratch, provider.Command, provider.Args, body)
-		if err != nil {
-			return reply{}, err
-		}
-		var result reply
-		if decode(raw, &result) != nil || result.Session == "" {
-			return reply{}, errors.New("configured adapter did not return {session,text}")
-		}
-		return result, nil
-	default:
-		return reply{}, errors.New("unknown Agent runtime")
-	}
-}
-
-func runAdapter(ctx context.Context, dir, executable string, argv []string, input []byte) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, executable, argv...)
-	cmd.Dir = dir
-	cmd.Stdin = bytes.NewReader(input)
-	cmd.WaitDelay = 2 * time.Second
-	out := &limitedBuffer{Limit: maxResponse}
-	cmd.Stdout, cmd.Stderr = out, io.Discard
-	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("configured Agent CLI %s: %w", filepath.Base(executable), err)
-	}
-	if out.Truncated {
-		return nil, errors.New("Agent response exceeds 2 MiB")
-	}
-	return out.Bytes(), nil
 }
 
 func structured(text string, dest any) error {

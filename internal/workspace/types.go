@@ -26,10 +26,12 @@ const (
 var namePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,47}$`)
 
 type Agent struct {
-	Kind    string   `json:"kind"`
-	Command string   `json:"command,omitempty"`
-	Model   string   `json:"model,omitempty"`
-	Args    []string `json:"args,omitempty"` // Operator-owned parameters for a command adapter.
+	Kind       string   `json:"kind"`
+	Command    string   `json:"command,omitempty"`
+	Model      string   `json:"model,omitempty"`
+	Args       []string `json:"args,omitempty"`
+	ModelFlag  string   `json:"model_flag,omitempty"`
+	ModelsArgv []string `json:"models_argv,omitempty"`
 }
 
 type Check struct {
@@ -265,20 +267,8 @@ func (c *Config) validate() error {
 		return errors.New("configure the review Agent")
 	}
 	for name, agent := range c.Agents {
-		if !namePattern.MatchString(name) {
-			return fmt.Errorf("invalid Agent name %q", name)
-		}
-		switch agent.Kind {
-		case "codex", "claude":
-			if len(agent.Args) != 0 {
-				return fmt.Errorf("%s: args are available only for command adapters", name)
-			}
-		case "command":
-			if agent.Command == "" {
-				return fmt.Errorf("%s: configure the executable", name)
-			}
-		default:
-			return fmt.Errorf("%s: unknown Agent kind %q", name, agent.Kind)
+		if err := agent.validate(name); err != nil {
+			return err
 		}
 	}
 	if len(c.Checks) == 0 {
