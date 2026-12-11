@@ -19,3 +19,11 @@ bean version
 回退客户端前先结束当前任务并核对状态格式与数据库迁移的兼容性。用保存的旧包再次运行安装器即可切回该二进制。已有工作台状态和 PostgreSQL 数据由原路径承载，安装和切回二进制均无需迁移数据。
 
 本地工作台需要 Git。Linux/WSL2 的项目检查需要 Bubblewrap。真实模型执行需要已获准登录的 Harness。各平台的包提供相同 CLI，编程工作机的实际能力取决于平台和运行环境。
+
+## 候选包验收
+
+准备两个不同提交的打包目录，从源码目录运行以下命令。脚本核对四种平台包的压缩包摘要、清单和 Go 构建元数据，并在当前机器用临时目录验证安装、升级、回退和项目历史恢复。
+
+```sh
+python3 scripts/test-client-packages.py /path/to/previous-packages /path/to/new-packages
+```
