@@ -239,19 +239,7 @@ func (s Store) rows(st State, issue *Issue, page int) []row {
 			items = append(items, row{label: strings.TrimSpace(name + "  " + a.Kind + "  " + a.Model), detail: agentSessions(issue, name)})
 		}
 	case 3:
-		for n := len(st.Issues) - 1; n >= 0; n-- {
-			i := st.Issues[n]
-			if i.Final != "" {
-				items = append(items, s.deliveryRow(i, "integration", 1, i.Final))
-			}
-			for _, t := range i.Plan.Tickets {
-				for _, a := range i.Runs[t.ID].Attempts {
-					if a.Candidate != "" {
-						items = append(items, s.deliveryRow(i, t.ID, a.Number, a.Candidate))
-					}
-				}
-			}
-		}
+		return s.inboxRows(st)
 	case 4:
 		for _, name := range st.Config.Knowledge {
 			items = append(items, row{label: name, load: func() string {
@@ -275,6 +263,56 @@ func (s Store) rows(st State, issue *Issue, page int) []row {
 		items = append(items, row{label: "Open project shell"})
 	}
 	return items
+}
+
+func (s Store) inboxRows(st State) []row {
+	var pending, history []row
+	for n := len(st.Issues) - 1; n >= 0; n-- {
+		i := st.Issues[n]
+		current := n == len(st.Issues)-1
+		if current && !i.Approved && i.Phase == "draft" {
+			pending = append(pending, row{
+				label: fmt.Sprintf("Review plan  #%d  %s", i.Number, i.Plan.Goal),
+				load: func() string {
+					plan, _ := json.MarshalIndent(i.Plan, "", "  ")
+					return fmt.Sprintf("Plan #%d awaiting approval\n%s\n\n%s", i.Number, i.Digest, plan)
+				},
+			})
+		}
+		if i.Final != "" {
+			final := s.deliveryRow(i, "integration", 1, i.Final)
+			switch {
+			case i.Phase == "awaiting_acceptance" && !i.Accepted:
+				final.label = "Accept delivery  " + final.label
+				pending = append(pending, final)
+			case current && i.Phase == "blocked":
+				final.label = fmt.Sprintf("Check integration  #%d  %s", i.Number, i.Reason)
+				pending = append(pending, final)
+			default:
+				history = append(history, final)
+			}
+		} else if current && i.Phase == "needs_check" {
+			reason := fmt.Sprintf("Check integration  #%d / 1  %s", i.Number, i.Reason)
+			pending = append(pending, row{label: reason, detail: reason})
+		}
+		for _, t := range i.Plan.Tickets {
+			run := i.Runs[t.ID]
+			if current && i.Phase == "working" && (run.Status == "needs_check" || run.Status == "blocked") && len(run.Attempts) > 0 {
+				attempt := run.Attempts[len(run.Attempts)-1]
+				title := fmt.Sprintf("Check attempt  #%d  %s / %d", i.Number, t.ID, attempt.Number)
+				pending = append(pending, row{label: title + "  " + run.Reason, load: func() string {
+					record, _ := json.MarshalIndent(attempt, "", "  ")
+					return title + "\n" + t.Title + "\n" + run.Reason + "\n\n" + string(record)
+				}})
+			}
+			for _, a := range run.Attempts {
+				if a.Candidate != "" {
+					history = append(history, s.deliveryRow(i, t.ID, a.Number, a.Candidate))
+				}
+			}
+		}
+	}
+	return append(pending, history...)
 }
 
 func agentSessions(issue *Issue, name string) string {
