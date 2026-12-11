@@ -53,6 +53,12 @@ def run(binary, root, columns, rows):
     ledger = state / "workspace.json"
     first = json.loads(bean("plan", "freeze for review"))
 
+    def replace_ledger(data):
+        replacement = ledger.with_suffix(".fixture")
+        replacement.write_bytes(data)
+        replacement.chmod(0o600)
+        replacement.replace(ledger)
+
     def inbox(expect, send, issue):
         send(b"\t\t\t")
         expect(f"Review plan  #{issue['number']}")
@@ -79,8 +85,21 @@ def run(binary, root, columns, rows):
             if rows != 20:
                 controls["resize"](columns, rows)
                 expect(f"\x1b[{rows - 2};3H")
-            inbox(expect, send, first)
             original = ledger.read_bytes()
+            damaged = json.loads(original)
+            del damaged["issues"][0]["number"]
+            invalid = json.dumps(damaged).encode()
+            replace_ledger(invalid)
+            try:
+                inbox(expect, send, {"number": 0})
+                send(b"\r")
+                expect("Plan changed. Reopen Inbox.", hidden=("a Approve",))
+                send("ayq")
+                expect("Review plan  #0")
+                assert ledger.read_bytes() == invalid
+            finally:
+                replace_ledger(original)
+            expect("Review plan  #1")
             plan_detail(expect, send, first)
             send(b"\x1b[B")
             expect("\x1b[4;1H")
@@ -137,7 +156,7 @@ def run(binary, root, columns, rows):
 
     assert calls.read_text().splitlines() == ["planning"] * 3
     print(json.dumps({"terminal": [columns, rows], "same_digest_replacement_refused": True,
-                      "changed_git_head_refused": True, "cancel_restored_scroll": True,
+                      "changed_git_head_refused": True, "unnumbered_plan_refused": True, "cancel_restored_scroll": True,
                       "queued_tasks": ["first", "second"], "approval_receipts": len(receipts),
                       "real_models": 0}))
 
