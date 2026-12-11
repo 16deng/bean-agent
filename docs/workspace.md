@@ -9,12 +9,13 @@
 ```sh
 mkdir -p "$HOME/.local/bin"
 GOBIN="$HOME/.local/bin" go install ./cmd/bean
-"$HOME/.local/bin/bean" version
+export PATH="$HOME/.local/bin:$PATH"
+bean version
 ```
 
-在平时使用 BeanAgent 的终端运行 `command -v bean`，可核对该终端找到的可执行文件路径。`bean version` 或 `bean --version` 显示该二进制的模块版本、构建时的完整修订号和工作树状态。`dirty` 表示构建时源码有未提交改动。Go 可能将本地开发构建的版本记为 `(devel)`。从源码包安装或构建时省略版本控制信息，修订号和工作树状态会显示 `unavailable`。
+这会让当前 shell 优先从安装目录查找 `bean`。用 `command -v bean` 核对实际找到的路径。`bean version` 或 `bean --version` 显示该二进制的模块版本、构建时的完整修订号和工作树状态。`dirty` 表示构建时源码有未提交改动。Go 可能将本地开发构建的版本记为 `(devel)`。从源码包安装或构建时省略版本控制信息，修订号和工作树状态会显示 `unavailable`。
 
-更新时从目标源码版本重复安装，再运行 `bean version` 对照目标修订号。版本查询不需要项目初始化、Agent、数据库或网络。下文使用 `bean` 指代安装的程序，也可以用上面的绝对路径运行。
+更新时从目标源码版本重复安装，再运行 `bean version` 对照目标修订号。版本查询不需要项目初始化、Agent、数据库或网络。下文使用 `bean` 指代安装的程序，也可以用绝对路径 `"$HOME/.local/bin/bean"` 运行。
 
 在 Git 源码目录运行以下命令，可用独立的 HOME 和安装目录试装并替换二进制。第一次查询可与 `git rev-parse HEAD` 对照，替换后修订号和工作树状态应为 `unavailable`。
 
