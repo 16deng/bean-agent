@@ -75,7 +75,9 @@ def check_entry(binary, root):
     finally:
         os.close(master)
         os.close(slave)
-    assert len(json.loads(bean(sub, "workspace", "status"))["discussion"]) == 2
+    discussion = json.loads(bean(sub, "workspace", "status"))["discussion"]
+    messages = [(m["role"], m["text"]) for m in discussion if m["role"] in ("user", "main")]
+    assert messages == [("user", "hello"), ("main", "fixture reply")], messages
     # Explicit state is still usable by scripts outside the repository.
     assert json.loads(bean(root, "workspace", "--state", state, "status"))["repository"] == str(main)
 
