@@ -18,6 +18,7 @@ import (
 	"github.com/16deng/bean-agent/internal/control"
 	"github.com/16deng/bean-agent/internal/domain"
 	fixed "github.com/16deng/bean-agent/internal/fixture"
+	"github.com/16deng/bean-agent/internal/mcp"
 	"github.com/16deng/bean-agent/internal/project"
 	"github.com/16deng/bean-agent/internal/store/postgres"
 	"github.com/16deng/bean-agent/internal/terminal"
@@ -92,6 +93,9 @@ func run(args []string) error {
 	}
 	if args[0] == "live-code" {
 		return liveCode(args, c)
+	}
+	if args[0] == "mcp" && len(args) == 1 {
+		return mcp.Serve(context.Background(), c, os.Stdin, os.Stdout)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -433,4 +437,4 @@ func serve(a string) error {
 	return e
 }
 
-const clientUsage = usage + " | retry-result RUN ATTEMPT [--wait] | send-inputs RUN ATTEMPT | receive-inputs RUN ATTEMPT | " + projectMarkdownUsage
+const clientUsage = usage + " | mcp | retry-result RUN ATTEMPT [--wait] | send-inputs RUN ATTEMPT | receive-inputs RUN ATTEMPT | " + projectMarkdownUsage
