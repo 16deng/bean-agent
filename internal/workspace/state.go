@@ -211,6 +211,9 @@ func (s Store) approve(ctx context.Context, sha string) error {
 		if issue.Phase != "draft" || digest(state.Config) != digest(issue.Plan.Config) {
 			return errors.New("draft or configuration changed; create a new draft")
 		}
+		if err := state.verifyExecutionProject(ctx); err != nil {
+			return err
+		}
 		base, err := head(ctx, state.Repository)
 		if err != nil {
 			return err

@@ -96,6 +96,7 @@ def check_entry(binary, root):
     assert messages == [("user", "hello"), ("main", "fixture reply")], messages
     # Explicit state is still usable by scripts outside the repository.
     assert json.loads(bean(root, "workspace", "--state", state, "status"))["repository"] == str(main)
+    bean(root, "workspace", "--state", state, "run")
 
     # A new repository at the same filesystem path must not start the old scheduler.
     saved = (state / "workspace.json").read_bytes()
@@ -107,6 +108,10 @@ def check_entry(binary, root):
     assert "different Git repository" in bean(main, ok=False, BEAN_WORKSPACE=str(state))
     assert "different Git repository" in bean(main, ok=False, BEAN_WORKSPACE=str(legacy))
     assert "already belongs" in bean(main, "workspace", "--state", legacy, "bind-project", ok=False)
+    for command in (("discuss", "isolated"), ("plan", "isolated"), ("run",)):
+        error = bean(root, "workspace", "--state", state, *command, ok=False)
+        assert "different Git repository" in error, error
+    assert json.loads(bean(root, "workspace", "--state", state, "status"))["discussion"]
     assert not json.loads(bean(main, "workspace", "status")).get("discussion")
     assert (state / "workspace.json").read_bytes() == saved
 

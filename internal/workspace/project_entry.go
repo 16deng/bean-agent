@@ -157,6 +157,33 @@ func currentProjectStore(ctx context.Context, dir string) (Store, error) {
 	return s, nil
 }
 
+func (s State) verifyExecutionProject(ctx context.Context) error {
+	if s.ProjectID == "" {
+		return nil
+	}
+	root, err := repository(ctx, s.Repository)
+	if err != nil || root != s.Repository {
+		return errors.New("the project's configured execution worktree is unavailable")
+	}
+	common, err := commonGitDir(ctx, root)
+	if err != nil {
+		return err
+	}
+	id, err := projectID(common, false)
+	if err != nil || id != s.ProjectID {
+		return errors.New("workspace execution path belongs to a different Git repository; restore the original execution worktree")
+	}
+	return nil
+}
+
+func (s Store) verifyExecutionProject(ctx context.Context) error {
+	state, err := s.read()
+	if err != nil {
+		return err
+	}
+	return state.verifyExecutionProject(ctx)
+}
+
 // Old stores recorded only an execution path. Selecting the original checkout
 // here explicitly authorizes the one-time binding; navigation never makes it.
 func (s Store) bindProject(ctx context.Context) error {

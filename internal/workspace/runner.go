@@ -24,6 +24,9 @@ func (s Store) run(parent context.Context, once bool) error {
 		return err
 	}
 	defer unlock()
+	if err := s.verifyExecutionProject(parent); err != nil {
+		return err
+	}
 	if err = s.recover(); err != nil {
 		return err
 	}
@@ -38,7 +41,7 @@ func (s Store) run(parent context.Context, once bool) error {
 	defer timer.Stop()
 	running := 0
 	for {
-		jobs, err := s.claim(running)
+		jobs, err := s.claim(ctx, running)
 		if err != nil {
 			return err
 		}
@@ -70,7 +73,7 @@ func (s Store) run(parent context.Context, once bool) error {
 	}
 }
 
-func (s Store) claim(running int) ([]job, error) {
+func (s Store) claim(ctx context.Context, running int) ([]job, error) {
 	var jobs []job
 	err := s.update(func(state *State) error {
 		i, _ := state.current()
@@ -121,6 +124,9 @@ func (s Store) claim(running int) ([]job, error) {
 		if len(jobs) == 0 {
 			return errIdle
 		}
+		if err := state.verifyExecutionProject(ctx); err != nil {
+			return err
+		}
 		for n := range jobs {
 			jobs[n].issue, jobs[n].repo = *i, state.Repository
 		}
@@ -128,6 +134,9 @@ func (s Store) claim(running int) ([]job, error) {
 	})
 	if errors.Is(err, errIdle) {
 		err = nil
+	}
+	if err != nil {
+		return nil, err
 	}
 	return jobs, err
 }

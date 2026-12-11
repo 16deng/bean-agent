@@ -255,7 +255,7 @@ func positive(arg string) (int, error) {
 }
 
 func (s Store) attach(ctx context.Context, input io.Reader, out, diagnostics io.Writer) error {
-	if _, err := s.read(); err != nil {
+	if err := s.verifyExecutionProject(ctx); err != nil {
 		return err
 	}
 	executable, err := os.Executable()

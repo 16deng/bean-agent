@@ -74,6 +74,9 @@ func (s Store) discuss(ctx context.Context, message string, plan bool) (any, err
 	}
 	defer unlock()
 	if err = s.update(func(state *State) error {
+		if err := state.verifyExecutionProject(ctx); err != nil {
+			return err
+		}
 		state.addDiscussion("user", message, "")
 		return nil
 	}); err != nil {
