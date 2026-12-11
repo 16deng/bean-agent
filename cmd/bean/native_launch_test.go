@@ -138,6 +138,7 @@ func TestNativeLaunchPTY(t *testing.T) {
 			t.Fatalf("%s: invalid launch receipt (want PID %d and exit %d): %+v", launch.mode, pid, launch.code, row)
 		}
 		seen[row.LaunchID] = row
+		t.Logf("foreground fixture %s: observed PID %d, recorded exit %d", launch.mode, pid, launch.code)
 	}
 
 	f.stop()

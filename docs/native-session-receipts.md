@@ -21,10 +21,8 @@ bean native-run --cli LABEL -- /absolute/program [args...]
 
 父进程在观察到握手后尝试提交一次 ready，并在直接子进程退出后尝试提交一次 exit。子进程退出后的管道读取有时限，后代保留写端不会无限阻塞父进程。API 或回执失败只告警，不改变子进程退出状态，不重启子进程，也不离线补交。终端中断由前台进程组接收；子进程若因信号退出，返回 `128 + 信号编号`。
 
-本迁移补丁仅根据提供的快照编写；未独立核对提交、编译或运行测试。
-
-用下列命令在临时 PostgreSQL 中复跑。用例让固定子程序发出握手并退出，核对重复上报、错误回执、控制端重启和超过列表窗口后的精确查找。
+用下列命令在临时 PostgreSQL 中复跑。真实控制终端用例验证固定子程序的输入、两次握手、正常退出、立即退出和 Ctrl-C。回执用例覆盖拒绝路径、控制端重启和超过列表窗口后的精确查找。
 
 ```sh
-sh scripts/test-postgres.sh go test -race -count=1 -v -run '^TestNativeSessionReceipts$' ./cmd/bean
+sh scripts/test-postgres.sh go test -race -count=1 -v -run '^Test(NativeSessionReceipts|NativeLaunchPTY)$' ./cmd/bean
 ```
