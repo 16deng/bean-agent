@@ -13,7 +13,7 @@ import (
 	"github.com/16deng/bean-agent/internal/store/postgres"
 )
 
-const projectMarkdownUsage = "knowledge save NAME EXPECTED_VERSION | knowledge history NAME [BEFORE_VERSION] | knowledge read NAME VERSION SHA256 | knowledge search [QUERY [AFTER_ALIAS]] | knowledge prepare TITLE ISSUE NOTE_ID WORK_SHA256 [ISSUE NOTE_ID WORK_SHA256 ...] | knowledge curate NAME EXPECTED_VERSION ISSUE NOTE_ID WORK_SHA256 [ISSUE NOTE_ID WORK_SHA256 ...] | knowledge source NAME VERSION SHA256 | knowledge sources NAME VERSION SHA256"
+const projectMarkdownUsage = "knowledge save NAME EXPECTED_VERSION | knowledge history NAME [BEFORE_VERSION] | knowledge read NAME VERSION SHA256 | knowledge search [QUERY [AFTER_ALIAS]] | knowledge prepare TITLE ISSUE NOTE_ID WORK_SHA256 [ISSUE NOTE_ID WORK_SHA256 ...] | knowledge curate NAME EXPECTED_VERSION ISSUE NOTE_ID WORK_SHA256 [ISSUE NOTE_ID WORK_SHA256 ...] | knowledge source NAME VERSION SHA256 | knowledge sources NAME VERSION SHA256 | knowledge export NAME VERSION SHA256 [START END] | knowledge import NAME EXPECTED_VERSION EXPORT_SHA256 | knowledge origin NAME VERSION SHA256"
 
 const knowledgePairUsage = "draft-code main|owner --knowledge-pair BYTES NAME VERSION SHA256 REASON NAME VERSION SHA256 REASON [--review-owner]"
 
@@ -120,11 +120,24 @@ func projectMarkdown(ctx context.Context, c client.Client, args []string, stdin 
 		return json.NewEncoder(stdout).Encode(receipt)
 	case args[0] == "curate" && len(args) >= 6 && (len(args)-3)%3 == 0:
 		return curateProjectMarkdown(ctx, c, args, stdin, stdout)
-	case (args[0] == "read" || args[0] == "source" || args[0] == "sources") && len(args) == 4:
+	case args[0] == "import" && len(args) == 4:
+		return importProjectMarkdown(ctx, c, alias, args[2], args[3], stdin, stdout)
+	case (args[0] == "export" && (len(args) == 4 || len(args) == 6)) ||
+		((args[0] == "read" || args[0] == "source" || args[0] == "sources" || args[0] == "origin") && len(args) == 4):
 		version, err := postgres.Revision(args[2])
 		selected := domain.ProjectMarkdownReceipt{Alias: alias, Version: version, Digest: args[3]}
 		if err != nil || selected.Validate() != nil {
 			return errors.New(args[0] + " requires a positive bounded VERSION and lowercase SHA256 from a save receipt")
+		}
+		if args[0] == "export" {
+			return exportProjectMarkdown(ctx, c, selected, args[4:], stdout)
+		}
+		if args[0] == "origin" {
+			receipt, err := c.ProjectMarkdownImportOrigin(ctx, selected)
+			if err != nil {
+				return fmt.Errorf("import origin of %s version %d: %w", alias, version, err)
+			}
+			return json.NewEncoder(stdout).Encode(receipt)
 		}
 		if args[0] == "source" {
 			receipt, err := c.ProjectMarkdownProvenance(ctx, selected)
