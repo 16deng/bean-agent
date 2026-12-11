@@ -115,6 +115,15 @@ func TestOnlyCheckedReplacementWrites(t *testing.T) {
 	if r, e := c.PublishCode(ctx, 1, next, hash); e != nil || r.Path != domain.CodingFile(1) {
 		t.Fatal(r, e)
 	}
+	desk := f.call(f.main, "", "desk")
+	pending, ok := desk["pending"].([]any)
+	if !ok || len(pending) != 1 {
+		t.Fatalf("published replacement missing from the desk: %v", desk)
+	}
+	item, ok := pending[0].(map[string]any)
+	if !ok || item["run_id"] != float64(old.Run) || item["candidate_sha256"] != hash || item["actual_path"] != domain.CodingFile(old.Run) {
+		t.Fatalf("desk showed a different delivery: %v", desk)
+	}
 	f.call(f.main, "", "accept", "1", hash)
 	f.stop()
 	f.start()

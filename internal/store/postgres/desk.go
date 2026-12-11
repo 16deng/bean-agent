@@ -27,7 +27,7 @@ FROM bean_issues i
 JOIN bean_runs r ON r.id=i.run_id
 WHERE r.revision=$1
   AND i.state='awaiting_acceptance'
-  AND r.state='succeeded'
+  AND r.state IN ('succeeded','retry_succeeded')
   AND r.candidate_digest IS NOT NULL
   AND i.actual_path<>''
   AND ($2='' OR EXISTS (
