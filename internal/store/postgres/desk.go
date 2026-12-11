@@ -30,7 +30,15 @@ WHERE r.revision=$1
   AND r.state='succeeded'
   AND r.candidate_digest IS NOT NULL
   AND i.actual_path<>''
-ORDER BY i.id,r.id`, plan.Revision)
+  AND ($2='' OR EXISTS (
+      SELECT 1 FROM bean_reviews rv
+      WHERE rv.run_id=r.id
+        AND rv.attempt_id=r.attempt_id
+        AND rv.candidate_digest=r.candidate_digest
+        AND rv.reviewer=$2
+        AND rv.verdict='approved'
+  ))
+ORDER BY i.id,r.id`, plan.Revision, plan.Spec.Reviewer)
 		if err != nil {
 			return err
 		}
