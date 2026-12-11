@@ -76,8 +76,9 @@ func (h handler) rework(w http.ResponseWriter, r *http.Request, actor string) (a
 	if err = input(w, r, &body); err != nil {
 		return nil, err
 	}
-	return h.store.Rework(r.Context(), actor, run, body.Attempt, body.Digest)
+	return h.store.Rework(r.Context(), actor, run, body.Attempt, body.Digest, h.host)
 }
+
 func (h handler) reviewVersions(_ http.ResponseWriter, r *http.Request, _ string) (any, error) {
 	run, err := runNumber(r)
 	if err != nil {

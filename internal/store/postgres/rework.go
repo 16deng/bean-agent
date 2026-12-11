@@ -1,15 +1,17 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 
 	"github.com/16deng/bean-agent/internal/domain"
+	"github.com/16deng/bean-agent/internal/project"
 	"github.com/jackc/pgx/v5"
 )
 
-func (s *Store) Rework(ctx context.Context, actor string, id int, attempt, digest string) (domain.Delivery, error) {
+func (s *Store) Rework(ctx context.Context, actor string, id int, attempt, digest string, host *project.Host) (domain.Delivery, error) {
 	var out domain.Delivery
 	if actor != "main" {
 		return out, domain.Denied
@@ -79,9 +81,14 @@ func (s *Store) Rework(ctx context.Context, actor string, id int, attempt, diges
 			return domain.WrongState
 		}
 
-		// Review can precede writeback, but moving the Issue would prevent
-		// the predecessor from publishing its historical artifact later.
-		if prev.WriteState != "written" || prev.ActualPath != domain.CodingFile(prev.Run) {
+		// Moving the Issue prevents the predecessor from publishing again.
+		// Verify the actual bytes before making that transition, not on replay.
+		path := domain.CodingFile(prev.Run)
+		if host == nil || prev.WriteState != "written" || prev.ActualPath != path {
+			return domain.Pending
+		}
+		actual, err := host.Read(path)
+		if err != nil || !bytes.Equal(actual, prev.Candidate) || domain.Hash(actual) != digest {
 			return domain.Pending
 		}
 

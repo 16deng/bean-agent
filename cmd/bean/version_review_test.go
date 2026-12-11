@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"testing"
 
 	"github.com/16deng/bean-agent/internal/client"
@@ -126,16 +127,44 @@ func TestReworkPreservesIssueAndExactVersions(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close(t.Context())
-	var activeRun int
-	if err := db.QueryRow(t.Context(), "SELECT run_id FROM bean_issues WHERE id=$1", int(first["issue_id"].(float64))).Scan(&activeRun); err != nil || activeRun != 1 {
-		t.Fatalf("blocked rework must leave the Issue on A: run=%d, err=%v", activeRun, err)
+	assertIssueOnA := func() {
+		t.Helper()
+		var activeRun int
+		if err := db.QueryRow(t.Context(), "SELECT run_id FROM bean_issues WHERE id=$1", int(first["issue_id"].(float64))).Scan(&activeRun); err != nil || activeRun != 1 {
+			t.Fatalf("blocked rework must leave the Issue on A: run=%d, err=%v", activeRun, err)
+		}
 	}
+	assertIssueOnA()
 	f.call(f.worker, "", "publish", "1")
 	written := f.call(f.main, "", "delivery", "1")
 	data, err := base64.StdEncoding.DecodeString(written["actual_file"].(string))
 	if err != nil || written["write_state"] != "written" || written["actual_path"] != domain.CodingFile(1) || !bytes.Equal(data, candidateA) {
 		t.Fatalf("writeback does not match reviewed A: %v", err)
 	}
+
+	actualPath := filepath.Join(f.root, domain.CodingFile(1))
+	backup := actualPath + ".rework-test-backup"
+	if err := os.Rename(actualPath, backup); err != nil {
+		t.Fatal(err)
+	}
+	f.call(f.main, "artifact_pending", "rework", "1", attemptA, hashA)
+	assertIssueOnA()
+	if _, err := os.Lstat(actualPath); !os.IsNotExist(err) {
+		t.Fatalf("rework must leave the missing artifact absent: %v", err)
+	}
+	changed := append(bytes.Clone(candidateA), '\n')
+	if err := os.WriteFile(actualPath, changed, 0600); err != nil {
+		t.Fatal(err)
+	}
+	f.call(f.main, "artifact_pending", "rework", "1", attemptA, hashA)
+	assertIssueOnA()
+	if got, err := os.ReadFile(actualPath); err != nil || !bytes.Equal(got, changed) {
+		t.Fatalf("rework must leave the changed artifact untouched: %v", err)
+	}
+	if err := os.Rename(backup, actualPath); err != nil {
+		t.Fatal(err)
+	}
+
 	f.call(f.main, "review_required", "accept", "1", hashA)
 	f.call(f.owner, "scope_denied", "rework", "1", attemptA, hashA)
 	f.call(f.worker, "scope_denied", "rework", "1", attemptA, hashA)
@@ -220,9 +249,18 @@ func TestReworkPreservesIssueAndExactVersions(t *testing.T) {
 		}
 		t.Logf("after restart: bean open %s sha256=%s matches reviewed digest and decoded delivery bytes", id, run.sha256)
 	}
+	if err := os.Rename(actualPath, backup); err != nil {
+		t.Fatal(err)
+	}
 	replay := f.call(f.main, "", "rework", "1", attemptA, hashA)
 	if replay["run_id"] != float64(next.Run) || replay["run_state"] != "queued" {
 		t.Fatal(replay)
+	}
+	if _, err := os.Lstat(actualPath); !os.IsNotExist(err) {
+		t.Fatalf("replay must leave the missing artifact absent: %v", err)
+	}
+	if err := os.Rename(backup, actualPath); err != nil {
+		t.Fatal(err)
 	}
 	var issues, runs, enqueues, reviews, signs int
 	err = db.QueryRow(t.Context(), "SELECT (SELECT count(*) FROM bean_issues),(SELECT count(*) FROM bean_runs),(SELECT count(*) FROM bean_events WHERE kind='queued'),(SELECT count(*) FROM bean_reviews),(SELECT count(*) FROM bean_events WHERE kind='accepted')").Scan(&issues, &runs, &enqueues, &reviews, &signs)
