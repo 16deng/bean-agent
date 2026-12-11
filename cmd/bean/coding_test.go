@@ -238,8 +238,17 @@ func TestRealCodingTrial(t *testing.T) {
 		}
 	}
 	sourceRead, suiteRead, edited := false, false, false
+	reproduced, passed := false, false
 	opened, signed := false, false
+	wantOrder := []string{
+		"main/model_delegated", "worker/sandbox_verified_and_native_session_started",
+		"main/foreground_question", "main/foreground_answer", "main/observed_running_worker_after_answer",
+		"worker/published_tested_file", "main/opened_actual_code_and_tests", "main/model_signed_exact_version",
+	}
 	for _, ev := range report.Events {
+		if len(wantOrder) > 0 && ev.Role+"/"+ev.Action == wantOrder[0] {
+			wantOrder = wantOrder[1:]
+		}
 		if ev.Role == "main" && ev.Action == "opened_actual_code_and_tests" {
 			opened = ev.Path == r.ActualPath && ev.Hash == domain.Hash(r.File)
 		}
@@ -252,13 +261,22 @@ func TestRealCodingTrial(t *testing.T) {
 		if ev.Role != "worker" {
 			continue
 		}
-		if ev.Action == "model_edited_source" {
-			if !sourceRead || !suiteRead {
-				t.Fatal("edit preceded reading both approved inputs")
+		switch ev.Action {
+		case "observed_failing_go_test":
+			reproduced = true
+		case "model_edited_source":
+			if !sourceRead || !suiteRead || !reproduced {
+				t.Fatal("edit preceded reading both approved inputs and reproducing the failure")
 			}
 			edited = true
-		}
-		if ev.Action == "read_selected_file" {
+			passed = false
+		case "observed_passing_go_test":
+			passed = edited
+		case "published_tested_file":
+			if !passed {
+				t.Fatal("publication preceded a passing test of the edited source")
+			}
+		case "read_selected_file":
 			switch ev.Path {
 			case coding.Path:
 				if ev.Hash == r.InputHash {
@@ -272,6 +290,9 @@ func TestRealCodingTrial(t *testing.T) {
 				t.Fatalf("unselected path in tool receipt: %q", ev.Path)
 			}
 		}
+	}
+	if !report.Held || len(wantOrder) != 0 {
+		t.Fatalf("real coding trace did not show the ordered foreground reply and delivery: missing %v", wantOrder)
 	}
 	if !edited {
 		t.Fatal("no real model edit in event sequence")
