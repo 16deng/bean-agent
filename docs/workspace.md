@@ -114,9 +114,9 @@ bean workspace use-model reviewer MODEL_ID
 ## 从方案到签收
 
 1. 在 Discussion 里输入需求，和主 Agent 确认范围。用 `/plan 描述` 让主 Agent 拟订任务。
-2. 在 Issues 选中工单后按 Enter，阅读这项任务原有的讨论。按 p 查看该工单的方案，核对固定提交、文件、执行角色、依赖与检查。q 返回上一层，m 回到项目主对话。回到 Discussion 输入 `/approve 方案SHA256`。两个无依赖且分别获准修改不同路径的任务可以并行。
+2. 在 Issues 选中工单后按 Enter，直接进入该任务的对话输入区。按 Ctrl+G 切到只读讨论，再按 `p` 查看该工单的方案，核对固定提交、文件、执行角色、依赖与检查。`q` 返回上一层，`m` 回到项目主对话。回到 Discussion 输入 `/approve 方案SHA256`。两个无依赖且分别获准修改不同路径的任务可以并行。
 3. Inbox 顶部列出需要你处理的事项。选中 `Review plan` 可查看当前待批方案，`Check attempt` 可查看需要核对的尝试编号和原因，`Check integration` 可核对组合交付的问题，`Accept delivery` 可查看待签收版本的补丁和检查。按回车只打开详情。下方仍可查阅历次候选，等待上游依赖的任务可在 Issues 查看。退回理由保存在相应尝试，调度器在获准的返工次数内把原候选和核对意见送回工作角色。每个新候选都需要自己的审查。
-4. 所有任务经审查后，工作台组合候选并重跑项目检查。主 Agent 汇总结果。打开 Inbox 中的 `Accept delivery` 查看补丁和检查，按 `a` 核对签收目标，再按 `y` 确认。按 `n` 可回到原详情。交付版本变化时，重新从 Inbox 打开最新版本。也可在主对话使用 `/accept 任务号 交付SHA256`。
+4. 所有任务经审查后，工作台组合候选并重跑项目检查。主 Agent 汇总结果。打开 Inbox 中的 `Accept delivery` 查看补丁和检查，按 `a` 核对签收目标，再按 `y` 确认。调整终端大小后，按 `a` 重新核对同一版本，再确认。终端太小时可放大，或按 `n` 回到原详情。交付版本变化时，重新从 Inbox 打开最新版本。也可在主对话使用 `/accept 任务号 交付SHA256`。
 
 打开主对话后可直接输入，最近消息显示在输入区上方。按 Enter 发送，Ctrl+J 换行。Tab 保存草稿并切换工作台页面，Ctrl+G 保存草稿并浏览对话历史。浏览时选中 `Talk to …` 后按 Enter 可回到输入区。方向键左右移动，Home 和 End 移到当前行首尾。终端支持括号粘贴时，多行代码整段进入同一草稿。需要执行 `/plan` 等命令时，单独提交一行。每条消息最多 8,192 个 UTF-8 字节。
 
@@ -124,9 +124,11 @@ bean workspace use-model reviewer MODEL_ID
 
 Codex 担任主 Agent 时，Discussion 在完整回复前显示原生文本增量和最近的工具状态。回复期间输入区保持可用，可以编辑下一条草稿，当前回复结束后即可发送。已保存的回复在输入区上方按终端宽度换行，较长的回复可按 Ctrl+G 到历史中阅读全文。Claude Code 和外部命令按当前适配器返回整段答复，期间显示等待状态。
 
-在 Issue 讨论中按 `i` 打开该任务的输入区。用 Tab 缩进，按 Enter 保存到当前 Issue，或按 Ctrl+G 保存草稿并返回。每个 Issue 与主对话各用自己的草稿。形如 `/approve` 的文本在 Issue 里原样记录为评论，按 Enter 保存时 `@` 提及沿用评论规则。看到 `Message saved to issue #N` 表示消息已记入该 Issue 的工作台历史。审批仍由主对话的显式命令提交。
+在 Issues 选中一个 Issue 后按 Enter，最近评论会显示在输入区上方，光标落在输入区。用 Tab 缩进，按 Enter 保存到当前 Issue 后可继续输入。Ctrl+G 保存草稿并切到只读讨论，此时可以按方向键滚动、按 `p` 看计划、按 `q` 返回、按 `m` 回主对话或用 Tab 切页。按 `i` 回到该 Issue 的输入区。每个 Issue 与主对话各用自己的草稿，讨论与计划的浏览位置在本次工作台会话中分别保留。
 
-在 Issue 输入区按 Ctrl+S 保存消息，并尝试发给同一获批 Issue 唯一正在执行且拥有活跃 Codex 回合的任务。每个活跃回合接收一条这样的消息。`Codex received` 表示 App Server 已确认收到。回合结束时，若 Agent 返回匹配消息 ID 的显式答复，`Task Agent reply` 会留在这个 Issue。无唯一接收者时正文仅保存在历史。明确拒绝显示 `Delivery failed`。缺少确认或答复时，原 Issue 保留待核对状态。重新打开工作台可查回执，原消息不会被自动重发或交给另一回合。 [Codex 活跃回合补充输入](https://learn.chatgpt.com/docs/app-server#steer-an-active-turn)
+按 Enter 只把正文保存到当前 Issue。形如 `/approve` 的文本原样记录为评论，`@` 提及沿用评论规则。看到 `Message saved to issue #N` 表示消息已记入该 Issue 的工作台历史。审批仍由主对话的显式命令提交。
+
+按 Ctrl+S 保存消息，并尝试发给同一获批 Issue 唯一正在执行且拥有活跃 Codex 回合的任务。每个活跃回合接收一条这样的消息。输入区保持在原 Issue，回执显示在上方。`Codex received` 表示 App Server 已确认收到。回合结束时，Agent 返回的匹配答复显示为 `Task Agent reply`。无唯一接收者时正文仅保存在历史。明确拒绝显示 `Delivery failed`。缺少确认或答复时，原 Issue 保留待核对状态。重新打开工作台可查回执，原消息不会被自动重发或交给另一回合。 [Codex 活跃回合补充输入](https://learn.chatgpt.com/docs/app-server#steer-an-active-turn)
 
 也可以通过命令行操作同一工作区。
 

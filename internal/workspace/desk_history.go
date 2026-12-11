@@ -24,7 +24,10 @@ func (v *discussionHistoryView) recentLines(entries []Discussion, columns, rows 
 	lines := make([]string, 0, rows)
 	for n := len(entries) - 1; n >= 0 && len(lines) < rows; n-- {
 		message := entries[n]
-		prefix := message.Role + "  "
+		prefix := message.Role
+		if prefix != "" {
+			prefix += "  "
+		}
 		body := strings.TrimRight(message.Text, "\r\n")
 		if len(body) > maxDiscussionHistoryEntryBytes {
 			start := len(body) - maxDiscussionHistoryEntryBytes

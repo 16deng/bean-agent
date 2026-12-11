@@ -6,13 +6,16 @@ import json
 import os
 from pathlib import Path
 import runpy
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 
 fixture = runpy.run_path(str(Path(__file__).with_name("test-discussion-composer.py")))
 terminal, await_json = fixture["terminal"], fixture["await_json"]
+CLEAR = "\x1b[H\x1b[2J"
 
 
 def final_candidate(state, number, name, exit_code=0):
@@ -35,6 +38,11 @@ def write_state(file, state):
     temporary.chmod(0o600)
     temporary.replace(file)
     return file.read_bytes()
+
+
+def narrow_target(number, digest):
+    split_digest = "\n".join(digest[start:start + 21] for start in range(0, len(digest), 21))
+    return f"Accept delivery #{number}?", "\n" + split_digest + "\n"
 
 
 def run(binary, root, columns):
@@ -63,8 +71,14 @@ def run(binary, root, columns):
     ledger["issues"] = [first, second]
     write_state(file, ledger)
 
-    with terminal([*cli, "desk"], env, columns, repo) as (_, expect, send, leave):
+    controls = {}
+    rows = 20 if columns == 40 else 24
+    controlling = sys.platform == "linux"
+    round_trip_us = []
+    with terminal([*cli, "desk"], env, columns, repo, controls=controls, controlling=controlling) as (proc, expect, send, leave):
         expect("Talk to lead")
+        if rows != 20:
+            controls["resize"](columns, rows)
         ledger = await_json(file, lambda value: "accepted" in value["issues"][1])
         original = file.read_bytes()
         send(b"\t\t\t")
@@ -77,9 +91,48 @@ def run(binary, root, columns):
         # Scroll once so cancel must restore the existing detail position.
         send(b"\x1b[B")
         expect("a Accept")
+        controls["resize"](22, 8)
+        expect(CLEAR)
+        expect("#2 Delivery")
         send("a")
-        expect("Accept delivery #2?")
-        expect(second["final"][:16])
+        target = narrow_target(2, second["final"])
+        expect("y Confirm  n Cancel", visible=target)
+        expect("\x1b[6;20H")
+        if controlling:
+            for stopped in (True, False):
+                if stopped:
+                    proc.send_signal(signal.SIGSTOP)
+                    _, status = os.waitpid(proc.pid, os.WUNTRACED)
+                    assert os.WIFSTOPPED(status), status
+                start = time.monotonic_ns()
+                try:
+                    controls["resize"](22, 4)
+                    send("y")
+                    controls["resize"](22, 8)
+                finally:
+                    if stopped:
+                        proc.send_signal(signal.SIGCONT)
+                round_trip_us.append(round((time.monotonic_ns() - start) / 1000, 1))
+                try:
+                    repaint = expect("a Review  n Cancel", visible=target, hidden=("y Confirm",))
+                except AssertionError:
+                    assert file.read_bytes() == original, "queued confirmation changed the ledger before re-review"
+                    raise
+                assert CLEAR.encode() in repaint, repaint
+                send("ya")
+                expect("y Confirm  n Cancel", visible=target)
+                expect("\x1b[6;20H")
+                assert file.read_bytes() == original
+        controls["resize"](22, 4)
+        expect("n Cancel", visible=("Resize to confirm",), hidden=("y Confirm",))
+        send("yn")
+        expect("#2 Delivery")
+        controls["resize"](columns, rows)
+        expect("+old patch", absent=(second["final"][:16],))
+        expect("a Accept")
+        assert file.read_bytes() == original
+
+        send("a")
         expect("y Confirm  n Cancel")
         send(b"\x1b[200~y\x1b[201~n")
         expect("+old patch", absent=(second["final"][:16],))
@@ -91,10 +144,17 @@ def run(binary, root, columns):
         replacement = final_candidate(state, 2, "replacement")
         ledger["issues"][1] = replacement
         changed = write_state(file, ledger)
+        controls["resize"](columns, rows + 1)
+        expect("a Review  n Cancel", visible=(second["final"][:16],), hidden=(replacement["final"][:16], "y Confirm"))
+        send("a")
+        expect("y Confirm  n Cancel", visible=(second["final"][:16],), hidden=(replacement["final"][:16],))
         send("y")
         expect("Delivery changed. Reopen Inbox.")
         assert file.read_bytes() == changed
         send("q")
+        expect("Accept delivery  #2")
+        controls["resize"](columns, rows)
+        expect(CLEAR)
         expect("Accept delivery  #2")
 
         send(b"\x1b[B\r")
@@ -104,7 +164,26 @@ def run(binary, root, columns):
         send("y")
         expect("the final test suite did not pass")
         assert file.read_bytes() == changed
-        send("nq\x1b[A")
+        send("n")
+        expect("#1 Delivery")
+        controls["resize"](22, 6)
+        expect(CLEAR)
+        expect("#1 Delivery")
+        send("a")
+        expect("y Confirm  n Cancel", visible=narrow_target(1, first["final"]))
+        send("y")
+        expect("a Review  n Cancel")
+        expect("\x1b[4;19H", visible=("Accept delivery #1?", "the final test suite \ndid not pass"),
+               hidden=("y Confirm",))
+        send("ya")
+        expect("y Confirm  n Cancel", visible=narrow_target(1, first["final"]))
+        assert file.read_bytes() == changed
+        send("n")
+        expect("#1 Delivery")
+        controls["resize"](columns, rows)
+        expect(CLEAR)
+        expect("#1 Delivery")
+        send("q\x1b[A")
         expect("› Accept delivery  #2")
 
         send(b"\r")
@@ -113,6 +192,11 @@ def run(binary, root, columns):
         expected = json.loads(subprocess.check_output([*cli, "status"], env=env, cwd=repo))
         send("a")
         expect("y Confirm  n Cancel")
+        controls["resize"](columns, rows + 1)
+        expect("a Review  n Cancel", visible=("Accept delivery #2?", replacement["final"][:16]), hidden=("y Confirm",))
+        send("ya")
+        expect("y Confirm  n Cancel", visible=("Accept delivery #2?", replacement["final"][:16]))
+        assert file.read_bytes() == changed
         with terminal([*cli, "desk"], env, columns, repo) as (_, second_expect, second_send, second_leave):
             second_expect("Talk to lead")
             second_send(b"\t\t\t\r")
@@ -142,7 +226,11 @@ def run(binary, root, columns):
         leave()
     assert file.read_bytes() == recorded
     assert (repo / "README.md").read_text() == "original tracked bytes\n"
-    print(json.dumps({"columns": columns, "cancel_preserves_view": True, "stale_refused": True,
+    print(json.dumps({"columns": columns, "rows": rows, "controlling_pty": controlling,
+                      "stopped_and_running_round_trip_us": round_trip_us,
+                      "complete_digest_at_22x8": True, "confirm_blocked_at_22x4": True,
+                      "failed_test_feedback_at_22x6": True, "explicit_review_after_resize": True,
+                      "cancel_preserves_view": True, "stale_refused": True,
                       "failed_tests_refused": True, "recorded_receipts": len(receipts)}))
 
 

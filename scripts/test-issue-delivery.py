@@ -87,12 +87,12 @@ for line in sys.stdin:
         assert not any(note["text"] == MESSAGE for note in request.get("comments", []))
         log("worker.jsonl", {"thread": thread, "turn": turn, "request": request})
     elif method == "turn/steer":
+        msg = json.loads(params["input"][0]["text"])["bean_issue_message"]
+        log("steer.jsonl", {"thread": thread, "turn": turn, **msg})
         assert attempt == 1, "the previous attempt's input must not be replayed"
         assert params["threadId"] == thread and params["expectedTurnId"] == turn
         assert set(params) == {"threadId", "expectedTurnId", "input"}
-        msg = json.loads(params["input"][0]["text"])["bean_issue_message"]
         assert msg["text"] == MESSAGE and msg["id"]
-        log("steer.jsonl", {"thread": thread, "turn": turn, **msg})
         wait("ack")
         if MODE == "rejected":
             emit(id=packet["id"], error={"code": -32600, "message": "fixture busy"})
@@ -130,9 +130,10 @@ if command != ["/bin/sh", "-c", "test -d /work && test -c /work/.git"]:
 '''
 
 
-def run(binary, root, mode, columns):
+def run(binary, root, mode, columns, height):
     message = "请确认这个任务"
     response = "A 任务已经核对"
+    local = "只存本地，不发送"
     env = {
         "HOME": str(root / "home"), "CODEX_HOME": str(root / "codex"),
         "XDG_CACHE_HOME": str(root / "cache"), "PATH": "/usr/bin:/bin",
@@ -174,54 +175,64 @@ def run(binary, root, mode, columns):
     ledger = state / "workspace.json"
     draft = state / "issue-2-draft.json"
     transcript = bytearray()
+    caret = f"\x1b[{height - 2};3H"
 
-    def enter_issue(expect, send, number, phase):
-        send(b"\t")
-        expect(f"#2  {phase}")
+    def open_issue(expect, send, number):
         if number == 1:
             send(b"\x1b[B\x1b[B")
         send(b"\r")
-        expect(f"#{number} Issue discussion")
-        expect("i Write")
-
-    def send_message(expect, send, number, text):
-        send("i")
         expect(f"#{number} Issue message")
-        expect("Ctrl+S Send to active Agent")
+        expect(caret, visible=("Enter Save", "Ctrl+S Send to active Agent", "\n> \n"))
+
+    def send_message(expect, send, number, text, key=b"\x13"):
         send(text)
         expect("> " + text)
-        send(b"\x13")
+        send(key)
         expect(f"Message saved to issue #{number}")
+        expect(caret, visible=(f"#{number} Issue message", "\n> \n"))
 
     def delivery(value, issue=2, index=0):
-        notes = value["issues"][issue - 1].get("comments", [])
-        return notes[index]["delivery"] if len(notes) > index else {}
+        notes = [note["delivery"] for note in value["issues"][issue - 1].get("comments", []) if "delivery" in note]
+        return notes[index] if len(notes) > index else {}
 
-    with terminal([binary], env, columns, repo, transcript) as (_, expect, send, leave):
+    controls = {}
+    with terminal([binary], env, columns, repo, transcript, controls=controls, controlling=True) as (_, expect, send, leave):
+        controls["resize"](columns, height)
         expect("Talk to lead")
         active = await_json(ledger, lambda v: "issue_turn" in v["issues"][1]["runs"].get("a", {}))
         scope = active["issues"][1]["runs"]["a"]["issue_turn"]
-        enter_issue(expect, send, 1, "working")
+        send(b"\t")
+        expect("#2  working")
+        open_issue(expect, send, 1)
         send_message(expect, send, 1, "只留在 B")
         saved = await_json(ledger, lambda v: delivery(v, 1).get("status") == "saved")
         assert saved["issues"][0]["comments"][0]["text"] == "只留在 B"
         assert not (root / "steer.jsonl").exists()
-        send(b"q\x1b[A\x1b[A\r")
-        expect("#2 Issue discussion")
+        send(b"\x07")
+        expect("#1 Issue discussion")
+        send(b"q\x1b[A\x1b[A")
+        expect("#2  working")
+        open_issue(expect, send, 2)
+        if mode == "reply":
+            send_message(expect, send, 2, local, key=b"\r")
+            local_note = json.loads(ledger.read_text())["issues"][1]["comments"][0]
+            assert local_note["text"] == local and "delivery" not in local_note
+            assert not (root / "steer.jsonl").exists()
         send_message(expect, send, 2, message)
         checking = await_json(ledger, lambda v: delivery(v).get("status") == "sending")
         old = delivery(checking)
         assert old["target"] == scope and old["attempt"] == 1
-        assert checking["issues"][1]["comments"][0]["ticket"] == "a"
+        delivered_note = next(note for note in checking["issues"][1]["comments"] if note.get("delivery") == old)
+        assert delivered_note["ticket"] == "a"
         if mode == "reply":
             send_message(expect, send, 2, "忙碌时的第二条")
-            expect("i Write")
             busy = await_json(ledger, lambda v: delivery(v, index=1).get("status") == "saved")
             assert delivery(busy, index=1)["reason"] == "This turn already has an issue message"
         (root / "ack").touch()
         if mode in ("reply", "lost_reply"):
             await_json(ledger, lambda v: delivery(v).get("status") == "received")
             expect("Codex received")
+            expect(caret, visible=("#2 Issue message", "Codex received", "\n> \n"))
         elif mode == "rejected":
             await_json(ledger, lambda v: delivery(v).get("status") == "rejected")
             expect("Delivery failed")
@@ -243,8 +254,9 @@ def run(binary, root, mode, columns):
             assert candidate["tests"] == [{"name": "fixture", "exit": 0,
                                            "output": "Fixed check read the candidate from the temporary worktree\n"}]
         if mode == "reply":
-            expect("Task Agent reply")
             expect(response)
+            expect(caret, visible=("#2 Issue message", "Codex received", "Task Agent reply", response, "\n> \n"),
+                   hidden=("foreign reply", "只留在 B"))
         assert "issue_turn" not in final["issues"][1]["runs"]["a"]
         leave()
 
@@ -257,18 +269,16 @@ def run(binary, root, mode, columns):
     if replacement:
         subprocess.run([binary, "workspace", "retry", "a", "Fixture old process exited"],
                        cwd=repo, env=env, check=True, timeout=10)
-    with terminal([binary], env, columns, repo) as (_, expect, send, leave):
+    with terminal([binary], env, columns, repo, controls=controls, controlling=True) as (_, expect, send, leave):
+        controls["resize"](columns, height)
         expect("Talk to lead")
         if replacement:
             reopened = await_json(ledger, lambda v: "issue_turn" in v["issues"][1]["runs"]["a"])
             assert reopened["issues"][1]["runs"]["a"]["issue_turn"] != scope
             assert reopened["issues"][1]["runs"]["a"]["attempts"][-1]["number"] == 2
-        enter_issue(expect, send, 2, "working")
-        if mode == "reply":
-            send(b"\x1b[B\x1b[A")
-        send("i")
-        expect("#2 Issue message")
-        expect("Ctrl+S Send to active Agent")
+        send(b"\t")
+        expect("#2  working")
+        open_issue(expect, send, 2)
         assert json.loads(draft.read_text())["text"] == ""
         send(b"\x13")
         expect("Enter a message")
@@ -284,12 +294,14 @@ def run(binary, root, mode, columns):
     workers = [json.loads(row) for row in (root / "worker.jsonl").read_text().splitlines()]
     assert [worker["request"]["attempt"] for worker in workers] == ([1, 2] if replacement else [1])
     assert source.read_text() == "original file\n" and not (repo / "outside.txt").exists()
-    print(json.dumps({"mode": mode, "columns": columns, "status": expected, "steers": len(calls),
+    print(json.dumps({"mode": mode, "terminal": [columns, height], "status": expected, "steers": len(calls),
+                      "resident_editor": True, "enter_saved_without_sending": mode == "reply",
                       "reply": mode == "reply", "valid_candidate": candidate_expected,
                       "replacement_attempt": replacement, "synthetic_app_server": True}))
 
 
 if __name__ == "__main__":
-    for mode, columns in (("reply", 40), ("lost_reply", 80), ("lost_ack", 40), ("rejected", 80)):
+    cases = (("reply", 40, 20), ("reply", 80, 24), ("lost_reply", 80, 24), ("lost_ack", 40, 20), ("rejected", 80, 24))
+    for mode, columns, height in cases:
         with tempfile.TemporaryDirectory(prefix="bean-issue-live-") as temp:
-            run(Path(sys.argv[1]).resolve(), Path(temp), mode, columns)
+            run(Path(sys.argv[1]).resolve(), Path(temp), mode, columns, height)
