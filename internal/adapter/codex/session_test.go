@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -47,6 +48,81 @@ func TestTurnUpdatesAreScopedAndKeepTheFinalItem(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("native updates: got %+v, want %+v", got, want)
+	}
+}
+
+type fixtureInbox struct{ take func() TurnInput }
+
+func (fixtureInbox) OpenTurn(context.Context, string, string) error { return nil }
+func (in fixtureInbox) TakeInput(context.Context) TurnInput         { return in.take() }
+
+func TestTurnInboxKeepsTaskOnReceiptWriteFailure(t *testing.T) {
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	defer write.Close()
+	s := &Session{ID: "thread", in: write, enc: json.NewEncoder(write), rx: make(chan packet, 4)}
+	s.rx <- packet{ID: json.RawMessage("1"), Result: json.RawMessage(`{"turn":{"id":"turn"}}`)}
+	var takes, writes int
+	inbox := fixtureInbox{take: func() TurnInput {
+		takes++
+		s.rx <- packet{ID: json.RawMessage("2"), Result: json.RawMessage(`{"turnId":"turn"}`)}
+		return TurnInput{Text: "follow up", Finish: func(delivery InputDelivery) error {
+			writes++
+			if delivery != InputReceived {
+				t.Fatalf("delivery = %d, want received", delivery)
+			}
+			if writes == 1 {
+				return errors.New("transient receipt write failure")
+			}
+			s.rx <- packet{Method: "item/completed", Params: json.RawMessage(`{"threadId":"thread","turnId":"turn","item":{"type":"agentMessage","text":"task result"}}`)}
+			s.rx <- packet{Method: "turn/completed", Params: json.RawMessage(`{"threadId":"thread","turn":{"id":"turn","status":"completed"}}`)}
+			return nil
+		}}
+	}}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	answer, err := s.TurnWithInbox(ctx, "task", nil, inbox)
+	if err != nil || answer != "task result" || takes != 1 || writes != 2 {
+		t.Fatalf("turn = %q, %v, takes = %d, receipt writes = %d", answer, err, takes, writes)
+	}
+	if err := write.Close(); err != nil {
+		t.Fatal(err)
+	}
+	decoder := json.NewDecoder(read)
+	for _, method := range []string{"turn/start", "turn/steer"} {
+		var request packet
+		if err := decoder.Decode(&request); err != nil || request.Method != method {
+			t.Fatalf("request = %s, want %s, %v", request.Method, method, err)
+		}
+	}
+	var extra packet
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		t.Fatalf("unexpected extra request %+v, %v", extra, err)
+	}
+}
+
+func TestSteerTurnTimesOutOnBlockedWrite(t *testing.T) {
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	defer write.Close()
+	s := &Session{ID: "thread", in: write, enc: json.NewEncoder(write)}
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	result := make(chan InputDelivery, 1)
+	go func() { result <- s.steerTurn(ctx, "turn", strings.Repeat("x", 128<<10)) }()
+	select {
+	case delivery := <-result:
+		if delivery != InputUnconfirmed {
+			t.Fatalf("delivery = %d, want unconfirmed", delivery)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the unresponsive pipe blocked past the parent deadline")
 	}
 }
 

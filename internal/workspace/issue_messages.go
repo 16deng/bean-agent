@@ -27,6 +27,7 @@ type issueMessage struct {
 const (
 	issueSaved      = "saved"
 	issueQueued     = "queued"
+	issueSending    = "sending"
 	issueCheck      = "needs_check"
 	issueReceived   = "received"
 	issueReplyCheck = "reply_needs_check"
@@ -55,7 +56,7 @@ func (s Store) recordIssueMessage(ctx context.Context, number int, body, id stri
 			if run.IssueTurn != nil && len(run.Attempts) != 0 {
 				attempt := run.Attempts[len(run.Attempts)-1].Number
 				switch {
-				case state.verifyExecutionProject(ctx) != nil:
+				case state.ProjectID == "" || state.verifyExecutionProject(ctx) != nil:
 					message.Reason = "Project binding unavailable"
 				case findIssueMessage(issue, ticket, attempt, *run.IssueTurn) != nil:
 					message.Reason = "This turn already has an issue message"
@@ -124,7 +125,7 @@ func (box *issueInbox) OpenTurn(ctx context.Context, threadID, turnID string) er
 	turn := issueTurn{Thread: threadID, Turn: turnID}
 	err := box.store.update(func(state *State) error {
 		issue, run := box.running(state)
-		if issue == nil || run.IssueTurn != nil {
+		if issue == nil || run.IssueTurn != nil || state.ProjectID == "" {
 			return errors.New("Codex turn is outside the running task")
 		}
 		if err := state.verifyExecutionProject(ctx); err != nil {
@@ -140,31 +141,35 @@ func (box *issueInbox) OpenTurn(ctx context.Context, threadID, turnID string) er
 	return err
 }
 
-func (box *issueInbox) note(state *State) *Comment {
+func (box *issueInbox) note(state *State) (*Issue, *Comment) {
 	issue, run := box.running(state)
 	if issue == nil || run.IssueTurn == nil || *run.IssueTurn != box.turn {
-		return nil
+		return nil, nil
 	}
-	return findIssueMessage(issue, box.job.ticket.ID, box.job.attempt, box.turn)
+	return issue, findIssueMessage(issue, box.job.ticket.ID, box.job.attempt, box.turn)
 }
 
-func (box *issueInbox) TakeInput(ctx context.Context) (codex.TurnInput, error) {
+func (box *issueInbox) TakeInput(ctx context.Context) codex.TurnInput {
 	state, err := box.store.read()
 	if err != nil {
-		return codex.TurnInput{}, err
+		return codex.TurnInput{}
 	}
-	note := box.note(&state)
+	_, note := box.note(&state)
 	if note == nil || note.Delivery.Status != issueQueued {
-		return codex.TurnInput{}, nil
+		return codex.TurnInput{}
 	}
 	var payload []byte
 	id := note.Delivery.ID
 	err = box.store.update(func(state *State) error {
-		note := box.note(state)
+		issue, note := box.note(state)
 		if note == nil || note.Delivery.ID != id || note.Delivery.Status != issueQueued {
 			return errIdle
 		}
-		if state.verifyExecutionProject(ctx) != nil {
+		if ticket, _ := singleRunningTask(issue); ticket != box.job.ticket.ID {
+			note.Delivery.Status, note.Delivery.Reason = issueRejected, "Issue no longer has one running task"
+			return nil
+		}
+		if state.ProjectID == "" || state.verifyExecutionProject(ctx) != nil {
 			note.Delivery.Status, note.Delivery.Reason = issueRejected, "Project binding unavailable"
 			return nil
 		}
@@ -175,34 +180,32 @@ func (box *issueInbox) TakeInput(ctx context.Context) (codex.TurnInput, error) {
 		if err != nil {
 			return err
 		}
-		// A disconnect after this write leaves evidence of a possible send.
-		note.Delivery.Status = issueCheck
+		// The runner cannot claim another task until this bounded submission
+		// finishes. Recovery will treat this marker as a possible send.
+		note.Delivery.Status = issueSending
 		return nil
 	})
-	if errors.Is(err, errIdle) {
-		return codex.TurnInput{}, nil
-	}
 	if err != nil || len(payload) == 0 {
-		return codex.TurnInput{}, err
+		return codex.TurnInput{}
 	}
 	return codex.TurnInput{Text: string(payload), Finish: func(result codex.InputDelivery) error {
 		return box.recordDelivery(id, result)
-	}}, nil
+	}}
 }
 
 func (box *issueInbox) recordDelivery(id string, result codex.InputDelivery) error {
-	if result == codex.InputUnconfirmed {
-		return nil
-	}
 	err := box.store.update(func(state *State) error {
-		note := box.note(state)
-		if note == nil || note.Delivery.ID != id || note.Delivery.Status != issueCheck {
+		_, note := box.note(state)
+		if note == nil || note.Delivery.ID != id || note.Delivery.Status != issueSending {
 			return errIdle
 		}
-		if result == codex.InputReceived {
+		switch result {
+		case codex.InputReceived:
 			note.Delivery.Status = issueReceived
-		} else {
+		case codex.InputRejected:
 			note.Delivery.Status, note.Delivery.Reason = issueRejected, "Codex rejected the input"
+		default:
+			note.Delivery.Status = issueCheck
 		}
 		return nil
 	})
@@ -250,6 +253,8 @@ func finishIssueTurn(issue *Issue, ticket string, attempt int, run *Run) {
 		switch note.Delivery.Status {
 		case issueQueued:
 			note.Delivery.Status, note.Delivery.Reason = issueRejected, "Task turn ended before sending"
+		case issueSending:
+			note.Delivery.Status = issueCheck
 		case issueReceived:
 			if note.Delivery.Reply == "" {
 				note.Delivery.Status = issueReplyCheck

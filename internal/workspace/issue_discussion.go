@@ -54,6 +54,8 @@ func (message issueMessage) label() string {
 	switch message.Status {
 	case issueQueued:
 		return "Saved · waiting to send"
+	case issueSending:
+		return "Sending · awaiting Codex confirmation"
 	case issueCheck:
 		return "Delivery unconfirmed · check"
 	case issueReceived:

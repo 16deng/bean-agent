@@ -89,6 +89,11 @@ func (s Store) claim(ctx context.Context, running int) ([]job, error) {
 			if slots < 1 {
 				return errIdle
 			}
+			for _, note := range i.Comments {
+				if note.Delivery != nil && note.Delivery.Status == issueSending {
+					return errIdle
+				}
+			}
 			allReady := true
 			for _, task := range i.Plan.Tickets {
 				run := i.Runs[task.ID]

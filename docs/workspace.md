@@ -126,7 +126,7 @@ Codex 担任主 Agent 时，Discussion 在完整回复前显示原生文本增�
 
 在 Issue 讨论中按 `i` 打开该任务的输入区。用 Tab 缩进，按 Enter 保存到当前 Issue，或按 Ctrl+G 保存草稿并返回。每个 Issue 与主对话各用自己的草稿。形如 `/approve` 的文本在 Issue 里原样记录为评论，按 Enter 保存时 `@` 提及沿用评论规则。看到 `Message saved to issue #N` 表示消息已记入该 Issue 的工作台历史。审批仍由主对话的显式命令提交。
 
-在 Issue 输入区按 Ctrl+S，可把已保存的消息发给同一获批 Issue 唯一正在执行且拥有活跃 Codex 回合的任务。每个活跃回合接收一条这样的消息。`Codex received` 表示 App Server 已确认收到。回合结束时，若 Agent 返回匹配消息 ID 的显式答复，`Task Agent reply` 会留在这个 Issue。无唯一接收者时正文仅保存在历史。明确拒绝显示 `Delivery failed`；缺少确认或答复时，原 Issue 保留待核对状态。重新打开工作台可查回执，原消息不会被自动重发或交给另一回合。 [Codex 活跃回合补充输入](https://learn.chatgpt.com/docs/app-server#steer-an-active-turn)
+在 Issue 输入区按 Ctrl+S 保存消息，并尝试发给同一获批 Issue 唯一正在执行且拥有活跃 Codex 回合的任务。每个活跃回合接收一条这样的消息。`Codex received` 表示 App Server 已确认收到。回合结束时，若 Agent 返回匹配消息 ID 的显式答复，`Task Agent reply` 会留在这个 Issue。无唯一接收者时正文仅保存在历史。明确拒绝显示 `Delivery failed`。缺少确认或答复时，原 Issue 保留待核对状态。重新打开工作台可查回执，原消息不会被自动重发或交给另一回合。 [Codex 活跃回合补充输入](https://learn.chatgpt.com/docs/app-server#steer-an-active-turn)
 
 也可以通过命令行操作同一工作区。
 

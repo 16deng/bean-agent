@@ -44,7 +44,7 @@ type TurnUpdate struct {
 // TakeInput returns a zero value when it has no input ready.
 type TurnInbox interface {
 	OpenTurn(context.Context, string, string) error
-	TakeInput(context.Context) (TurnInput, error)
+	TakeInput(context.Context) TurnInput
 }
 
 type InputDelivery uint8
@@ -359,12 +359,15 @@ func (s *Session) runTurn(ctx context.Context, text string, handle Handler, obse
 	}
 	var poll <-chan time.Time
 	var ticker *time.Ticker
-	if inbox != nil {
-		if e = inbox.OpenTurn(ctx, s.ID, t.Turn.ID); e != nil {
-			return "", e
-		}
+	var finishInput func() error
+	if inbox != nil && inbox.OpenTurn(ctx, s.ID, t.Turn.ID) == nil {
 		ticker = time.NewTicker(300 * time.Millisecond)
 		defer ticker.Stop()
+		defer func() {
+			if finishInput != nil {
+				_ = finishInput()
+			}
+		}()
 		poll = ticker.C
 	}
 	var answer string
@@ -383,11 +386,18 @@ func (s *Session) runTurn(ctx context.Context, text string, handle Handler, obse
 				}
 				p = next
 			case <-poll:
-				taken, err := s.takeTurnInput(ctx, t.Turn.ID, inbox)
-				if err != nil {
-					return "", err
+				if finishInput == nil {
+					input := inbox.TakeInput(ctx)
+					if input.Text == "" {
+						continue
+					}
+					delivery := s.steerTurn(ctx, t.Turn.ID, input.Text)
+					finishInput = func() error { return input.Finish(delivery) }
 				}
-				if taken {
+				// Retry saving the outcome, never the input. A ledger error must
+				// not terminate the active coding turn.
+				if finishInput() == nil {
+					finishInput = nil
 					ticker.Stop()
 					poll = nil
 				}
@@ -473,30 +483,32 @@ func (s *Session) runTurn(ctx context.Context, text string, handle Handler, obse
 	}
 }
 
-func (s *Session) takeTurnInput(ctx context.Context, turnID string, inbox TurnInbox) (bool, error) {
-	input, err := inbox.TakeInput(ctx)
-	if err != nil || input.Text == "" {
-		return false, err
-	}
+func (s *Session) steerTurn(ctx context.Context, turnID, text string) InputDelivery {
 	if ctx.Err() != nil {
-		return true, input.Finish(InputUnconfirmed)
+		return InputUnconfirmed
 	}
 	ackCtx, stop := context.WithTimeout(ctx, 3*time.Second)
 	defer stop()
+	deadline, _ := ackCtx.Deadline()
+	pipe, ok := s.in.(*os.File)
+	if !ok || pipe.SetWriteDeadline(deadline) != nil {
+		return InputUnconfirmed
+	}
+	defer pipe.SetWriteDeadline(time.Time{})
 	result, err := s.call(ackCtx, "turn/steer", map[string]any{
 		"threadId": s.ID, "expectedTurnId": turnID,
-		"input": []any{map[string]string{"type": "text", "text": input.Text}},
+		"input": []any{map[string]string{"type": "text", "text": text}},
 	})
 	var receipt struct{ TurnID string }
 	var rejected rpcError
 	switch {
 	case err == nil && json.Unmarshal(result, &receipt) == nil && receipt.TurnID == turnID:
-		return true, input.Finish(InputReceived)
+		return InputReceived
 	case errors.As(err, &rejected):
-		return true, input.Finish(InputRejected)
+		return InputRejected
 	default:
 		// The write may have reached the original turn. Never send it again.
-		return true, input.Finish(InputUnconfirmed)
+		return InputUnconfirmed
 	}
 }
 

@@ -37,8 +37,11 @@ def emit(**payload):
 def event(method, **params):
     emit(method=method, params={"threadId": thread, "turnId": turn, **params})
 
-def finish(text):
+def finish(text, foreign=None):
     event("item/completed", item={"id": "reply", "type": "agentMessage", "text": text})
+    if foreign is not None:
+        event("item/completed", threadId="stale-thread", item={"id": "old", "type": "agentMessage", "text": foreign})
+        event("item/completed", turnId="stale-turn", item={"id": "old", "type": "agentMessage", "text": foreign})
     event("turn/completed", turn={"id": turn, "status": "completed"})
 
 def wait(name):
@@ -73,38 +76,57 @@ for line in sys.stdin:
                     "write": ["README.md"], "checks": ["fixture"]}]}
             finish(json.dumps(plan))
             continue
+        if request["role"] == "review":
+            # Leave independent review pending after the candidate is stored.
+            continue
         assert request["role"] == "development"
-        assert request["issue"] == 2 and request["ticket"]["id"] == "a" and request["attempt"] == 1
+        assert request["issue"] == 2 and request["ticket"]["id"] == "a"
+        attempt = request["attempt"]
+        assert attempt == 1 or (MODE == "lost_reply" and attempt == 2)
         assert "issue_reply" in request["instructions"]
+        assert not any(note["text"] == MESSAGE for note in request.get("comments", []))
         log("worker.jsonl", {"thread": thread, "turn": turn, "request": request})
     elif method == "turn/steer":
+        assert attempt == 1, "the previous attempt's input must not be replayed"
         assert params["threadId"] == thread and params["expectedTurnId"] == turn
         assert set(params) == {"threadId", "expectedTurnId", "input"}
         msg = json.loads(params["input"][0]["text"])["bean_issue_message"]
         assert msg["text"] == MESSAGE and msg["id"]
         log("steer.jsonl", {"thread": thread, "turn": turn, **msg})
         wait("ack")
-        if MODE == "lost_ack":
-            sys.exit()
         if MODE == "rejected":
             emit(id=packet["id"], error={"code": -32600, "message": "fixture busy"})
-        else:
+        elif MODE != "lost_ack":
             emit(id=packet["id"], result={"turnId": turn})
         wait("finish")
         if MODE == "lost_reply":
             sys.exit()
         # These are foreign events, even when their JSON claims the message ID.
         foreign = json.dumps({"changes": [], "issue_reply": {"id": msg["id"], "text": "foreign reply"}})
-        event("item/completed", threadId="stale-thread", item={"id": "old", "type": "agentMessage", "text": foreign})
-        event("item/completed", turnId="stale-turn", item={"id": "old", "type": "agentMessage", "text": foreign})
         # An unauthorized patch in this synthetic response remains subject to
         # the ordinary worktree approval checks independently of the reply.
-        result = {"changes": [{"path": "outside.txt", "content": "outside approval"}]}
         if MODE == "reply":
-            result["issue_reply"] = {"id": msg["id"], "text": RESPONSE}
-        finish(json.dumps(result, ensure_ascii=False))
+            result = {"changes": [{"path": "outside.txt", "content": "outside approval"}],
+                      "issue_reply": {"id": msg["id"], "text": RESPONSE}}
+        else:
+            result = {"changes": [{"path": "README.md", "content": "valid candidate\n"}]}
+        finish(json.dumps(result, ensure_ascii=False), foreign)
     else:
         assert method == "initialized", method
+'''
+
+CHECK_LAUNCHER = r'''#!/usr/bin/python3
+import sys
+from pathlib import Path
+
+args = sys.argv[1:]
+command = args[args.index("--") + 1:]
+assert "--unshare-all" in args
+if command != ["/bin/sh", "-c", "test -d /work && test -c /work/.git"]:
+    assert command == ["/bin/true"]
+    work = Path(args[args.index("/work") - 1])
+    assert (work / "README.md").read_text() == "valid candidate\n"
+    print("Fixed check read the candidate from the temporary worktree")
 '''
 
 
@@ -124,6 +146,9 @@ def run(binary, root, mode, columns):
                     + f"ROOT = Path({str(root)!r})\nMODE = {mode!r}\nMESSAGE = {message!r}\nRESPONSE = {response!r}\n"
                     + APP_SERVER)
     peer.chmod(0o700)
+    checks = root / "fixed-check-launcher"
+    checks.write_text(CHECK_LAUNCHER)
+    checks.chmod(0o700)
     repo = root / "repo"
     subprocess.run(["git", "init", "-q", repo], env=env, check=True)
     source = repo / "README.md"
@@ -133,7 +158,8 @@ def run(binary, root, mode, columns):
                     "commit", "-qm", "fixture"], env=env, check=True)
     config = root / "config.json"
     config.write_text(json.dumps({
-        "main": "lead", "reviewer": "lead", "checks": {"fixture": {"argv": ["true"]}},
+        "main": "lead", "reviewer": "lead", "sandbox": str(checks),
+        "checks": {"fixture": {"argv": ["/bin/true"]}},
         "agents": {name: {"kind": "codex", "command": str(peer)} for name in ("lead", "worker-a", "worker-b")},
     }))
 
@@ -183,7 +209,7 @@ def run(binary, root, mode, columns):
         send(b"q\x1b[A\x1b[A\r")
         expect("#2 Issue discussion")
         send_message(expect, send, 2, message)
-        checking = await_json(ledger, lambda v: delivery(v).get("status") == "needs_check")
+        checking = await_json(ledger, lambda v: delivery(v).get("status") == "sending")
         old = delivery(checking)
         assert old["target"] == scope and old["attempt"] == 1
         assert checking["issues"][1]["comments"][0]["ticket"] == "a"
@@ -199,12 +225,23 @@ def run(binary, root, mode, columns):
         elif mode == "rejected":
             await_json(ledger, lambda v: delivery(v).get("status") == "rejected")
             expect("Delivery failed")
+        else:
+            await_json(ledger, lambda v: delivery(v).get("status") == "needs_check")
+            expect("Delivery unconfirmed")
         (root / "finish").touch()
-        final = await_json(ledger, lambda v: v["issues"][1]["runs"]["a"]["status"] == "needs_check")
+        candidate_expected = mode in ("rejected", "lost_ack")
+        run_status = "reviewing" if candidate_expected else "needs_check"
+        final = await_json(ledger, lambda v: v["issues"][1]["runs"]["a"]["status"] == run_status)
         expected = {"reply": "received", "lost_reply": "reply_needs_check",
                     "lost_ack": "needs_check", "rejected": "rejected"}[mode]
         assert delivery(final)["status"] == expected, final["issues"][1]["comments"]
         assert delivery(final).get("reply") == (response if mode == "reply" else None)
+        if candidate_expected:
+            candidate = json.loads((state / "deliveries/2/a/1/candidate.json").read_text())
+            assert candidate["changes"] == [{"path": "README.md", "content": "valid candidate\n"}]
+            assert candidate["session"] == scope["thread"]
+            assert candidate["tests"] == [{"name": "fixture", "exit": 0,
+                                           "output": "Fixed check read the candidate from the temporary worktree\n"}]
         if mode == "reply":
             expect("Task Agent reply")
             expect(response)
@@ -216,8 +253,16 @@ def run(binary, root, mode, columns):
     # commit. The real editor recognizes its existing ID when it is reopened.
     draft.write_text(json.dumps({"text": message, "cursor": len(message.encode()), "message_id": old["id"]}))
     draft.chmod(0o600)
+    replacement = mode == "lost_reply"
+    if replacement:
+        subprocess.run([binary, "workspace", "retry", "a", "Fixture old process exited"],
+                       cwd=repo, env=env, check=True, timeout=10)
     with terminal([binary], env, columns, repo) as (_, expect, send, leave):
         expect("Talk to lead")
+        if replacement:
+            reopened = await_json(ledger, lambda v: "issue_turn" in v["issues"][1]["runs"]["a"])
+            assert reopened["issues"][1]["runs"]["a"]["issue_turn"] != scope
+            assert reopened["issues"][1]["runs"]["a"]["attempts"][-1]["number"] == 2
         enter_issue(expect, send, 2, "working")
         if mode == "reply":
             send(b"\x1b[B\x1b[A")
@@ -236,10 +281,12 @@ def run(binary, root, mode, columns):
     assert len(again["issues"][1]["comments"]) == len(final["issues"][1]["comments"])
     calls = [json.loads(row) for row in (root / "steer.jsonl").read_text().splitlines()]
     assert calls == [{**scope, "id": old["id"], "text": message}], calls
-    assert len((root / "worker.jsonl").read_text().splitlines()) == 1
+    workers = [json.loads(row) for row in (root / "worker.jsonl").read_text().splitlines()]
+    assert [worker["request"]["attempt"] for worker in workers] == ([1, 2] if replacement else [1])
     assert source.read_text() == "original file\n" and not (repo / "outside.txt").exists()
     print(json.dumps({"mode": mode, "columns": columns, "status": expected, "steers": len(calls),
-                      "reply": mode == "reply", "synthetic_app_server": True}))
+                      "reply": mode == "reply", "valid_candidate": candidate_expected,
+                      "replacement_attempt": replacement, "synthetic_app_server": True}))
 
 
 if __name__ == "__main__":

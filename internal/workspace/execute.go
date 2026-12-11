@@ -225,7 +225,9 @@ If the owner sends a bean_issue_message during this turn, answer it in an additi
 		if err != nil {
 			result.IssueReply = nil
 		}
-		err = errors.Join(err, r.issueInbox.finish(result.IssueReply))
+		// A missing discussion receipt must not discard an otherwise valid
+		// task candidate. The runner will close the turn and retain its status.
+		_ = r.issueInbox.finish(result.IssueReply)
 	} else if err == nil && result.IssueReply != nil {
 		err = errors.New("unexpected issue reply from this Agent runtime")
 	}
