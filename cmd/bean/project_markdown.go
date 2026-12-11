@@ -1,0 +1,72 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strconv"
+
+	"github.com/16deng/bean-agent/internal/client"
+	"github.com/16deng/bean-agent/internal/domain"
+	"github.com/16deng/bean-agent/internal/store/postgres"
+)
+
+const projectMarkdownUsage = "knowledge save NAME EXPECTED_VERSION | knowledge read NAME VERSION SHA256"
+
+func projectMarkdown(ctx context.Context, c client.Client, args []string, stdin io.Reader, stdout io.Writer) error {
+	if len(args) < 3 || !domain.ValidProjectMarkdownAlias(args[1]) {
+		return errors.New("usage: bean " + projectMarkdownUsage + " (NAME: lowercase ASCII letter followed by up to 63 lowercase letters, digits, underscores or hyphens)")
+	}
+	alias := args[1]
+	path := "/v1/threads/ledger/project-markdown/" + alias
+	switch {
+	case args[0] == "save" && len(args) == 3:
+		expected, err := strconv.Atoi(args[2])
+		if err != nil || expected < 0 || expected >= domain.MaxProjectMarkdownVersion {
+			return errors.New("EXPECTED_VERSION must be 0 through 2147483646; use 0 for a new alias")
+		}
+		// Read one sentinel byte beyond the limit to reject, not truncate.
+		b, err := io.ReadAll(io.LimitReader(stdin, domain.MaxProjectMarkdownBytes+1))
+		if err != nil {
+			return fmt.Errorf("read Markdown stdin: %w", err)
+		}
+		req := domain.ProjectMarkdownSave{Expected: &expected, Digest: domain.Hash(b), Content: b}
+		if err := req.Validate(alias); err != nil {
+			return errors.New("stdin must contain nonblank UTF-8 Markdown of at most 8192 bytes")
+		}
+		var receipt domain.ProjectMarkdownReceipt
+		if err := c.Value(ctx, "POST", path, req, &receipt); err != nil {
+			if errors.Is(err, domain.Stale) {
+				return fmt.Errorf("save %s at expected version %d: %w; confirm the current version before trying again", alias, expected, err)
+			}
+			return fmt.Errorf("save %s: %w", alias, err)
+		}
+		if receipt != (domain.ProjectMarkdownReceipt{Alias: alias, Version: expected + 1, Digest: req.Digest}) {
+			return errors.New("save returned an unexpected Markdown receipt")
+		}
+		return json.NewEncoder(stdout).Encode(receipt)
+	case args[0] == "read" && len(args) == 4:
+		version, err := postgres.Revision(args[2])
+		selected := domain.ProjectMarkdownReceipt{Alias: alias, Version: version, Digest: args[3]}
+		if err != nil || selected.Validate() != nil {
+			return errors.New("read requires a positive bounded VERSION and lowercase SHA256 from a save receipt")
+		}
+		var doc domain.ProjectMarkdown
+		path += "/" + strconv.Itoa(version) + "/" + selected.Digest
+		if err := c.Value(ctx, "GET", path, nil, &doc); err != nil {
+			return fmt.Errorf("read %s version %d: %w", alias, version, err)
+		}
+		if doc.ProjectMarkdownReceipt != selected || doc.Validate() != nil {
+			return errors.New("read returned Markdown that does not match the selected receipt")
+		}
+		n, err := stdout.Write(doc.Content)
+		if err == nil && n != len(doc.Content) {
+			return io.ErrShortWrite
+		}
+		return err
+	default:
+		return errors.New("usage: bean " + projectMarkdownUsage)
+	}
+}
