@@ -16,16 +16,29 @@ import (
 
 type action func(http.ResponseWriter, *http.Request, string) (any, error)
 type handler struct {
-	store *postgres.Store
-	keys  map[string][32]byte
-	host  *project.Host
+	store    *postgres.Store
+	keys     map[string][32]byte
+	host     *project.Host
+	observer *postgres.FollowObserver
 }
 
 func New(s *postgres.Store, owner, main, worker string, host *project.Host) (http.Handler, error) {
+	return NewWithFollowObserver(s, owner, main, worker, host, nil)
+}
+
+// NewWithFollowObserver accepts a separately provisioned local observer.
+func NewWithFollowObserver(s *postgres.Store, owner, main, worker string, host *project.Host, observer *postgres.FollowObserver) (http.Handler, error) {
 	if len(owner) < 32 || len(main) < 32 || owner == main {
 		return nil, errors.New("configure two distinct random tokens of at least 32 bytes")
 	}
-	h := handler{s, map[string][32]byte{"owner": sha256.Sum256([]byte(owner)), "main": sha256.Sum256([]byte(main))}, host}
+	h := handler{
+		store: s,
+		keys: map[string][32]byte{
+			"owner": sha256.Sum256([]byte(owner)),
+			"main":  sha256.Sum256([]byte(main)),
+		},
+		host: host, observer: observer,
+	}
 	if worker != "" || host != nil {
 		if len(worker) < 32 || worker == owner || worker == main {
 			return nil, errors.New("configure a separate random worker token of at least 32 bytes")
@@ -42,6 +55,8 @@ func New(s *postgres.Store, owner, main, worker string, host *project.Host) (htt
 	mux.HandleFunc("POST /v1/plans/ledger/revisions/{rev}/approve", h.auth(200, h.approve))
 	mux.HandleFunc("GET /v1/threads/ledger/main", h.auth(200, h.mainStatus))
 	mux.HandleFunc("POST /v1/threads/ledger/main", h.auth(200, h.handoff))
+	mux.HandleFunc("PUT /v1/threads/ledger/follow-selections/{rev}", h.auth(200, h.selectFollow))
+	mux.HandleFunc("POST /v1/threads/ledger/follow-claim", h.auth(200, h.claimFollow))
 	mux.HandleFunc("POST /v1/threads/ledger/comments", h.auth(201, h.comment))
 	mux.HandleFunc("GET /v1/threads/ledger", h.auth(200, h.status))
 	mux.HandleFunc("GET /v1/threads/ledger/events", h.auth(200, h.events))
@@ -136,6 +151,8 @@ func (h handler) route(success int, worker bool, fn action) http.HandlerFunc {
 				case domain.Missing:
 					code = 404
 				case domain.AlreadyPaired, domain.ReviewRequired, domain.Unapproved, domain.Stale, domain.Pending, domain.Changed, domain.WrongState, domain.BadArtifact, domain.KeyConflict, domain.WrongAttempt, domain.KnowledgeBudget:
+					code = 409
+				case domain.FollowBlocked, domain.FollowObservationBlocked:
 					code = 409
 				case domain.Unavailable:
 					code = 501

@@ -121,8 +121,8 @@ func lookup(ctx context.Context, q queryer, id int) (record, error) {
 	v.Thread = domain.Thread
 	var grade []byte
 	err := q.QueryRow(ctx, `SELECT r.id,i.id,r.revision,r.state,i.state,r.input_digest,coalesce(r.candidate_digest,''),i.candidate_path,i.actual_path,i.write_state,coalesce(i.accepted_by,''),coalesce(i.accepted_digest,''),
-  r.input_body,r.candidate,p.title,p.acceptor,p.output_path,(coalesce(t.active=p.revision,false) AND NOT i.archived),i.archived,p.source_path,p.operation,p.goal,p.suite_digest,p.knowledge_digest,r.test_result,coalesce(r.attempt_id,''),p.reviewer
-  FROM bean_runs r JOIN bean_delivery_issues i ON i.run_id=r.id JOIN bean_review_specs p ON p.revision=r.revision CROSS JOIN bean_thread t WHERE r.id=$1`, id).Scan(&v.Run, &v.Issue, &v.Revision, &v.RunState, &v.IssueState, &v.InputHash, &v.OutputHash, &v.CandidatePath, &v.ActualPath, &v.WriteState, &v.AcceptedBy, &v.AcceptedHash, &v.Input, &v.Candidate, &v.Spec.Title, &v.Spec.Acceptor, &v.Spec.Output, &v.active, &v.archived, &v.Spec.Path, &v.Spec.Operation, &v.Spec.Goal, &v.Spec.Suite, &v.Spec.KnowledgeHash, &grade, &v.Attempt, &v.Spec.Reviewer)
+  r.input_body,r.candidate,p.title,p.acceptor,p.output_path,(coalesce(t.active=p.revision,false) AND NOT i.archived),i.archived,p.source_path,p.operation,p.goal,p.suite_digest,p.knowledge_digest,r.test_result,coalesce(r.attempt_id,''),p.reviewer,p.follow
+  FROM bean_runs r JOIN bean_delivery_issues i ON i.run_id=r.id JOIN bean_review_specs p ON p.revision=r.revision CROSS JOIN bean_thread t WHERE r.id=$1`, id).Scan(&v.Run, &v.Issue, &v.Revision, &v.RunState, &v.IssueState, &v.InputHash, &v.OutputHash, &v.CandidatePath, &v.ActualPath, &v.WriteState, &v.AcceptedBy, &v.AcceptedHash, &v.Input, &v.Candidate, &v.Spec.Title, &v.Spec.Acceptor, &v.Spec.Output, &v.active, &v.archived, &v.Spec.Path, &v.Spec.Operation, &v.Spec.Goal, &v.Spec.Suite, &v.Spec.KnowledgeHash, &grade, &v.Attempt, &v.Spec.Reviewer, &v.Spec.Follow)
 	if err == nil && len(grade) > 0 {
 		err = json.Unmarshal(grade, &v.Tests)
 	}
