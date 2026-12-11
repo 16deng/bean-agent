@@ -9,12 +9,12 @@ import (
 )
 
 // Confirm only the fresh, pre-delivery state of this coding attempt.
-func attemptState(raw []byte, run int, attempt, hash, state string) bool {
-	var d domain.Delivery
-	return exactFields(raw, map[string]any{"thread_id": &d.Thread, "run_id": &d.Run, "issue_id": &d.Issue, "revision": &d.Revision,
+func attemptState(raw []byte, run int, attempt, hash, state string) (d domain.Delivery, ok bool) {
+	ok = exactFields(raw, map[string]any{"thread_id": &d.Thread, "run_id": &d.Run, "issue_id": &d.Issue, "revision": &d.Revision,
 		"run_state": &d.RunState, "issue_state": &d.IssueState, "write_state": &d.WriteState, "input_sha256": &d.InputHash, "attempt_id": &d.Attempt}) &&
 		d.Thread == domain.Thread && d.Run == run && d.Attempt == attempt && d.InputHash == hash && d.RunState == state &&
 		d.Issue > 0 && d.Revision > 0 && d.IssueState == "open" && d.WriteState == "pending"
+	return d, ok
 }
 
 // StartWork reports a definite refusal separately from an unknown outcome.
@@ -31,7 +31,7 @@ func (c Client) StartWork(ctx context.Context, run int, attempt, hash string) (r
 		}
 		return false, err
 	}
-	if !attemptState(b, run, attempt, hash, "running") {
+	if _, ok := attemptState(b, run, attempt, hash, "running"); !ok {
 		return false, domain.BadArtifact
 	}
 	return false, nil
@@ -45,7 +45,7 @@ func (c Client) RecordLoss(ctx context.Context, run int, attempt, hash string) e
 	if err != nil {
 		return err
 	}
-	if !attemptState(b, run, attempt, hash, "needs_check") {
+	if _, ok := attemptState(b, run, attempt, hash, "needs_check"); !ok {
 		return domain.BadArtifact
 	}
 	return nil

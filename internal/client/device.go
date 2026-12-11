@@ -141,10 +141,8 @@ func (d DeviceClient) Start(ctx context.Context, run int, attempt, expectedInput
 	if err != nil {
 		return domain.Delivery{}, err
 	}
-	var delivery domain.Delivery
-	if json.Unmarshal(raw, &delivery) != nil || delivery.Thread != domain.Thread ||
-		delivery.Run != run || delivery.Attempt != attempt || delivery.InputHash != expectedInputSHA ||
-		delivery.RunState != "running" {
+	delivery, ok := attemptState(raw, run, attempt, expectedInputSHA, "running")
+	if !ok {
 		return domain.Delivery{}, invalidReply
 	}
 	return delivery, nil
