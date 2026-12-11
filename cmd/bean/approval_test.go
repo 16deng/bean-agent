@@ -76,7 +76,7 @@ func setup(t *testing.T) *fixture {
 	t.Cleanup(f.stop)
 	return f
 }
-func (f *fixture) start() {
+func (f *fixture) start(extraEnv ...string) {
 	f.t.Helper()
 	prog, e := os.Executable()
 	if e != nil {
@@ -85,6 +85,7 @@ func (f *fixture) start() {
 	f.server = exec.CommandContext(f.t.Context(), prog, "serve")
 	f.server.Dir = f.root
 	f.server.Env = []string{"BEAN_TEST_CLI=1", "BEAN_ADDR=127.0.0.1:0", "BEAN_DATABASE_URL=" + f.dsn, "BEAN_OWNER_TOKEN=" + f.owner, "BEAN_MAIN_TOKEN=" + f.main}
+	f.server.Env = append(f.server.Env, extraEnv...)
 	if f.worker != "" {
 		f.server.Env = append(f.server.Env, "BEAN_WORKER_TOKEN="+f.worker, "BEAN_PROJECT_ROOT="+f.root)
 		if g, e := exec.LookPath("go"); e == nil {

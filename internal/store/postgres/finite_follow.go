@@ -20,6 +20,7 @@ type FollowObserver struct {
 	source   string
 	sample   domain.FollowObservation
 	acquired time.Time
+	peerPID  int
 }
 
 func NewFollowObserver(source string) (*FollowObserver, error) {
@@ -32,10 +33,10 @@ func NewFollowObserver(source string) (*FollowObserver, error) {
 // Publish records a newly acquired observation, not a refresh of cached input.
 // The producer must call this directly at acquisition, in observation order.
 func (o *FollowObserver) Publish(sample domain.FollowObservation) {
-	acquired := time.Now().UTC().Truncate(time.Microsecond)
+	acquired := time.Now()
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	o.sample, o.acquired = sample, acquired
+	o.sample, o.acquired, o.peerPID = sample, acquired, 0
 }
 
 // Invalidate clears the sample for subsequent claims. It serializes with any
@@ -43,7 +44,14 @@ func (o *FollowObserver) Publish(sample domain.FollowObservation) {
 func (o *FollowObserver) Invalidate() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	o.sample, o.acquired = domain.FollowObservation{}, time.Time{}
+	o.sample, o.acquired, o.peerPID = domain.FollowObservation{}, time.Time{}, 0
+}
+
+func freshObservation(acquired, local, wall time.Time) bool {
+	// Sub uses monotonic elapsed time for the local pair. The wall checks
+	// also reject a sample that the service or database sees as implausible.
+	within := func(age time.Duration) bool { return age >= 0 && age <= domain.FollowObservationMaxAge }
+	return !acquired.IsZero() && within(local.Sub(acquired)) && within(local.Round(0).Sub(acquired)) && within(wall.Round(0).Sub(acquired))
 }
 
 func followPlan(p domain.Plan, revision int, digest string) error {
@@ -223,7 +231,7 @@ func (s *Store) ClaimFollow(ctx context.Context, actor string, in domain.FollowC
 		if err = tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
 			return err
 		}
-		if observer.acquired.After(now) || now.Sub(observer.acquired) > domain.FollowObservationMaxAge {
+		if !freshObservation(observer.acquired, time.Now(), now) {
 			return domain.FollowObservationBlocked
 		}
 		if !now.Before(p.ApprovedAt.Add(300 * time.Second)) {
@@ -236,7 +244,9 @@ func (s *Store) ClaimFollow(ctx context.Context, actor string, in domain.FollowC
 			Attempt: v.Attempt, CandidateDigest: v.OutputHash, MainName: main.Name,
 			MainEpoch: main.Epoch, ObservationSource: observer.source}
 		// The same actual PG clock reading gates the insert and stamps it.
-		err = tx.QueryRow(ctx, `WITH stamp AS (SELECT clock_timestamp() AS checked_at)
+		bounded, cancel := context.WithDeadline(ctx, observer.acquired.Add(domain.FollowObservationMaxAge))
+		defer cancel()
+		err = tx.QueryRow(bounded, `WITH stamp AS (SELECT clock_timestamp() AS checked_at)
 			INSERT INTO bean_follow_receipts(revision,plan_sha256,run_id,attempt_id,candidate_sha256,
 				main_name,main_epoch,observation_source,checked_at)
 			SELECT $1,$2,$3,$4,$5,$6,$7,$8,checked_at FROM stamp
@@ -244,8 +254,11 @@ func (s *Store) ClaimFollow(ctx context.Context, actor string, in domain.FollowC
 			  AND checked_at >= $10::timestamptz
 			  AND checked_at <= $10::timestamptz + interval '5 seconds'
 			RETURNING checked_at`, out.Revision, out.PlanDigest, out.Run, out.Attempt,
-			out.CandidateDigest, out.MainName, out.MainEpoch, out.ObservationSource, *p.ApprovedAt, observer.acquired).
+			out.CandidateDigest, out.MainName, out.MainEpoch, out.ObservationSource, *p.ApprovedAt, observer.acquired.UTC().Truncate(time.Microsecond)).
 			Scan(&out.CheckedAt)
+		if errors.Is(bounded.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+			return domain.FollowObservationBlocked
+		}
 		if errors.Is(err, pgx.ErrNoRows) {
 			return domain.FollowBlocked
 		}
