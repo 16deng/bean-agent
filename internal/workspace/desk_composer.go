@@ -23,6 +23,7 @@ type discussionDraft struct {
 
 type discussionComposer struct {
 	draft, saved discussionDraft
+	history      discussionHistoryView
 	dir, path    string
 	issue        int
 	unlock       func()
@@ -219,7 +220,7 @@ func (c *discussionComposer) renderIssue(issue *Issue, width, height int, notice
 	if issue == nil {
 		screen = append(screen, deskLine("Issue is unavailable", width))
 	} else {
-		history := detailLines(strings.TrimRight(issueDiscussionText(issue), "\n"), width-1)
+		history := c.history.recentLines(issueDiscussionEntries(issue, height), width-1, height)
 		historySize := height - len(screen) - len(input) - 3
 		screen = append(screen, history[max(0, len(history)-historySize):]...)
 	}

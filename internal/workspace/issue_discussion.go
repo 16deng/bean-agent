@@ -37,13 +37,34 @@ func issueDiscussionText(issue *Issue) string {
 		textBuilder.WriteString("No comments yet")
 	}
 	for _, note := range issue.Comments {
-		for _, ticket := range issue.Plan.Tickets {
-			if note.Ticket == ticket.ID {
-				fmt.Fprintf(&textBuilder, "%s\n", ticket.Title)
-				break
-			}
+		if title := issueTicketTitle(issue, note.Ticket); title != "" {
+			fmt.Fprintf(&textBuilder, "%s\n", title)
 		}
 		fmt.Fprintf(&textBuilder, "%s\n\n", note.Text)
 	}
 	return textBuilder.String()
+}
+
+func issueTicketTitle(issue *Issue, id string) string {
+	for _, ticket := range issue.Plan.Tickets {
+		if ticket.ID == id {
+			return ticket.Title
+		}
+	}
+	return ""
+}
+
+func issueDiscussionEntries(issue *Issue, rows int) []Discussion {
+	first := max(0, len(issue.Comments)-rows)
+	entries := make([]Discussion, 0, len(issue.Comments)-first+1)
+	if first == 0 {
+		entries = append(entries, Discussion{Text: issue.Plan.Goal})
+	}
+	if len(issue.Comments) == 0 {
+		entries = append(entries, Discussion{Text: "No comments yet"})
+	}
+	for _, note := range issue.Comments[first:] {
+		entries = append(entries, Discussion{Role: issueTicketTitle(issue, note.Ticket), Text: note.Text})
+	}
+	return entries
 }

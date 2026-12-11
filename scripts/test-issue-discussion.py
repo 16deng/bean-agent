@@ -7,6 +7,7 @@ import runpy
 import subprocess
 import sys
 import tempfile
+import time
 
 
 composer_fixture = runpy.run_path(str(Path(__file__).with_name("test-discussion-composer.py")))
@@ -115,6 +116,7 @@ def check_messages(frontend, env, repo, state, second_digest):
 
     sizes = ((80, 24, 1, first_tail), (40, 20, 2, bodies[2][:25]))
     failed_receipt = None
+    history_key_ms = None
     for columns, height, number, preview in sizes:
         controls = {}
         main_caret = f"\x1b[{height - 2};{3 + 2 * len(main_draft)}H"
@@ -134,6 +136,38 @@ def check_messages(frontend, env, repo, state, second_digest):
             expect(draft_caret, visible=(histories[number], "> " + preview), hidden=(histories[3 - number], main_draft))
             if number == 1:
                 before_send = ledger.read_bytes()
+                long_history = json.loads(before_send)
+                notes = long_history["issues"][0]["comments"]
+                notes.extend({"ticket": "", "text": "工作记录" * 640} for _ in range(128))
+                notes.append({"ticket": "fixture", "text": "最新任务历史"})
+                long_bytes = json.dumps(long_history, ensure_ascii=False).encode()
+                replace_ledger(long_bytes)
+                try:
+                    expect("最新任务历史")
+                    keyed_at = time.monotonic()
+                    send("X")
+                    expect("> 记录Xe\u0301尾部")
+                    history_key_ms = round(1000 * (time.monotonic() - keyed_at), 1)
+                    send(b"\x7f")
+                    expect(draft_caret, visible=("最新任务历史", "> " + preview))
+                    assert ledger.read_bytes() == long_bytes
+                finally:
+                    replace_ledger(before_send)
+                moved = json.loads(before_send)
+                moved["issues"].pop(0)
+                moved_bytes = json.dumps(moved).encode()
+                replace_ledger(moved_bytes)
+                try:
+                    expect("Issue is unavailable", visible=(heading,), hidden=(histories[2],))
+                    send(b"\r")
+                    expect("issue not found", visible=(heading, "> " + preview), hidden=(histories[2],))
+                    pending = await_json(issue_files[number], lambda value: value.get("message_id"))
+                    assert pending["text"] == bodies[number] and pending["cursor"] == cursors[number]
+                    assert ledger.read_bytes() == moved_bytes
+                    failed_receipt = pending["message_id"]
+                finally:
+                    replace_ledger(before_send)
+                expect(histories[1])
                 invalid = b"invalid fixture ledger\n"
                 replace_ledger(invalid)
                 try:
@@ -143,7 +177,7 @@ def check_messages(frontend, env, repo, state, second_digest):
                     pending = await_json(issue_files[number], lambda value: value.get("message_id"))
                     assert pending["text"] == bodies[number] and pending["cursor"] == cursors[number]
                     assert ledger.read_bytes() == invalid
-                    failed_receipt = pending["message_id"]
+                    assert pending["message_id"] == failed_receipt
                 finally:
                     replace_ledger(before_send)
             send(b"\r")
@@ -181,6 +215,7 @@ def check_messages(frontend, env, repo, state, second_digest):
                       "terminal_sizes": [[columns, height] for columns, height, _, _ in sizes],
                       "focused_on_entry": True, "focused_after_send": True, "per_issue_cursors_restored": True,
                       "locked_issue_history_visible": True, "failed_send_kept_draft": True,
+                      "missing_issue_refused": True, "long_history_key_ms": history_key_ms,
                       "drafts_isolated": True, "command_literal": True, "main_draft_preserved": True,
                       "recorded_receipts": len(receipts), "terminal_restored": True}))
 
