@@ -23,10 +23,14 @@ import (
 	"github.com/16deng/bean-agent/internal/terminal"
 )
 
-const usage = "bean shell | serve | draft TITLE main|owner [version] | draft-code main|owner [--knowledge-stdin] | show REV | approve REV SHA256 | live-code REV SHA256 [--scripted] | comment TEXT | delegate REV SHA256 [--key KEY] | status | comments | native-sessions [LAUNCH_ID] | inbox | delivery RUN | open RUN | knowledge-open REV SHA256 | accept RUN SHA256 | publish RUN | fixture-main REV SHA256 | fixture-worker RUN"
+const usage = "bean shell | serve | draft TITLE main|owner [version] | draft-code main|owner [--knowledge-stdin] | show REV | approve REV SHA256 | live-code REV SHA256 [--scripted] | comment TEXT | delegate REV SHA256 [--key KEY] | status | comments | native-sessions [LAUNCH_ID] | native-run --cli LABEL -- /absolute/program [args...] | native-handshake | inbox | delivery RUN | open RUN | knowledge-open REV SHA256 | accept RUN SHA256 | publish RUN | fixture-main REV SHA256 | fixture-worker RUN"
 
 func main() {
 	if e := run(os.Args[1:]); e != nil {
+		var status nativeExit
+		if errors.As(e, &status) {
+			os.Exit(int(status))
+		}
 		fmt.Fprintln(os.Stderr, e)
 		os.Exit(1)
 	}
@@ -51,6 +55,15 @@ func run(args []string) error {
 			return errors.New(usage)
 		}
 		return terminal.Shell()
+	}
+	switch args[0] {
+	case "native-handshake":
+		if len(args) != 1 {
+			return errors.New("usage: bean native-handshake")
+		}
+		return terminal.NativeHandshake()
+	case "native-run":
+		return nativeRun(args[1:])
 	}
 	a, e := address()
 	if e != nil {
