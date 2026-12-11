@@ -13,7 +13,7 @@ import (
 	"github.com/16deng/bean-agent/internal/store/postgres"
 )
 
-const projectMarkdownUsage = "knowledge save NAME EXPECTED_VERSION | knowledge history NAME [BEFORE_VERSION] | knowledge read NAME VERSION SHA256 | knowledge search [QUERY [AFTER_ALIAS]]"
+const projectMarkdownUsage = "knowledge save NAME EXPECTED_VERSION | knowledge history NAME [BEFORE_VERSION] | knowledge read NAME VERSION SHA256 | knowledge search [QUERY [AFTER_ALIAS]] | knowledge curate NAME EXPECTED_VERSION ISSUE NOTE_ID WORK_SHA256 [ISSUE NOTE_ID WORK_SHA256 ...] | knowledge source NAME VERSION SHA256 | knowledge sources NAME VERSION SHA256"
 
 const knowledgePairUsage = "draft-code main|owner --knowledge-pair BYTES NAME VERSION SHA256 REASON NAME VERSION SHA256 REASON [--review-owner]"
 
@@ -99,19 +99,11 @@ func projectMarkdown(ctx context.Context, c client.Client, args []string, stdin 
 		}
 		return json.NewEncoder(stdout).Encode(page)
 	case args[0] == "save" && len(args) == 3:
-		expected, err := strconv.Atoi(args[2])
-		if err != nil || expected < 0 || expected >= domain.MaxProjectMarkdownVersion {
-			return errors.New("EXPECTED_VERSION must be 0 through 2147483646; use 0 for a new alias")
-		}
-		// Read one sentinel byte beyond the limit to reject, not truncate.
-		b, err := io.ReadAll(io.LimitReader(stdin, domain.MaxProjectMarkdownBytes+1))
+		req, err := readProjectMarkdownSave(alias, args[2], stdin)
 		if err != nil {
-			return fmt.Errorf("read Markdown stdin: %w", err)
+			return err
 		}
-		req := domain.ProjectMarkdownSave{Expected: &expected, Digest: domain.Hash(b), Content: b}
-		if err := req.Validate(alias); err != nil {
-			return errors.New("stdin must contain nonblank UTF-8 Markdown of at most 8192 bytes")
-		}
+		expected := *req.Expected
 		var receipt domain.ProjectMarkdownReceipt
 		if err := c.Value(ctx, "POST", path, req, &receipt); err != nil {
 			if errors.Is(err, domain.Stale) {
@@ -123,11 +115,27 @@ func projectMarkdown(ctx context.Context, c client.Client, args []string, stdin 
 			return errors.New("save returned an unexpected Markdown receipt")
 		}
 		return json.NewEncoder(stdout).Encode(receipt)
-	case args[0] == "read" && len(args) == 4:
+	case args[0] == "curate" && len(args) >= 6 && (len(args)-3)%3 == 0:
+		return curateProjectMarkdown(ctx, c, args, stdin, stdout)
+	case (args[0] == "read" || args[0] == "source" || args[0] == "sources") && len(args) == 4:
 		version, err := postgres.Revision(args[2])
 		selected := domain.ProjectMarkdownReceipt{Alias: alias, Version: version, Digest: args[3]}
 		if err != nil || selected.Validate() != nil {
-			return errors.New("read requires a positive bounded VERSION and lowercase SHA256 from a save receipt")
+			return errors.New(args[0] + " requires a positive bounded VERSION and lowercase SHA256 from a save receipt")
+		}
+		if args[0] == "source" {
+			receipt, err := c.ProjectMarkdownProvenance(ctx, selected)
+			if err != nil {
+				return fmt.Errorf("source of %s version %d: %w", alias, version, err)
+			}
+			return json.NewEncoder(stdout).Encode(receipt)
+		}
+		if args[0] == "sources" {
+			receipt, err := c.ProjectMarkdownSources(ctx, selected)
+			if err != nil {
+				return fmt.Errorf("sources of %s version %d: %w", alias, version, err)
+			}
+			return json.NewEncoder(stdout).Encode(receipt)
 		}
 		var doc domain.ProjectMarkdown
 		path += "/" + strconv.Itoa(version) + "/" + selected.Digest
@@ -145,4 +153,62 @@ func projectMarkdown(ctx context.Context, c client.Client, args []string, stdin 
 	default:
 		return errors.New("usage: bean " + projectMarkdownUsage)
 	}
+}
+
+func curateProjectMarkdown(ctx context.Context, c client.Client, args []string, stdin io.Reader, stdout io.Writer) error {
+	alias := args[1]
+	count := (len(args) - 3) / 3
+	if count > domain.MaxProjectMarkdownSources {
+		return fmt.Errorf("curate accepts up to %d work-note receipts", domain.MaxProjectMarkdownSources)
+	}
+	sources := make([]domain.WorkNoteSelection, 0, count)
+	for i := 3; i < len(args); i += 3 {
+		issue, err := postgres.Revision(args[i])
+		if err != nil {
+			return err
+		}
+		id, err := domain.ParseEventCursor(args[i+1])
+		source := domain.WorkNoteSelection{Issue: issue, ID: id, Digest: args[i+2]}
+		if err != nil || source.Validate() != nil {
+			return errors.New("curate requires ISSUE, NOTE_ID and WORK_SHA256 from each work-note receipt")
+		}
+		sources = append(sources, source)
+	}
+	if err := domain.ValidateProjectMarkdownSources(sources); err != nil {
+		return errors.New("curate requires distinct work-note receipts")
+	}
+	req, err := readProjectMarkdownSave(alias, args[2], stdin)
+	if err != nil {
+		return err
+	}
+	if len(sources) == 1 {
+		receipt, err := c.CurateProjectMarkdown(ctx, alias, domain.ProjectMarkdownCuration{ProjectMarkdownSave: req, Source: sources[0]})
+		if err != nil {
+			return fmt.Errorf("curate %s at expected version %d: %w", alias, *req.Expected, err)
+		}
+		return json.NewEncoder(stdout).Encode(receipt)
+	}
+	receipt, err := c.CurateProjectMarkdownMany(ctx, alias, domain.ProjectMarkdownMultiCuration{ProjectMarkdownSave: req, Sources: sources})
+	if err != nil {
+		return fmt.Errorf("curate %s at expected version %d: %w", alias, *req.Expected, err)
+	}
+	return json.NewEncoder(stdout).Encode(receipt)
+}
+
+func readProjectMarkdownSave(alias, version string, stdin io.Reader) (domain.ProjectMarkdownSave, error) {
+	var req domain.ProjectMarkdownSave
+	expected, err := strconv.Atoi(version)
+	if err != nil || expected < 0 || expected >= domain.MaxProjectMarkdownVersion {
+		return req, errors.New("EXPECTED_VERSION must be 0 through 2147483646; use 0 for a new alias")
+	}
+	// Read one sentinel byte beyond the limit to reject, not truncate.
+	b, err := io.ReadAll(io.LimitReader(stdin, domain.MaxProjectMarkdownBytes+1))
+	if err != nil {
+		return req, fmt.Errorf("read Markdown stdin: %w", err)
+	}
+	req = domain.ProjectMarkdownSave{Expected: &expected, Digest: domain.Hash(b), Content: b}
+	if err := req.Validate(alias); err != nil {
+		return domain.ProjectMarkdownSave{}, errors.New("stdin must contain nonblank UTF-8 Markdown of at most 8192 bytes")
+	}
+	return req, nil
 }

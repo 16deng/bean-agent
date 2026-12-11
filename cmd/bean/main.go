@@ -18,7 +18,7 @@ import (
 	"github.com/16deng/bean-agent/internal/control"
 	"github.com/16deng/bean-agent/internal/domain"
 	fixed "github.com/16deng/bean-agent/internal/fixture"
-	"github.com/16deng/bean-agent/internal/mcp"
+	"github.com/16deng/bean-agent/internal/followlocal"
 	"github.com/16deng/bean-agent/internal/project"
 	"github.com/16deng/bean-agent/internal/store/postgres"
 	"github.com/16deng/bean-agent/internal/terminal"
@@ -101,7 +101,7 @@ func run(args []string) error {
 		return liveCode(args, c)
 	}
 	if args[0] == "mcp" && len(args) == 1 {
-		return mcp.Serve(context.Background(), c, os.Stdin, os.Stdout)
+		return serveMCPBridge(c)
 	}
 	if args[0] == "follow-watch" {
 		return followWatch(c, args[1:], os.Stdout)
@@ -244,6 +244,20 @@ func run(args []string) error {
 func request(args []string) (string, string, any, error) {
 	base := "/v1/plans/ledger/revisions"
 	switch args[0] {
+	case "checkpoint":
+		if len(args) == 3 {
+			seq, err := domain.ParseEventCursor(args[2])
+			if err != nil || seq == 0 {
+				return "", "", nil, domain.Invalid
+			}
+			path := fmt.Sprintf("/v1/threads/ledger/checkpoints/%d", seq)
+			switch args[1] {
+			case "show":
+				return "GET", path, nil, nil
+			case "retry":
+				return "POST", path + "/retry", nil, nil
+			}
+		}
 	case "retry-checked":
 		if len(args) == 6 && args[4] == "--stopped" && domain.ValidRequestKey(args[2]) && domain.ValidDigest(args[3]) {
 			id, err := postgres.Revision(args[1])
@@ -399,6 +413,10 @@ func request(args []string) (string, string, any, error) {
 		if len(args) == 1 {
 			return "GET", "/v1/threads/ledger/main", nil, nil
 		}
+	case "follow-presence":
+		if len(args) == 1 {
+			return "GET", "/v1/threads/ledger/follow-presence", nil, nil
+		}
 	case "handoff":
 		if len(args) == 3 {
 			epoch, err := postgres.Revision(args[1])
@@ -482,7 +500,16 @@ func serve(a string) error {
 		}
 		defer host.Close()
 	}
-	h, e := control.New(s, os.Getenv("BEAN_OWNER_TOKEN"), os.Getenv("BEAN_MAIN_TOKEN"), os.Getenv("BEAN_WORKER_TOKEN"), host)
+	var observer *postgres.FollowObserver
+	socket := os.Getenv("BEAN_FOLLOW_SOCKET")
+	if socket != "" {
+		observer, e = postgres.NewFollowObserver("local-runtime-socket")
+		if e != nil {
+			return e
+		}
+	}
+	mainToken := os.Getenv("BEAN_MAIN_TOKEN")
+	h, e := control.NewWithFollowObserver(s, os.Getenv("BEAN_OWNER_TOKEN"), mainToken, os.Getenv("BEAN_WORKER_TOKEN"), host, observer)
 	if e != nil {
 		return e
 	}
@@ -490,6 +517,13 @@ func serve(a string) error {
 		if e = s.Bind(initCtx, host); e != nil {
 			return errors.New("database belongs to a different project or is unavailable")
 		}
+	}
+	if observer != nil {
+		closeObserver, err := followlocal.Listen(ctx, socket, s, observer, domain.Hash([]byte(mainToken)))
+		if err != nil {
+			return fmt.Errorf("start local follow observation: %w", err)
+		}
+		defer closeObserver()
 	}
 	normal := http.TimeoutHandler(h, 10*time.Second, "timeout")
 	grade := http.TimeoutHandler(h, 160*time.Second, "timeout")
@@ -505,6 +539,18 @@ func serve(a string) error {
 	if e != nil {
 		return e
 	}
+	if host != nil {
+		writerCtx, cancelWriter := context.WithCancel(ctx)
+		writerDone := make(chan struct{})
+		go func() {
+			defer close(writerDone)
+			s.RunCheckpointWriter(writerCtx, host)
+		}()
+		defer func() {
+			cancelWriter()
+			<-writerDone
+		}()
+	}
 	go func() { <-ctx.Done(); _ = srv.Close() }()
 	fmt.Fprintln(os.Stderr, "BeanAgent listening on", ln.Addr().String())
 	if e = srv.Serve(ln); errors.Is(e, http.ErrServerClosed) {
@@ -513,4 +559,4 @@ func serve(a string) error {
 	return e
 }
 
-const clientUsage = usage + " | mcp | resume-code RUN NEXT_ATTEMPT | open-late RUN OLD_ATTEMPT SHA256 | list-late RUN OLD_ATTEMPT [AFTER_SHA256] | retry-result RUN ATTEMPT [--wait] | retry-checked RUN ATTEMPT INPUT_SHA --stopped EVIDENCE | send-inputs RUN ATTEMPT | receive-inputs RUN ATTEMPT | " + projectMarkdownUsage + " | " + knowledgePairUsage + " | " + deviceUsage + " | " + workNoteUsage
+const clientUsage = usage + " | mcp | follow-presence | resume-code RUN NEXT_ATTEMPT | open-late RUN OLD_ATTEMPT SHA256 | list-late RUN OLD_ATTEMPT [AFTER_SHA256] | retry-result RUN ATTEMPT [--wait] | retry-checked RUN ATTEMPT INPUT_SHA --stopped EVIDENCE | send-inputs RUN ATTEMPT | receive-inputs RUN ATTEMPT | checkpoint show|retry SEQ | " + projectMarkdownUsage + " | " + knowledgePairUsage + " | " + deviceUsage + " | " + workNoteUsage

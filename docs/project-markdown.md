@@ -53,6 +53,30 @@ The Linux tests below use real Bean CLI and PostgreSQL, with Python 3 as fixed p
 sh scripts/test-postgres.sh go test -race -count=1 -v -run '^TestProjectKnowledgePair' ./cmd/bean
 ```
 
+## Publish a note from a work record
+
+Use `bean work-note list ISSUE` to choose a receipt and `bean work-note open ISSUE NOTE_ID WORK_SHA256` to inspect the exact record. Prepare the Markdown to keep in the project, then publish it with the owner token. [Read work records](work-notes.md)
+
+```sh
+bean knowledge curate bounds 0 "$ISSUE" "$NOTE_ID" "$WORK_SHA256" < bounds.md
+bean knowledge source bounds 1 "$NOTE_SHA256"
+```
+
+`curate` saves the editor's exact Markdown bytes and records the verified Issue, Run, Attempt, note ID and original SHA-256 in the same transaction. Use the `sha256` from the resulting receipt as `NOTE_SHA256`. The published version uses the same expected-version rule as `save`. If the response was lost, use `sources` with the intended version and the digest of the submitted Markdown to verify its origins before sending another request.
+
+The owner can retrieve provenance for each curated version. The current main can retrieve provenance for exact versions already shared by owner-approved plans. `source` returns metadata. Use `work-note open` when an authorized reader needs the original work record. To give a worker the curated Markdown, select its published version in a plan and follow the existing approval path.
+
+To cite several work records in one curated version, pass one `ISSUE NOTE_ID WORK_SHA256` group per record. A version can cite up to 16 distinct work notes from the bound project. The receipt's `sources` list follows the order in the command. All source checks and the Markdown save use one transaction.
+
+```sh
+bean knowledge curate bounds 1 "$ISSUE_A" "$NOTE_A" "$SHA_A" "$ISSUE_B" "$NOTE_B" "$SHA_B" < combined.md
+bean knowledge sources bounds 2 "$COMBINED_SHA256"
+```
+
+Use the `sha256` from the multi-source receipt as `COMBINED_SHA256`. The `sources` command reads the full ordered list for any curated version. The `source` command and its receipt shape continue to serve versions with a single source.
+
+Run `sh scripts/test-postgres.sh go test -race -count=1 -v -run '^Test(CuratedProjectMarkdownProvenance|ProjectMarkdownMultipleSources)$' ./cmd/bean` to exercise curation, same-byte versions, independent attempts, restart and the task read grant.
+
 ## Use a saved version in a coding task
 
 As the owner, list the versions of a named note, inspect the desired bytes with `knowledge read`, and select its receipt when drafting. Saving a later version leaves the earlier draft, approval, and running task pinned to the selected bytes.
@@ -71,7 +95,7 @@ Use the note digest from the history entry as `NOTE_SHA`. The draft returns the 
 
 The owner can read the full library and history and select any saved version that meets the task note rules. The main coordinator can discover and explicitly reuse exact sources already shared through owner-approved plans. Another alias or version requires its own selection, even if it contains the same bytes.
 
-After restarting the service, an existing authorized running attempt can read its original note. The separate `resume-code` launcher for a checked replacement attempt currently accepts plain coding plans only.
+After restarting the service, an existing authorized running attempt can read its original note. For a checked replacement, use [`bean resume-code RUN NEXT_ATTEMPT`](ba-06.md#用真实编程会话执行已预约的尝试) after the owner records that the previous worker stopped. The replacement reads the originally approved version on the same Run through the same budgeted tool, even if the owner has saved a newer version. Approval must still be active. The command returns the alias, version, and digest in `knowledge_source` alongside the delivery and leaves review and acceptance to the designated roles.
 
 | HTTP request | Result |
 |---|---|
@@ -80,4 +104,4 @@ After restarting the service, an existing authorized running attempt can read it
 
 For an owner, an unknown version or mismatched digest returns `not_found`. A main request for an unshared selection, a worker request, or a mismatched project binding returns `scope_denied`. A missing project host returns `execution_unavailable`. Markdown that contains control characters disallowed in a task note returns `invalid_request`; failed requests leave the plan version unchanged.
 
-Run `sh scripts/test-postgres.sh go test -count=1 -v -run 'TestProjectMemory|TestColdRestoreFixture' ./cmd/bean` for the T15 project-note workflow, attempt isolation, and cold restore on the original bound project root. [AW development acceptance matrix](references/aw-v1.3/aw-v1-development.md)
+Run `sh scripts/test-postgres.sh go test -count=1 -v -run 'TestProjectMemory|TestResumeCodeWithPinnedProjectNote|TestColdRestoreFixture' ./cmd/bean` for the T15 project-note workflow, attempt isolation, checked replacement, and cold restore on the original bound project root. The replacement test runs on Linux with Python 3 as a fixed worker. It exercises the real Bean CLI and PostgreSQL with synthetic notes and Go source. [AW development acceptance matrix](references/aw-v1.3/aw-v1-development.md)

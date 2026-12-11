@@ -23,6 +23,24 @@ type WorkNoteRef struct {
 	Digest  string `json:"sha256"`
 }
 
+// WorkNoteSelection identifies exact Markdown from one Issue's work record.
+type WorkNoteSelection struct {
+	Issue  int    `json:"issue_id"`
+	ID     int64  `json:"note_id"`
+	Digest string `json:"sha256"`
+}
+
+func (s WorkNoteSelection) Validate() error {
+	if s.Issue < 1 || s.ID < 1 || !ValidDigest(s.Digest) {
+		return Invalid
+	}
+	return nil
+}
+
+func (s WorkNoteSelection) Matches(note WorkNoteRef) bool {
+	return s.Issue == note.Issue && s.ID == note.ID && s.Digest == note.Digest
+}
+
 func (n WorkNoteRef) Validate() error {
 	if n.ID < 1 || n.Issue < 1 || n.Run < 1 || !ValidRequestKey(n.Attempt) || !ValidDigest(n.Digest) {
 		return Invalid

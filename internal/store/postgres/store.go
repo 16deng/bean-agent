@@ -128,11 +128,15 @@ func (s *Store) Approve(ctx context.Context, actor string, sel domain.Selection)
 		if _, e = tx.Exec(ctx, "UPDATE bean_thread SET active=$1", p.Revision); e != nil {
 			return e
 		}
-		if _, e = tx.Exec(ctx, "INSERT INTO bean_events(kind,revision,actor) VALUES('approved',$1,$2)", p.Revision, actor); e != nil {
+		var seq int64
+		if e = tx.QueryRow(ctx, "INSERT INTO bean_events(kind,revision,actor) VALUES('approved',$1,$2) RETURNING thread_seq", p.Revision, actor).Scan(&seq); e != nil {
 			return e
 		}
 		p, e = readPlan(ctx, tx, p.Revision)
-		return e
+		if e != nil {
+			return e
+		}
+		return recordApprovalCheckpoint(ctx, tx, seq, p)
 	})
 	return p, err
 }

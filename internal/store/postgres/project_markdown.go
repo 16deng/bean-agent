@@ -35,13 +35,38 @@ func checkProjectMarkdownBinding(ctx context.Context, q queryer, root string) er
 }
 
 func (s *Store) SaveProjectMarkdown(ctx context.Context, actor string, host *project.Host, alias string, req domain.ProjectMarkdownSave) (domain.ProjectMarkdownReceipt, error) {
-	var receipt domain.ProjectMarkdownReceipt
+	receipt, err := s.saveProjectMarkdown(ctx, actor, host, alias, req, nil)
+	return receipt.ProjectMarkdownReceipt, err
+}
+
+func (s *Store) CurateProjectMarkdown(ctx context.Context, actor string, host *project.Host, alias string, req domain.ProjectMarkdownCuration) (domain.CuratedProjectMarkdown, error) {
+	saved, err := s.saveProjectMarkdown(ctx, actor, host, alias, req.ProjectMarkdownSave, []domain.WorkNoteSelection{req.Source})
+	if err != nil {
+		return domain.CuratedProjectMarkdown{}, err
+	}
+	return domain.CuratedProjectMarkdown{ProjectMarkdownReceipt: saved.ProjectMarkdownReceipt, Source: saved.Sources[0]}, nil
+}
+
+func (s *Store) CurateProjectMarkdownMany(ctx context.Context, actor string, host *project.Host, alias string, req domain.ProjectMarkdownMultiCuration) (domain.ProjectMarkdownLineage, error) {
+	if len(req.Sources) == 0 {
+		return domain.ProjectMarkdownLineage{}, domain.Invalid
+	}
+	return s.saveProjectMarkdown(ctx, actor, host, alias, req.ProjectMarkdownSave, req.Sources)
+}
+
+func (s *Store) saveProjectMarkdown(ctx context.Context, actor string, host *project.Host, alias string, req domain.ProjectMarkdownSave, sources []domain.WorkNoteSelection) (domain.ProjectMarkdownLineage, error) {
+	var receipt domain.ProjectMarkdownLineage
 	root, err := markdownRoot(actor, host)
 	if err != nil {
 		return receipt, err
 	}
 	if err = req.Validate(alias); err != nil {
 		return receipt, err
+	}
+	if len(sources) > 0 {
+		if err = domain.ValidateProjectMarkdownSources(sources); err != nil {
+			return receipt, err
+		}
 	}
 	err = pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		// Use the existing singleton ledger row as the transaction lock. The
@@ -61,11 +86,27 @@ func (s *Store) SaveProjectMarkdown(ctx context.Context, actor string, host *pro
 		if current != *req.Expected {
 			return domain.Stale
 		}
-		return tx.QueryRow(ctx, `INSERT INTO bean_project_markdown(alias,version,digest,content,author)
-			VALUES($1,$2,$3,$4,$5) RETURNING alias,version,digest`, alias, current+1, req.Digest, req.Content, actor).Scan(&receipt.Alias, &receipt.Version, &receipt.Digest)
+		for _, source := range sources {
+			note, err := readWorkNote(ctx, tx, source)
+			if err != nil {
+				return err
+			}
+			receipt.Sources = append(receipt.Sources, note.WorkNoteRef)
+		}
+		if err := tx.QueryRow(ctx, `INSERT INTO bean_project_markdown(alias,version,digest,content,author)
+			VALUES($1,$2,$3,$4,$5) RETURNING alias,version,digest`, alias, current+1, req.Digest, req.Content, actor).Scan(&receipt.Alias, &receipt.Version, &receipt.Digest); err != nil {
+			return err
+		}
+		for i, source := range receipt.Sources {
+			if _, err := tx.Exec(ctx, `INSERT INTO bean_project_markdown_sources(alias,version,source_order,note_id,note_digest)
+				VALUES($1,$2,$3,$4,$5)`, receipt.Alias, receipt.Version, i+1, source.ID, source.Digest); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
-		return domain.ProjectMarkdownReceipt{}, err
+		return domain.ProjectMarkdownLineage{}, err
 	}
 	return receipt, nil
 }
@@ -147,6 +188,86 @@ const approvedMarkdownSources = `SELECT s.alias,s.version,p.knowledge_digest AS 
 	FROM bean_plan_note_sources s JOIN bean_review_specs p USING (revision)
 	WHERE p.approved_by='owner'`
 
+func checkSharedProjectMarkdown(ctx context.Context, q queryer, selected domain.ProjectMarkdownReceipt) error {
+	var shared bool
+	if err := q.QueryRow(ctx, `SELECT EXISTS(SELECT FROM (`+approvedMarkdownSources+`) shared
+		WHERE alias=$1 AND version=$2 AND digest=$3)`, selected.Alias, selected.Version, selected.Digest).Scan(&shared); err != nil {
+		return err
+	}
+	if !shared {
+		return domain.Denied
+	}
+	return nil
+}
+
+func (s *Store) ProjectMarkdownProvenance(ctx context.Context, actor string, host *project.Host, selected domain.ProjectMarkdownReceipt) (domain.CuratedProjectMarkdown, error) {
+	lineage, err := s.ProjectMarkdownSources(ctx, actor, host, selected)
+	if err != nil {
+		return domain.CuratedProjectMarkdown{}, err
+	}
+	if len(lineage.Sources) != 1 {
+		return domain.CuratedProjectMarkdown{}, domain.Missing
+	}
+	return domain.CuratedProjectMarkdown{ProjectMarkdownReceipt: selected, Source: lineage.Sources[0]}, nil
+}
+
+func (s *Store) ProjectMarkdownSources(ctx context.Context, actor string, host *project.Host, selected domain.ProjectMarkdownReceipt) (domain.ProjectMarkdownLineage, error) {
+	var receipt domain.ProjectMarkdownLineage
+	if actor != "owner" && actor != "main" {
+		return receipt, domain.Denied
+	}
+	root, err := projectMarkdownRoot(host)
+	if err != nil {
+		return receipt, err
+	}
+	if err = selected.Validate(); err != nil {
+		return receipt, err
+	}
+	err = pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
+		if err := checkMainFence(ctx, tx); err != nil {
+			return err
+		}
+		if err := checkProjectMarkdownBinding(ctx, tx, root); err != nil {
+			return err
+		}
+		if actor == "main" {
+			if err := checkSharedProjectMarkdown(ctx, tx, selected); err != nil {
+				return err
+			}
+		}
+		rows, err := tx.Query(ctx, `SELECT n.id,n.issue_id,n.run_id,n.attempt_id,n.digest,s.note_digest
+			FROM bean_project_markdown m JOIN bean_project_markdown_sources s USING (alias,version)
+			JOIN bean_work_notes n ON n.id=s.note_id
+			WHERE m.alias=$1 AND m.version=$2 AND m.digest=$3 ORDER BY s.source_order`, selected.Alias, selected.Version, selected.Digest)
+		if err != nil {
+			return err
+		}
+		receipt.Sources, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (domain.WorkNoteRef, error) {
+			var source domain.WorkNoteRef
+			var digest string
+			if err := row.Scan(&source.ID, &source.Issue, &source.Run, &source.Attempt, &source.Digest, &digest); err != nil {
+				return domain.WorkNoteRef{}, err
+			}
+			if source.Digest != digest {
+				return domain.WorkNoteRef{}, errors.New("stored work note digest differs from the project Markdown source")
+			}
+			return source, nil
+		})
+		return err
+	})
+	if err != nil {
+		return domain.ProjectMarkdownLineage{}, err
+	}
+	if len(receipt.Sources) == 0 {
+		return domain.ProjectMarkdownLineage{}, domain.Missing
+	}
+	receipt.ProjectMarkdownReceipt = selected
+	if receipt.Validate() != nil {
+		return domain.ProjectMarkdownLineage{}, errors.New("invalid stored project Markdown sources")
+	}
+	return receipt, nil
+}
+
 func (s *Store) SearchProjectMarkdown(ctx context.Context, actor string, host *project.Host, req domain.ProjectMarkdownSearch) (domain.ProjectMarkdownIndex, error) {
 	var page domain.ProjectMarkdownIndex
 	if actor != "owner" && actor != "main" {
@@ -220,13 +341,8 @@ func (s *Store) DraftProjectMarkdown(ctx context.Context, actor string, host *pr
 			return err
 		}
 		if actor == "main" {
-			var shared bool
-			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM (`+approvedMarkdownSources+`) shared
-				WHERE alias=$1 AND version=$2 AND digest=$3)`, selected.Alias, selected.Version, selected.Digest).Scan(&shared); err != nil {
+			if err := checkSharedProjectMarkdown(ctx, tx, selected); err != nil {
 				return err
-			}
-			if !shared {
-				return domain.Denied
 			}
 		}
 		doc, err := readProjectMarkdown(ctx, tx, root, selected)

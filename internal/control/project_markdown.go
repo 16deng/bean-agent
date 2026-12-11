@@ -11,7 +11,11 @@ import (
 func (h handler) registerProjectMarkdown(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/threads/ledger/project-markdown", h.auth(200, h.searchProjectMarkdown))
 	mux.HandleFunc("POST /v1/threads/ledger/project-markdown/{alias}", h.auth(201, h.saveProjectMarkdown))
+	mux.HandleFunc("POST /v1/threads/ledger/project-markdown/{alias}/curate", h.auth(201, h.curateProjectMarkdown))
+	mux.HandleFunc("POST /v1/threads/ledger/project-markdown/{alias}/curate-many", h.auth(201, h.curateProjectMarkdownMany))
 	mux.HandleFunc("GET /v1/threads/ledger/project-markdown/{alias}/{version}/{sha}", h.auth(200, h.readProjectMarkdown))
+	mux.HandleFunc("GET /v1/threads/ledger/project-markdown/{alias}/{version}/{sha}/source", h.auth(200, h.projectMarkdownProvenance))
+	mux.HandleFunc("GET /v1/threads/ledger/project-markdown/{alias}/{version}/{sha}/sources", h.auth(200, h.projectMarkdownSources))
 	mux.HandleFunc("GET /v1/threads/ledger/project-markdown/{alias}/history", h.auth(200, h.projectMarkdownHistory))
 	mux.HandleFunc("POST /v1/threads/ledger/project-markdown/{alias}/{version}/{sha}/draft", h.auth(201, h.draftProjectMarkdown))
 	mux.HandleFunc("POST /v1/plans/ledger/knowledge-pair", h.auth(201, h.draftKnowledgePair))
@@ -100,6 +104,48 @@ func (h handler) saveProjectMarkdown(w http.ResponseWriter, r *http.Request, act
 		return nil, err
 	}
 	return h.store.SaveProjectMarkdown(r.Context(), actor, h.host, r.PathValue("alias"), req)
+}
+
+func (h handler) curateProjectMarkdown(w http.ResponseWriter, r *http.Request, actor string) (any, error) {
+	if actor != "owner" {
+		return nil, domain.Denied
+	}
+	var req domain.ProjectMarkdownCuration
+	if err := input(w, r, &req); err != nil {
+		return nil, err
+	}
+	return h.store.CurateProjectMarkdown(r.Context(), actor, h.host, r.PathValue("alias"), req)
+}
+
+func (h handler) curateProjectMarkdownMany(w http.ResponseWriter, r *http.Request, actor string) (any, error) {
+	if actor != "owner" {
+		return nil, domain.Denied
+	}
+	var req domain.ProjectMarkdownMultiCuration
+	if err := input(w, r, &req); err != nil {
+		return nil, err
+	}
+	return h.store.CurateProjectMarkdownMany(r.Context(), actor, h.host, r.PathValue("alias"), req)
+}
+
+func (h handler) projectMarkdownProvenance(_ http.ResponseWriter, r *http.Request, actor string) (any, error) {
+	version, err := postgres.Revision(r.PathValue("version"))
+	if err != nil {
+		return nil, err
+	}
+	return h.store.ProjectMarkdownProvenance(r.Context(), actor, h.host, domain.ProjectMarkdownReceipt{
+		Alias: r.PathValue("alias"), Version: version, Digest: r.PathValue("sha"),
+	})
+}
+
+func (h handler) projectMarkdownSources(_ http.ResponseWriter, r *http.Request, actor string) (any, error) {
+	version, err := postgres.Revision(r.PathValue("version"))
+	if err != nil {
+		return nil, err
+	}
+	return h.store.ProjectMarkdownSources(r.Context(), actor, h.host, domain.ProjectMarkdownReceipt{
+		Alias: r.PathValue("alias"), Version: version, Digest: r.PathValue("sha"),
+	})
 }
 
 func (h handler) readProjectMarkdown(_ http.ResponseWriter, r *http.Request, actor string) (any, error) {

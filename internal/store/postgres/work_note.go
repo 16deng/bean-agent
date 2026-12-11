@@ -130,30 +130,38 @@ func (s *Store) ReadWorkNote(ctx context.Context, actor string, host *project.Ho
 	if actor != "owner" && actor != "main" {
 		return domain.WorkNote{}, domain.Denied
 	}
-	if issue < 1 || id < 1 || !domain.ValidDigest(digest) {
-		return domain.WorkNote{}, domain.Invalid
+	selected := domain.WorkNoteSelection{ID: id, Issue: issue, Digest: digest}
+	if err := selected.Validate(); err != nil {
+		return domain.WorkNote{}, err
 	}
 	var note domain.WorkNote
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		if err := lockWorkNoteProject(ctx, tx, host); err != nil {
 			return err
 		}
-		err := tx.QueryRow(ctx, `SELECT id,issue_id,run_id,attempt_id,digest,markdown FROM bean_work_notes
-			WHERE id=$1 AND issue_id=$2 AND digest=$3`, id, issue, digest).
-			Scan(&note.ID, &note.Issue, &note.Run, &note.Attempt, &note.Digest, &note.Markdown)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return domain.Missing
-		}
-		if err != nil {
-			return err
-		}
-		if note.Validate() != nil {
-			return errors.New("invalid stored work note")
-		}
-		return nil
+		var err error
+		note, err = readWorkNote(ctx, tx, selected)
+		return err
 	})
 	if err != nil {
 		return domain.WorkNote{}, err
+	}
+	return note, nil
+}
+
+func readWorkNote(ctx context.Context, q queryer, selected domain.WorkNoteSelection) (domain.WorkNote, error) {
+	var note domain.WorkNote
+	err := q.QueryRow(ctx, `SELECT id,issue_id,run_id,attempt_id,digest,markdown FROM bean_work_notes
+		WHERE id=$1 AND issue_id=$2 AND digest=$3`, selected.ID, selected.Issue, selected.Digest).
+		Scan(&note.ID, &note.Issue, &note.Run, &note.Attempt, &note.Digest, &note.Markdown)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.WorkNote{}, domain.Missing
+	}
+	if err != nil {
+		return domain.WorkNote{}, err
+	}
+	if note.Validate() != nil {
+		return domain.WorkNote{}, errors.New("invalid stored work note")
 	}
 	return note, nil
 }
