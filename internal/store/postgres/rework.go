@@ -150,7 +150,7 @@ func (s *Store) ReviewVersions(ctx context.Context, id int) (domain.VersionHisto
 	// concurrent rework never leaves the reader between two assignments.
 	rows, err := s.Pool.Query(ctx, `SELECT i.id,r.id,coalesce(r.attempt_id,''),coalesce(r.candidate_digest,''),i.state,coalesce(rv.verdict,''),coalesce(rv.reason,'')
   FROM bean_delivery_issues original JOIN bean_delivery_issues i ON i.id=original.id
-  JOIN bean_runs r ON r.id=i.run_id JOIN bean_review_specs p ON p.revision=r.revision
+  JOIN bean_runs r ON r.id=i.run_id JOIN bean_context_specs p ON p.revision=r.revision
   LEFT JOIN bean_reviews rv ON rv.run_id=r.id AND rv.attempt_id=r.attempt_id AND rv.candidate_digest=r.candidate_digest
   WHERE original.run_id=$1 AND p.reviewer<>'' ORDER BY r.id`, id)
 	if err != nil {

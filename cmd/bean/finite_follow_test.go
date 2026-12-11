@@ -146,9 +146,8 @@ func TestFiniteFollowPostgres(t *testing.T) {
 	var stateBefore, stateAfter map[string]any
 	call(owner, "GET", thread, nil, &stateBefore)
 
-	busy := domain.FollowObservation{Main: term, Idle: domain.FollowTrue, Draft: domain.FollowTrue,
+	idle := domain.FollowObservation{Main: term, Idle: domain.FollowTrue, Draft: domain.FollowFalse,
 		Queued: domain.FollowFalse, HumanHeld: domain.FollowFalse, Paused: domain.FollowFalse}
-	observer.Publish(busy)
 	type response struct {
 		domain.FollowReceipt
 		Replayed bool `json:"replayed"`
@@ -185,11 +184,25 @@ func TestFiniteFollowPostgres(t *testing.T) {
 			return result{}
 		}
 	}
-	if got := tick(); !errors.Is(got.err, domain.FollowObservationBlocked) {
-		t.Fatalf("busy observation was not refused: %v", got.err)
+	for _, tc := range []struct {
+		name  string
+		apply func(*domain.FollowObservation)
+	}{
+		{"busy", func(o *domain.FollowObservation) { o.Idle = domain.FollowFalse }},
+		{"draft", func(o *domain.FollowObservation) { o.Draft = domain.FollowTrue }},
+		{"queued input", func(o *domain.FollowObservation) { o.Queued = domain.FollowTrue }},
+		{"human takeover", func(o *domain.FollowObservation) { o.HumanHeld = domain.FollowTrue }},
+		{"paused", func(o *domain.FollowObservation) { o.Paused = domain.FollowTrue }},
+		{"unknown", func(o *domain.FollowObservation) { o.Idle = domain.FollowUnknown }},
+	} {
+		sample := idle
+		tc.apply(&sample)
+		observer.Publish(sample)
+		if got := tick(); !errors.Is(got.err, domain.FollowObservationBlocked) {
+			t.Fatalf("%s observation was not refused: %v", tc.name, got.err)
+		}
 	}
-	busy.Draft = domain.FollowFalse
-	observer.Publish(busy)
+	observer.Publish(idle)
 	got := tick()
 	if got.err != nil || got.receipt.Replayed || got.receipt.Phase != "verified" ||
 		got.receipt.Run != chosen.Run || got.receipt.Attempt != work.Attempt ||
@@ -238,7 +251,7 @@ func TestFiniteFollowPostgres(t *testing.T) {
 	call(worker, "POST", lostPath+"/claim", nil, &lostWork)
 	call(worker, "POST", lostPath+"/start", map[string]string{"sha256": lostWork.InputHash}, nil)
 	call(owner, "PUT", lostPath+"/attempts/"+lostWork.Attempt+"/lost", nil, nil)
-	observer.Publish(busy)
+	observer.Publish(idle)
 	refuse(next, "POST", claim, uncertain, domain.FollowBlocked)
 
 	expired := approveAndSelect(3)
@@ -247,7 +260,7 @@ func TestFiniteFollowPostgres(t *testing.T) {
 	if _, err := store.Pool.Exec(ctx, "UPDATE bean_review_specs SET approved_at=clock_timestamp()-interval '301 seconds' WHERE revision=3"); err != nil {
 		t.Fatal(err)
 	}
-	observer.Publish(busy)
+	observer.Publish(idle)
 	refuse(next, "POST", claim, expired, domain.FollowBlocked)
 	if err := store.Pool.QueryRow(ctx, "SELECT count(*) FROM bean_follow_receipts").Scan(&count); err != nil || count != 1 {
 		t.Fatalf("uncertain or expired follow spent a slot, count %d, error %v", count, err)
@@ -306,7 +319,7 @@ func TestFiniteFollowPostgres(t *testing.T) {
 	if err := store.Pool.QueryRow(ctx, "SELECT count(*) FROM bean_follow_receipts WHERE revision=4").Scan(&count); err != nil || count != 0 {
 		t.Fatalf("watcher persisted a receipt without a trusted observation: %d %v", count, err)
 	}
-	observer.Publish(busy)
+	observer.Publish(idle)
 	select {
 	case watched := <-watchResult:
 		if watched.err != nil || watched.receipt.Replayed || watched.receipt.Run != watch.ExpectedRun ||

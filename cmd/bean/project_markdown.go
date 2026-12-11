@@ -15,6 +15,36 @@ import (
 
 const projectMarkdownUsage = "knowledge save NAME EXPECTED_VERSION | knowledge history NAME [BEFORE_VERSION] | knowledge read NAME VERSION SHA256 | knowledge search [QUERY [AFTER_ALIAS]] | knowledge prepare TITLE ISSUE NOTE_ID WORK_SHA256 [ISSUE NOTE_ID WORK_SHA256 ...] | knowledge curate NAME EXPECTED_VERSION ISSUE NOTE_ID WORK_SHA256 [ISSUE NOTE_ID WORK_SHA256 ...] | knowledge source NAME VERSION SHA256 | knowledge sources NAME VERSION SHA256"
 
+const knowledgePairUsage = "draft-code main|owner --knowledge-pair BYTES NAME VERSION SHA256 REASON NAME VERSION SHA256 REASON [--review-owner]"
+
+func knowledgePairDraft(args []string) (domain.KnowledgePairDraft, error) {
+	var req domain.KnowledgePairDraft
+	if len(args) != 12 && len(args) != 13 {
+		return req, errors.New("usage: bean " + knowledgePairUsage)
+	}
+	budget, err := strconv.Atoi(args[3])
+	if err != nil {
+		return req, domain.Invalid
+	}
+	req.Acceptor, req.BudgetBytes = args[1], budget
+	if len(args) == 13 {
+		if args[12] != "--review-owner" {
+			return req, domain.Invalid
+		}
+		req.Reviewer = "owner"
+	}
+	for _, i := range []int{4, 8} {
+		version, err := postgres.Revision(args[i+1])
+		if err != nil {
+			return req, err
+		}
+		req.Choices = append(req.Choices, domain.KnowledgeChoice{
+			ProjectMarkdownReceipt: domain.ProjectMarkdownReceipt{Alias: args[i], Version: version, Digest: args[i+2]}, Reason: args[i+3],
+		})
+	}
+	return req, req.Validate()
+}
+
 func projectMarkdown(ctx context.Context, c client.Client, args []string, stdin io.Reader, stdout io.Writer) error {
 	if len(args) >= 2 && args[0] == "prepare" {
 		return prepareProjectMarkdown(ctx, c, args[1], args[2:], stdout)

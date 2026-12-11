@@ -41,6 +41,11 @@ type rpcError struct {
 // Serve uses one newline-delimited JSON-RPC message per frame. Writes stay
 // sequential and stdout carries protocol messages only.
 func Serve(ctx context.Context, c client.Client, in io.Reader, out io.Writer) error {
+	return ServeWithReady(ctx, c, in, out, nil)
+}
+
+// ServeWithReady invokes ready once after writing a successful initialize reply.
+func ServeWithReady(ctx context.Context, c client.Client, in io.Reader, out io.Writer, ready func()) error {
 	scanner := bufio.NewScanner(in)
 	scanner.Buffer(make([]byte, 4096), 1<<20)
 	writer := json.NewEncoder(out)
@@ -71,6 +76,10 @@ func Serve(ctx context.Context, c client.Client, in io.Reader, out io.Writer) er
 		}
 		if err := writer.Encode(reply); err != nil {
 			return err
+		}
+		if initialized && ready != nil {
+			ready()
+			ready = nil
 		}
 	}
 	return scanner.Err()
