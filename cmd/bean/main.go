@@ -242,15 +242,11 @@ func request(args []string) (string, string, any, error) {
 			if !domain.ValidRequestKey(args[2]) {
 				return "", "", nil, domain.Invalid
 			}
-			raw, err := io.ReadAll(io.LimitReader(os.Stdin, 1026))
+			digest, err := readHandoffDigest(os.Stdin)
 			if err != nil {
 				return "", "", nil, err
 			}
-			token := strings.TrimSuffix(strings.TrimSuffix(string(raw), "\n"), "\r")
-			if len(token) < 32 || len(token) > 1024 || strings.ContainsAny(token, "\r\n\x00") {
-				return "", "", nil, domain.Invalid
-			}
-			return "POST", "/v1/threads/ledger/main", domain.MainHandoff{ExpectedEpoch: epoch, Name: args[2], Digest: domain.Hash([]byte(token))}, nil
+			return "POST", "/v1/threads/ledger/main", domain.MainHandoff{ExpectedEpoch: epoch, Name: args[2], Digest: digest}, nil
 		}
 	case "comments":
 		if len(args) == 1 {
@@ -272,6 +268,27 @@ func request(args []string) (string, string, any, error) {
 	}
 	return "", "", nil, errors.New(clientUsage)
 }
+func readHandoffDigest(r io.Reader) (string, error) {
+	const maxTokenBytes = 1024
+	const maxInputBytes = maxTokenBytes + len("\r\n")
+	// Read one extra byte to distinguish an exact-limit input from a truncated prefix.
+	raw, err := io.ReadAll(io.LimitReader(r, int64(maxInputBytes+1)))
+	if err != nil {
+		return "", err
+	}
+	if len(raw) > maxInputBytes {
+		return "", domain.Invalid
+	}
+	token := string(raw)
+	if strings.HasSuffix(token, "\n") {
+		token = strings.TrimSuffix(strings.TrimSuffix(token, "\n"), "\r")
+	}
+	if len(token) < 32 || len(token) > maxTokenBytes || strings.ContainsAny(token, "\r\n\x00") {
+		return "", domain.Invalid
+	}
+	return domain.Hash([]byte(token)), nil
+}
+
 func serve(a string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()

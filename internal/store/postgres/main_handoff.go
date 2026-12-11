@@ -51,26 +51,29 @@ func (s *Store) ReplaceMain(ctx context.Context, actor, bootstrap string, h doma
 	}
 
 	bootstrapDigest := bootstrap
-	if bootstrapDigest != "" && h.Digest == bootstrapDigest {
-		return out, domain.Invalid
-	}
-
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		if err := lockThread(ctx, tx); err != nil {
 			return err
 		}
 
-		current, digest, seeded, err := currentMain(ctx, tx, bootstrapDigest)
-		if err != nil {
+		// Immutable terms record successful transitions, even after they are superseded.
+		var recorded domain.Coordinator
+		err := tx.QueryRow(ctx, `SELECT epoch,name FROM bean_main_terms WHERE epoch=$1 AND name=$2 AND token_sha=$3`, h.ExpectedEpoch+1, h.Name, h.Digest).Scan(&recorded.Epoch, &recorded.Name)
+		if err == nil {
+			recorded.Thread = domain.Thread
+			out = recorded
+			return nil
+		}
+		if err != pgx.ErrNoRows {
 			return err
 		}
 
-		if current.Epoch == h.ExpectedEpoch+1 {
-			if current.Name == h.Name && digest == h.Digest {
-				out = current
-				return nil
-			}
-			return domain.Stale
+		if bootstrapDigest != "" && h.Digest == bootstrapDigest {
+			return domain.Invalid
+		}
+		current, _, seeded, err := currentMain(ctx, tx, bootstrapDigest)
+		if err != nil {
+			return err
 		}
 		if current.Epoch != h.ExpectedEpoch {
 			return domain.Stale

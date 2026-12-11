@@ -16,6 +16,38 @@ import (
 	"github.com/16deng/bean-agent/internal/store/postgres"
 )
 
+func TestReadHandoffDigest(t *testing.T) {
+	maxToken := strings.Repeat("x", 1024)
+	minToken := strings.Repeat("x", 32)
+	for _, tc := range []struct {
+		name, input, token string
+	}{
+		{"exact limit without newline", maxToken, maxToken},
+		{"exact limit with LF", maxToken + "\n", maxToken},
+		{"exact limit with CRLF", maxToken + "\r\n", maxToken},
+		{"extra byte after max CRLF", maxToken + "\r\nx", ""},
+		{"extra newline after max CRLF", maxToken + "\r\n\n", ""},
+		{"extra byte after max LF", maxToken + "\nx", ""},
+		{"second line below limit", minToken + "\r\nnext\n", ""},
+		{"bare CR", minToken + "\r", ""},
+		{"NUL", minToken + "\x00", ""},
+		{"overlong token", maxToken + "x", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := readHandoffDigest(strings.NewReader(tc.input))
+			if tc.token == "" {
+				if err != domain.Invalid || got != "" {
+					t.Fatal("expected invalid input and no digest", err)
+				}
+				return
+			}
+			if err != nil || got != domain.Hash([]byte(tc.token)) {
+				t.Fatal("expected digest of the token only", err)
+			}
+		})
+	}
+}
+
 func TestMainHandoffCLI(t *testing.T) {
 	f := titleProject(t)
 	h := plan(t, f, true)
@@ -71,6 +103,7 @@ func TestMainHandoffCLI(t *testing.T) {
 	f.call(f.worker, "", "fixture-worker", "1")
 	f.stop()
 	f.start()
+	o.Addr = f.addr
 	f.call(f.main, "unauthenticated", "main")
 	view := f.call(second, "", "delivery", "1")
 	sign := f.call(second, "", "accept", "1", expectedHash)
@@ -82,9 +115,25 @@ func TestMainHandoffCLI(t *testing.T) {
 	}
 	third := rand.Text() + rand.Text()
 	handoff(f.owner, "2", "third", third)
-	if _, err = (client.Client{Addr: f.addr, Token: f.owner}).Call(t.Context(), "POST", endpoint, req(3, "old", second)); err == nil {
-		t.Fatal("retired second accepted")
+	if replay := handoff(f.owner, "1", "second", second); !bytes.Equal(one, replay) {
+		t.Fatal("historical replay did not return the original receipt")
 	}
+	if _, err = o.Call(t.Context(), "POST", endpoint, req(1, "other", second)); err != domain.Stale {
+		t.Fatal("historical request with a different name should be stale", err)
+	}
+	if _, err = o.Call(t.Context(), "POST", endpoint, req(1, "second", third)); err != domain.Stale {
+		t.Fatal("historical request with a different digest should be stale", err)
+	}
+	if _, err = (client.Client{Addr: f.addr, Token: third}).Call(t.Context(), "POST", endpoint, req(1, "second", second)); err != domain.Denied {
+		t.Fatal("historical replay should require the owner role", err)
+	}
+	if _, err = o.Call(t.Context(), "POST", endpoint, req(3, "old", second)); err != domain.Invalid {
+		t.Fatal("retired second credential should be invalid for a fresh transition", err)
+	}
+	if current := f.call(third, "", "main"); current["epoch"] != 3.0 || current["name"] != "third" {
+		t.Fatal("historical replay changed the active term", current)
+	}
+	f.call(second, "unauthenticated", "main")
 	// This request was authenticated while second was current. Check the write transaction fence independently of HTTP routing.
 	st, err := postgres.Open(t.Context(), f.dsn)
 	if err != nil {
