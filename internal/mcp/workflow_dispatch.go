@@ -23,8 +23,19 @@ var workflowIssueDispatchTool = tool{
 	},
 }
 
-// A queue operation needs each canonical selector exactly once. In particular,
-// encoding/json's ordinary last-key-wins decoding must not choose the target.
+// A queue operation needs an unambiguous frame as well as exact selectors.
+// Check the original bytes before a last-key-wins decode can choose the target.
+// The MCP param metadata member is optional and is not part of the dispatch.
+func exactWorkflowDispatchEnvelope(raw []byte) bool {
+	frame, ok := uniqueWorkflowJSONObject(raw)
+	if !ok || len(frame) != 4 || frame["jsonrpc"] == nil || frame["id"] == nil || frame["method"] == nil {
+		return false
+	}
+	params, ok := uniqueWorkflowJSONObject(frame["params"])
+	return ok && params["name"] != nil && params["arguments"] != nil &&
+		(len(params) == 2 || (len(params) == 3 && params["_meta"] != nil))
+}
+
 func decodeWorkflowIssueDispatch(raw json.RawMessage) (string, domain.WorkflowRunRequest, bool) {
 	var project string
 	var request domain.WorkflowRunRequest
@@ -32,24 +43,38 @@ func decodeWorkflowIssueDispatch(raw json.RawMessage) (string, domain.WorkflowRu
 		"project_id": &project, "revision": &request.Revision, "digest": &request.Digest,
 		"issue_key": &request.IssueKey, "idempotency_key": &request.IdempotencyKey,
 	}
+	args, ok := uniqueWorkflowJSONObject(raw)
+	if !ok || len(args) != len(fields) {
+		return "", domain.WorkflowRunRequest{}, false
+	}
+	for key, target := range fields {
+		if json.Unmarshal(args[key], target) != nil {
+			return "", domain.WorkflowRunRequest{}, false
+		}
+	}
+	return project, request, true
+}
+
+func uniqueWorkflowJSONObject(raw []byte) (map[string]json.RawMessage, bool) {
+	fields := make(map[string]json.RawMessage)
 	d := json.NewDecoder(bytes.NewReader(raw))
 	if token, err := d.Token(); err != nil || token != json.Delim('{') {
-		return "", domain.WorkflowRunRequest{}, false
+		return nil, false
 	}
 	for d.More() {
 		token, err := d.Token()
 		key, valid := token.(string)
-		target, expected := fields[key]
-		if err != nil || !valid || !expected || d.Decode(target) != nil {
-			return "", domain.WorkflowRunRequest{}, false
+		var value json.RawMessage
+		if err != nil || !valid || fields[key] != nil || d.Decode(&value) != nil {
+			return nil, false
 		}
-		delete(fields, key)
+		fields[key] = value
 	}
-	if token, err := d.Token(); err != nil || token != json.Delim('}') || len(fields) != 0 {
-		return "", domain.WorkflowRunRequest{}, false
+	if token, err := d.Token(); err != nil || token != json.Delim('}') {
+		return nil, false
 	}
 	if _, err := d.Token(); err != io.EOF {
-		return "", domain.WorkflowRunRequest{}, false
+		return nil, false
 	}
-	return project, request, true
+	return fields, true
 }
