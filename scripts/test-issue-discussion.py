@@ -7,6 +7,7 @@ import runpy
 import subprocess
 import sys
 import tempfile
+import time
 
 
 composer_fixture = runpy.run_path(str(Path(__file__).with_name("test-discussion-composer.py")))
@@ -14,19 +15,31 @@ terminal = composer_fixture["terminal"]
 await_json = composer_fixture["await_json"]
 
 
+def browse_issue(expect, send, number):
+    expect(f"#{number} Issue message")
+    expect("Ctrl+G Browse")
+    send(b"\x07")
+    expect(f"#{number} Issue discussion")
+
+
 def check_messages(frontend, env, repo, state, second_digest):
     ledger = state / "workspace.json"
-    original = json.loads(ledger.read_text())
+    original_bytes = ledger.read_bytes()
+    original = json.loads(original_bytes)
     main_file = state / "discussion-draft.json"
     main_draft = "主对话未发送的草稿"
     main_file.write_text(json.dumps({"text": main_draft, "cursor": len(main_draft.encode())}))
     main_file.chmod(0o600)
     main_bytes = main_file.read_bytes()
     issue_files = {number: state / f"issue-{number}-draft.json" for number in (1, 2)}
+    first_tail = "记录e\u0301尾部"
     bodies = {
-        1: "  第一项追加说明 @lead， @unknown\n```go\n\treturn 安好\n```\n记录尾部",
+        1: "pmq  第一项追加说明 @lead， @unknown\n```go\n\treturn 安好\n```\n" + first_tail,
         2: "/approve " + second_digest,
     }
+    cursors = {1: len(bodies[1].removesuffix("e\u0301尾部").encode()), 2: len(bodies[2]) - 1}
+    followups = {number: f"同一任务续写 #{number}" for number in (1, 2)}
+    histories = {1: "First discussion only", 2: "Second discussion only"}
 
     def open_issue(expect, send, number):
         send(b"\t")
@@ -34,90 +47,183 @@ def check_messages(frontend, env, repo, state, second_digest):
         if number == 1:
             send(b"\x1b[B\x1b[B")
         send(b"\r")
-        expect(f"#{number} Issue discussion")
-        expect("i Write")
-
-    def open_composer(expect, send, number):
-        send("i")
-        expect(f"#{number} Issue message")
-        expect("Ctrl+J Newline")
 
     def paste(send, text):
         send(b"\x1b[200~" + text.replace("\n", "\r\n").encode() + b"\x1b[201~")
 
+    def replace_ledger(data):
+        replacement = ledger.with_suffix(".fixture")
+        replacement.write_bytes(data)
+        replacement.chmod(0o600)
+        replacement.replace(ledger)
+
     with terminal(frontend, env, 40, repo) as (proc, expect, send, _):
         expect("Talk to lead")
         open_issue(expect, send, 2)
+        expect("#2 Issue message")
+        expect("\x1b[18;3H", visible=(histories[2], "Ctrl+G Browse", "Tab Indent", "\n> \n"),
+               hidden=(histories[1], main_draft))
+        send(b"\r")
+        expect("Enter a message")
+        expect("\x1b[18;3H", visible=("#2 Issue message", "\n> \n"))
+        assert ledger.read_bytes() == original_bytes
+        send(b"\x07")
+        expect("#2 Issue discussion")
+        expect("i Write")
         send("p")
         expect("#2 Plan")
         expect("q Discussion")
         send("iq")
         expect("#2 Issue discussion")
         expect("i Write")
-        open_composer(expect, send, 2)
+        send("i")
+        expect("#2 Issue message")
+        expect("Ctrl+J Newline")
         paste(send, bodies[2])
         expect("> " + bodies[2][:25])
-        await_json(issue_files[2], lambda value: value["text"] == bodies[2])
+        send(b"\x1b[D")
+        await_json(issue_files[2], lambda value: value["text"] == bodies[2] and value["cursor"] == cursors[2])
         draft_before_menu = issue_files[2].read_bytes()
         send(b"\x10")
         expect("Go to")
         expect("Esc Back")
         send(b"\x1b")
         expect("> " + bodies[2][:25])
+        expect(f"\x1b[18;{3 + cursors[2] % 37}H", visible=("Ctrl+P Menu",))
         assert issue_files[2].read_bytes() == draft_before_menu
+        with terminal(frontend, env, 40, repo) as (_, other_expect, other_send, other_leave):
+            other_expect("Talk to lead")
+            open_issue(other_expect, other_send, 2)
+            other_expect("#2 Issue discussion")
+            other_expect("open discussion draft:", visible=(histories[2],), hidden=("> " + bodies[2][:25],))
+            other_expect("i Write")
+            other_leave()
         send(b"\x07")
         expect("#2 Issue discussion")
         send("q")
         expect("#2  draft")
         send(b"\x1b[B\x1b[B\r")
-        expect("#1 Issue discussion")
-        expect("i Write")
-        open_composer(expect, send, 1)
-        before_indent, after_indent = bodies[1].split("\t", 1)
+        expect("#1 Issue message")
+        expect("\x1b[18;3H", visible=(histories[1], "\n> \n"), hidden=(histories[2], bodies[2][:25]))
+        send("pmq")
+        expect("> pmq")
+        before_indent, after_indent = bodies[1].removeprefix("pmq").split("\t", 1)
         paste(send, before_indent)
         send(b"\t")
         paste(send, after_indent)
-        expect("> 记录尾部")
-        await_json(issue_files[1], lambda value: value["text"] == bodies[1])
+        expect("> " + first_tail)
+        send(b"\x1b[D" * 3)
+        expect("\x1b[18;7H")
+        await_json(issue_files[1], lambda value: value["text"] == bodies[1] and value["cursor"] == cursors[1])
         proc.kill()
         proc.wait(timeout=8)
-    assert json.loads(ledger.read_text()) == original
+    assert ledger.read_bytes() == original_bytes
     assert main_file.read_bytes() == main_bytes
     assert all(file.stat().st_mode & 0o077 == 0 for file in issue_files.values())
     second_bytes = issue_files[2].read_bytes()
 
-    for columns, number, preview in ((80, 1, "记录尾部"), (40, 2, bodies[2][:25])):
-        with terminal(frontend, env, columns, repo) as (_, expect, send, leave):
+    sizes = ((80, 24, 1, first_tail), (40, 20, 2, bodies[2][:25]))
+    failed_receipt = None
+    history_key_ms = None
+    for columns, height, number, preview in sizes:
+        controls = {}
+        main_caret = f"\x1b[{height - 2};{3 + 2 * len(main_draft)}H"
+        blank_caret = f"\x1b[{height - 2};3H"
+        saved_col = 7 if number == 1 else 3 + cursors[2] % (columns - 3)
+        draft_caret = f"\x1b[{height - 2};{saved_col}H"
+        heading = f"#{number} Issue message"
+        with terminal(frontend, env, columns, repo, controls=controls) as (_, expect, send, leave):
             expect("Talk to lead")
-            expect("> " + main_draft)
+            if height != 20:
+                controls["resize"](columns, height)
+            expect(main_caret, visible=("> " + main_draft,))
             send(b"\x07")
             expect("Talk to lead")
             open_issue(expect, send, number)
-            open_composer(expect, send, number)
-            expect("> " + preview)
+            expect(heading)
+            expect(draft_caret, visible=(histories[number], "> " + preview), hidden=(histories[3 - number], main_draft))
+            if number == 1:
+                before_send = ledger.read_bytes()
+                long_history = json.loads(before_send)
+                notes = long_history["issues"][0]["comments"]
+                notes.extend({"ticket": "", "text": "工作记录" * 640} for _ in range(128))
+                notes.append({"ticket": "fixture", "text": "最新任务历史"})
+                long_bytes = json.dumps(long_history, ensure_ascii=False).encode()
+                replace_ledger(long_bytes)
+                try:
+                    expect("最新任务历史")
+                    keyed_at = time.monotonic()
+                    send("X")
+                    expect("> 记录Xe\u0301尾部")
+                    history_key_ms = round(1000 * (time.monotonic() - keyed_at), 1)
+                    send(b"\x7f")
+                    expect(draft_caret, visible=("最新任务历史", "> " + preview))
+                    assert ledger.read_bytes() == long_bytes
+                finally:
+                    replace_ledger(before_send)
+                moved = json.loads(before_send)
+                moved["issues"].pop(0)
+                moved_bytes = json.dumps(moved).encode()
+                replace_ledger(moved_bytes)
+                try:
+                    expect("Issue is unavailable", visible=(heading,), hidden=(histories[2],))
+                    send(b"\r")
+                    expect("issue not found", visible=(heading, "> " + preview), hidden=(histories[2],))
+                    pending = await_json(issue_files[number], lambda value: value.get("message_id"))
+                    assert pending["text"] == bodies[number] and pending["cursor"] == cursors[number]
+                    assert ledger.read_bytes() == moved_bytes
+                    failed_receipt = pending["message_id"]
+                finally:
+                    replace_ledger(before_send)
+                expect(histories[1])
+                invalid = b"invalid fixture ledger\n"
+                replace_ledger(invalid)
+                try:
+                    send(b"\r")
+                    expect("read workspace record")
+                    expect(draft_caret, visible=(heading, histories[number], "> " + preview))
+                    pending = await_json(issue_files[number], lambda value: value.get("message_id"))
+                    assert pending["text"] == bodies[number] and pending["cursor"] == cursors[number]
+                    assert ledger.read_bytes() == invalid
+                    assert pending["message_id"] == failed_receipt
+                finally:
+                    replace_ledger(before_send)
             send(b"\r")
-            expect(f"#{number} Issue discussion")
             expect(f"Message saved to issue #{number}")
+            expect(blank_caret, visible=(heading, preview, "\n> \n"), hidden=("> " + preview,))
             assert json.loads(ledger.read_text())["issues"][number - 1]["comments"][-1]["text"] == bodies[number]
             assert json.loads(issue_files[number].read_text())["text"] == ""
             if number == 1:
                 assert issue_files[2].read_bytes() == second_bytes
+            send(followups[number])
+            expect("> " + followups[number])
+            send(b"\r")
+            expect(f"Message saved to issue #{number}")
+            expect(blank_caret, visible=(heading, followups[number], "\n> \n"), hidden=("> " + followups[number],))
+            send(b"\x07")
+            expect(f"#{number} Issue discussion")
+            expect("i Write")
             send("m")
-            expect("Talk to lead")
-            expect("> " + main_draft)
+            expect(main_caret, visible=("Talk to lead", "> " + main_draft))
             leave()
         assert main_file.read_bytes() == main_bytes
 
     updated = json.loads(ledger.read_text())
     receipts = updated.pop("discussion_commands")
-    assert len(receipts) == len(set(receipts)) == 2
+    assert len(receipts) == len(set(receipts)) == 4 and failed_receipt in receipts
     for issue in updated["issues"]:
         number = issue["number"]
+        followup = issue["comments"].pop()
+        assert followup["text"] == followups[number] and followup["ticket"] == ""
         added = issue["comments"].pop()
         assert added["text"] == bodies[number] and added["ticket"] == ""
         assert added.get("mentions", []) == (["lead"] if number == 1 else [])
     assert updated == original
     print(json.dumps({"issue_message_columns": [80, 40], "issue_messages": [1, 2],
+                      "terminal_sizes": [[columns, height] for columns, height, _, _ in sizes],
+                      "focused_on_entry": True, "focused_after_send": True, "per_issue_cursors_restored": True,
+                      "locked_issue_history_visible": True, "failed_send_kept_draft": True,
+                      "missing_issue_refused": True, "long_history_key_ms": history_key_ms,
                       "drafts_isolated": True, "command_literal": True, "main_draft_preserved": True,
                       "recorded_receipts": len(receipts), "terminal_restored": True}))
 
@@ -187,7 +293,7 @@ def run(binary, root):
             send(b"\t")
             expect("#2  draft")
             send(b"\r")
-            expect("#2 Issue discussion")
+            browse_issue(expect, send, 2)
             expect("Second issue")
             expect("Second discussion only", absent=("First discussion only",))
             expect("p Plan", absent=("First discussion only",))
@@ -208,7 +314,7 @@ def run(binary, root):
             send("q")
             expect("#2  draft")
             send(b"\x1b[B\x1b[B\r")
-            expect("#1 Issue discussion")
+            browse_issue(expect, send, 1)
             expect("\x1b[4;1HFirst issue")
             expect("First discussion only", absent=("Second discussion only",))
             expect("p Plan", absent=("Second discussion only",))
@@ -227,7 +333,7 @@ def run(binary, root):
             send(b"\t")
             expect("#2  draft")
             send(b"\r")
-            expect("#2 Issue discussion")
+            browse_issue(expect, send, 2)
             reopened = expect("Second discussion only", hidden=("Second issue", "First discussion only"))
             assert reopened.endswith(b"\x1b[6;1HSecond discussion only"), reopened
             send("p")
@@ -239,8 +345,8 @@ def run(binary, root):
             send(b"\t")
             expect("#2  draft")
             send(b"\x1b[B\x1b[B\r")
-            expect("#1 Issue discussion")
-            expect("\x1b[4;1HFirst discussion only")
+            browse_issue(expect, send, 1)
+            expect("i Write", visible=("#1 Issue discussion\nFirst discussion only",))
             send("p")
             expect("#1 Plan")
             expect(f'\x1b[{plan_number_row - 2};1H  "number": 1', hidden=("SHA256 ",))
