@@ -3,6 +3,7 @@ package workspace
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,9 +24,10 @@ var sections = []string{"Discussion", "Issues", "Agents", "Inbox", "Knowledge", 
 const discussionReplyPendingNotice = "Wait for the current reply before sending."
 
 type row struct {
-	label, detail string
-	load          func() string
-	issueNumber   int
+	label, detail  string
+	load           func() string
+	issueNumber    int
+	acceptDelivery *Issue
 }
 
 func (s Store) desk(parent context.Context, input, out *os.File) (result error) {
@@ -77,6 +79,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 		return composer.checkpoint()
 	}
 	var discussion *issueDiscussionView
+	var acceptance *deliveryAcceptance
 	defer func() {
 		if composer != nil {
 			result = errors.Join(result, composer.close())
@@ -144,6 +147,15 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 				} else {
 					issue = opened
 					viewDetail, viewOffset, heading, footer = discussion.show(opened)
+				}
+			}
+			if acceptance != nil {
+				heading = fmt.Sprintf("#%d Delivery", acceptance.issue)
+				footer = "↑↓ Read  a Accept  q Back"
+				if acceptance.command != "" {
+					heading = fmt.Sprintf("Accept delivery #%d?", acceptance.issue)
+					viewDetail, viewOffset = acceptance.digest+"\n\nRecord acceptance for this tested delivery.", 0
+					footer = "y Confirm  n Cancel"
 				}
 			}
 			if footer == "" {
@@ -295,7 +307,34 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 				keys()
 				continue
 			}
+			if acceptance != nil && acceptance.command != "" {
+				switch event.key.value {
+				case 'y':
+					err := s.recordDeliveryAcceptance(acceptance.issue, acceptance.digest, acceptance.command, true)
+					switch {
+					case err == nil || errors.Is(err, errDiscussionAlreadyReceived):
+						notice = fmt.Sprintf("Accepted delivery #%d", acceptance.issue)
+						acceptance = nil
+					case errors.Is(err, errAcceptanceRecorded):
+						notice = fmt.Sprintf("Delivery #%d already accepted", acceptance.issue)
+						acceptance = nil
+					case errors.Is(err, errAcceptanceDigest):
+						notice = "Delivery changed. Reopen Inbox."
+						acceptance = nil
+					default:
+						notice = err.Error()
+					}
+				case 'n', 'q', '\x07':
+					acceptance.command, notice = "", ""
+				}
+				keys()
+				continue
+			}
 			switch event.key.value {
+			case 'a':
+				if acceptance != nil {
+					acceptance.command, notice = rand.Text(), ""
+				}
 			case deskUp, deskDown:
 				delta := -1
 				if event.key.value == deskDown {
@@ -310,9 +349,10 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 				if detail == "" {
 					return nil
 				}
-				detail, offset = "", 0
+				detail, offset, acceptance = "", 0, nil
 			case '\t':
 				page, selected, detail, offset = (page+1)%len(sections), 0, "", 0
+				acceptance = nil
 				if page == 0 {
 					openComposer()
 				}
@@ -341,10 +381,8 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 					discussion = &issueDiscussionView{number: items[selected].issueNumber}
 					notice = ""
 				case len(items) != 0 && detail == "":
-					detail, offset = items[selected].detail, 0
-					if items[selected].load != nil {
-						detail = items[selected].load()
-					}
+					detail, acceptance = s.openDeskDetail(items[selected])
+					offset, notice = 0, ""
 				}
 			}
 			keys()
@@ -506,6 +544,7 @@ func (s Store) inboxRows(st State) []row {
 			switch {
 			case i.Phase == "awaiting_acceptance" && !i.Accepted:
 				final.label = "Accept delivery  " + final.label
+				final.acceptDelivery = &i
 				pending = append(pending, final)
 			case current && i.Phase == "blocked":
 				final.label = fmt.Sprintf("Check integration  #%d  %s", i.Number, i.Reason)
@@ -563,16 +602,11 @@ func agentSessions(issue *Issue, name string) string {
 
 func (s Store) deliveryRow(i Issue, task string, attempt int, sha string) row {
 	return row{label: fmt.Sprintf("#%d  %s / %d  %.12s", i.Number, task, attempt, sha), load: func() string {
-		c, err := s.candidate(&i, task, attempt, sha)
+		detail, err := s.deliveryDetail(i, task, attempt, sha)
 		if err != nil {
 			return err.Error()
 		}
-		reports, _ := json.MarshalIndent(c.Tests, "", "  ")
-		detail := sha + "\n"
-		if task == "integration" && i.Summary != "" {
-			detail += "\n" + i.Summary + "\n"
-		}
-		return detail + "\n" + string(reports) + "\n\n" + string(c.Patch)
+		return detail
 	}}
 }
 
