@@ -88,6 +88,9 @@ func run(args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
+	if args[0] == "send-inputs" || args[0] == "receive-inputs" {
+		return codingInputs(ctx, c, args, os.Stdin, os.Stdout)
+	}
 	if args[0] == "delegate" && len(args) == 5 && args[3] == "--key" {
 		n, err := postgres.Revision(args[1])
 		if err != nil {
@@ -317,4 +320,4 @@ func serve(a string) error {
 	return e
 }
 
-const clientUsage = usage + " | retry-result RUN ATTEMPT"
+const clientUsage = usage + " | retry-result RUN ATTEMPT | send-inputs RUN ATTEMPT | receive-inputs RUN ATTEMPT"
