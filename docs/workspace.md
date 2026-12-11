@@ -77,7 +77,7 @@ bean
 
 已登记的工作台会在读取项目上下文或启动任务前核对配置的执行工作树。执行目录换成另一个仓库时，可以用显式状态目录回看历史、回执和补丁。恢复原执行工作树后可继续派工。
 
-`bean workspace attach` 从电脑终端或 SSH 进入工作台，自带调度器。SSH 断开后，在同一账号下再次执行该命令可接回已有 tmux 会话。使用 `bean workspace desk` 可以直接打开前台工作台。`Tab` 切换讨论、任务、Agent、收件箱、知识和终端，方向键选择，`Enter` 打开，`q` 返回。由操作者在 Terminal 中打开的 shell 进入项目原目录。
+`bean workspace attach` 从电脑终端或 SSH 进入工作台，自带调度器。SSH 断开后，在同一账号下再次执行该命令可接回已有 tmux 会话。使用 `bean workspace desk` 可以直接打开前台工作台。`Tab` 切换讨论、任务、Agent、收件箱、知识和终端，方向键选择，`Enter` 打开，`q` 返回。按 Ctrl+P 打开菜单可直达主对话、任务列表或 Inbox，按 Esc 返回原处。由操作者在 Terminal 中打开的 shell 进入项目原目录。
 
 查看详情时，方向键按终端行滚动。Markdown、代码和 Diff 以文本显示，长行按实际列宽在完整字素之间换行。制表符按每四列展开，终端控制字符和方向控制符以空格显示。用 `bean workspace patch ISSUE` 导出原始补丁。
 
