@@ -41,5 +41,5 @@ func (v *issueDiscussionView) show(issue *Issue) (text string, offset int, headi
 		}
 		fmt.Fprintf(&textBuilder, "%s\n\n", note.Text)
 	}
-	return textBuilder.String(), v.historyAt, fmt.Sprintf("#%d Issue discussion", issue.Number), "↑↓ Scroll  p Plan  m Main  q Back"
+	return textBuilder.String(), v.historyAt, fmt.Sprintf("#%d Issue discussion", issue.Number), "i Write  ↑↓  p Plan  m Main  q Back"
 }

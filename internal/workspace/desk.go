@@ -72,7 +72,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 		var items []row
 		var screen, viewDetail string
 		if composer != nil {
-			screen = renderDiscussionComposer(composer.draft, columns, height, notice)
+			screen = composer.render(columns, height, notice)
 		} else {
 			state, err = s.read()
 			if err != nil {
@@ -139,10 +139,16 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 					notice = ""
 					if sent {
 						err = errors.Join(err, composer.close())
+						if composer.issue != 0 {
+							notice = fmt.Sprintf("Message saved to issue #%d", composer.issue)
+						}
 						composer = nil
 					}
 					if err != nil {
-						notice = err.Error()
+						if notice != "" {
+							notice += " · "
+						}
+						notice += err.Error()
 					}
 				default:
 					notice = composer.edit(event.key)
@@ -160,6 +166,14 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 					discussion.scroll(delta, len(detailLines(viewDetail, max(12, columns)-1)))
 				case 'p':
 					discussion.plan = true
+				case 'i':
+					if !discussion.plan {
+						composer, err = s.openDiscussionComposer(discussion.number)
+						notice = ""
+						if err != nil {
+							notice = err.Error()
+						}
+					}
 				case 'q':
 					if discussion.plan {
 						discussion.plan = false
@@ -171,11 +185,14 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 							}
 						}
 						discussion = nil
+						notice = ""
 					}
 				case 'm':
 					discussion, page, selected = nil, 0, 0
+					notice = ""
 				case '\t':
 					discussion, page, selected = nil, (page+1)%len(sections), 0
+					notice = ""
 				}
 				keys()
 				continue
@@ -201,7 +218,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 			case '\r', '\n':
 				switch {
 				case page == 0 && selected == 0 && detail == "":
-					composer, err = s.openDiscussionComposer()
+					composer, err = s.openDiscussionComposer(0)
 					notice = ""
 					if err != nil {
 						notice = err.Error()
@@ -245,8 +262,14 @@ func (s Store) sendDiscussionDraft(ctx context.Context, composer *discussionComp
 	if err := composer.checkpoint(); err != nil {
 		return false, err
 	}
-	err := s.submitDiscussionText(ctx, d.Text, d.MessageID)
-	if err != nil {
+	var err error
+	if composer.issue != 0 {
+		err = s.commentDiscussionCommand(composer.issue, "", d.Text, d.MessageID)
+		if err != nil && !errors.Is(err, errDiscussionAlreadyReceived) {
+			return false, err
+		}
+		err = nil
+	} else if err = s.submitDiscussionText(ctx, d.Text, d.MessageID); err != nil {
 		state, readErr := s.read()
 		if readErr != nil || !state.receivedDiscussion(d.MessageID) {
 			return false, errors.Join(err, readErr)
