@@ -45,6 +45,13 @@ type WorkflowPlan struct {
 
 type WorkflowChecks [][]string
 
+func (checks WorkflowChecks) Validate() error {
+	if !validWorkflowChecks(checks) {
+		return Invalid
+	}
+	return nil
+}
+
 func (checks *WorkflowChecks) UnmarshalJSON(data []byte) error {
 	var wire [][]*string
 	if err := json.Unmarshal(data, &wire); err != nil {

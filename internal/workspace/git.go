@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/16deng/bean-agent/internal/project"
 )
 
 func gitCommand(ctx context.Context, dir string, args ...string) *exec.Cmd {
@@ -127,7 +129,7 @@ func makeTree(ctx context.Context, repo, parent, base string) (*workspaceTree, e
 		return nil, err
 	}
 	w := &workspaceTree{repo: repo, dir: filepath.Join(scratch, "checkout")}
-	if _, err = git(ctx, repo, nil, "worktree", "add", "--detach", "--no-checkout", "--", w.dir, base); err != nil {
+	if err = changeWorktreeRegistration(ctx, repo, "add", "--detach", "--no-checkout", "--", w.dir, base); err != nil {
 		_ = os.Remove(scratch)
 		return nil, err
 	}
@@ -151,9 +153,20 @@ func (w *workspaceTree) close() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if _, err := git(ctx, w.repo, nil, "worktree", "remove", "--force", "--", w.dir); err == nil {
+	if err := changeWorktreeRegistration(ctx, w.repo, "remove", "--force", "--", w.dir); err == nil {
 		_ = os.Remove(filepath.Dir(w.dir))
 	}
+}
+
+func changeWorktreeRegistration(ctx context.Context, repo string, args ...string) error {
+	gitDir, err := commonGitDir(ctx, repo)
+	if err != nil {
+		return err
+	}
+	return project.WithGitWorktreeRegistration(ctx, gitDir, func() error {
+		_, err := git(ctx, repo, nil, append([]string{"worktree"}, args...)...)
+		return err
+	})
 }
 
 func (w *workspaceTree) materialize(ctx context.Context, base string) error {
