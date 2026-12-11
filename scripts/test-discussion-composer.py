@@ -91,6 +91,10 @@ def terminal(argv, env, columns, cwd, transcript=None, controls=None, controllin
 
     def exit_normally():
         send(b"\x03")
+        # Read the final screen while the child is still alive. A controlling
+        # PTY can otherwise wait for output to drain during terminal teardown.
+        cleanup = expect("\x1b[?1049l")
+        assert b"\x1b[?2004l" in cleanup
         assert proc.wait(timeout=8) == 0
         # A restored canonical tty must accept input in the next foreground
         # program. This also clears Darwin's transient PENDIN flag.
@@ -99,7 +103,6 @@ def terminal(argv, env, columns, cwd, transcript=None, controls=None, controllin
         assert os.read(slave, 128) == b"restore-probe\n", "terminal line processing was not restored"
         actual = termios.tcgetattr(slave)
         assert actual == original, f"terminal attributes differ: before={original!r}, after={actual!r}"
-        expect("\x1b[?2004l")
 
     try:
         expect("\x1b[?2004h")
