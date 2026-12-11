@@ -1,0 +1,42 @@
+name: UX-26 package proof
+
+on:
+  push:
+    branches: [codex/ux26-macos-package-proof]
+
+permissions:
+  contents: read
+
+jobs:
+  install-upgrade-rollback:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build exact commits and exercise the macOS package
+        shell: bash
+        run: |
+          previous=48b78055c6cfda90942de4afe3e6ec8702e963a4
+          candidate=0335952d619e95623aaaa4c62ae46f5f114b4fe2
+          proof="$(mktemp -d "${RUNNER_TEMP}/bean-ux26.XXXXXXXX")"
+          sw_vers
+          uname -m
+          go version
+          python3 --version
+          git worktree add --detach "$proof/previous-src" "$previous"
+          git worktree add --detach "$proof/candidate-src" "$candidate"
+          (cd "$proof/previous-src" && sh scripts/package-client.sh "$proof/previous")
+          (cd "$proof/candidate-src" && sh scripts/package-client.sh "$proof/candidate")
+          (cd "$proof/previous" && shasum -a 256 -c SHA256SUMS)
+          (cd "$proof/candidate" && shasum -a 256 -c SHA256SUMS)
+          python3 "$proof/candidate-src/scripts/test-client-packages.py" "$proof/previous" "$proof/candidate"
