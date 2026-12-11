@@ -32,7 +32,7 @@ IFS= read -r answer </dev/tty
 if [ "$answer" != APPROVE ];then echo '本次未批准，不会派工。';exit 0;fi
 BEAN_TOKEN="$owner" "$d/bean" approve 1 "$digest" > "$d/approval.json"
 unset owner
-if ! BEAN_TEST_CANARY="$d/project/private/unselected.md" BEAN_TOKEN="$main" BEAN_EXECUTOR_TOKEN="$worker" "$d/bean" live-code 1 "$digest" "$@" > "$d/receipt.json"; then
+if ! BEAN_OUTBOX="$d/outbox" BEAN_TEST_CANARY="$d/project/private/unselected.md" BEAN_TOKEN="$main" BEAN_EXECUTOR_TOKEN="$worker" "$d/bean" live-code 1 "$digest" "$@" > "$d/receipt.json"; then
  BEAN_TOKEN="$main" "$d/bean" status > "$d/status.json" || true
  BEAN_TOKEN="$main" "$d/bean" inbox > "$d/inbox.json" || true
  BEAN_TOKEN="$main" "$d/bean" delivery 1 > "$d/last-delivery.json" 2>/dev/null || true
