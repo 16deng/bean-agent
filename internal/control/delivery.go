@@ -69,6 +69,13 @@ func (h handler) inspect(_ http.ResponseWriter, r *http.Request, _ string) (any,
 	}
 	return h.store.Inspect(r.Context(), id, h.host)
 }
+func (h handler) archivedCode(_ http.ResponseWriter, r *http.Request, _ string) (any, error) {
+	id, e := runNumber(r)
+	if e != nil {
+		return nil, e
+	}
+	return h.store.ArchivedCode(r.Context(), id, r.PathValue("attempt"), r.PathValue("hash"))
+}
 func (h handler) claim(_ http.ResponseWriter, r *http.Request, _ string) (any, error) {
 	id, e := runNumber(r)
 	if e != nil {

@@ -306,14 +306,16 @@ func (s *Store) Inspect(ctx context.Context, id int, host *project.Host) (domain
 			v.File = b
 		}
 	}
-	rows, e := tx.Query(ctx, "SELECT "+checkColumns+" FROM bean_retry_checks WHERE run_id=$1 ORDER BY id", id)
+	rows, e := tx.Query(ctx, "SELECT "+checkColumns+`, COALESCE((SELECT digest FROM bean_late_results
+		WHERE run_id=c.run_id AND attempt_id=c.previous_attempt ORDER BY id DESC LIMIT 1),'')
+		FROM bean_retry_checks c WHERE run_id=$1 ORDER BY id`, id)
 	if e != nil {
 		return v.Inspection, e
 	}
 	defer rows.Close()
 	for rows.Next() {
-		c, err := readCheck(rows)
-		if err != nil {
+		var c domain.RetryCheck
+		if err := rows.Scan(append(checkFields(&c), &c.ArchivedHash)...); err != nil {
 			return v.Inspection, err
 		}
 		v.RetryChecks = append(v.RetryChecks, c)

@@ -7,6 +7,7 @@ import (
 
 	"github.com/16deng/bean-agent/internal/coding"
 	"github.com/16deng/bean-agent/internal/domain"
+	"github.com/jackc/pgx/v5"
 )
 
 // Result returns a receipt only for bytes committed for this run and attempt.
@@ -66,4 +67,19 @@ func (s *Store) retiredResult(ctx context.Context, id int, attempt, hash string,
 		return domain.LateArchived
 	}
 	return domain.WrongAttempt
+}
+
+func (s *Store) ArchivedCode(ctx context.Context, run int, attempt, hash string) (v domain.ArchivedCode, err error) {
+	if !domain.ValidRequestKey(attempt) || !domain.ValidDigest(hash) {
+		return v, domain.Invalid
+	}
+	err = s.Pool.QueryRow(ctx, `SELECT run_id,attempt_id,digest,source FROM bean_late_results
+		WHERE run_id=$1 AND attempt_id=$2 AND digest=$3`, run, attempt, hash).Scan(&v.Run, &v.Attempt, &v.Hash, &v.Code)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return v, domain.Missing
+	}
+	if err == nil && (domain.Hash(v.Code) != hash || !coding.Safe(v.Code)) {
+		return domain.ArchivedCode{}, domain.BadArtifact
+	}
+	return v, err
 }

@@ -4,9 +4,12 @@ package main
 
 import (
 	"bytes"
+	"os"
+	"os/exec"
 	"testing"
 
 	"github.com/16deng/bean-agent/internal/client"
+	"github.com/16deng/bean-agent/internal/coding"
 	"github.com/16deng/bean-agent/internal/domain"
 	"github.com/jackc/pgx/v5"
 )
@@ -66,4 +69,51 @@ func TestRetiredCodingResultIsOnlyArchived(t *testing.T) {
 	if d["attempt_id"] != next || d["run_state"] != "retry_ready" || d["candidate_sha256"] != nil || d["actual_path"] != nil {
 		t.Fatal(d)
 	}
+}
+
+func TestDiscussionOpensExactArchivedCode(t *testing.T) {
+	f := codingProject(t)
+	old, next, worker := checkedJob(t, f)
+	ctx := t.Context()
+	v1 := bytes.Replace(old.Input, []byte("day > start && day <= next"), []byte("start <= day && day < next"), 1)
+	v2 := bytes.Replace(v1, []byte("start <= day && day < next"), []byte("day >= start && day < next"), 1)
+	for _, code := range [][]byte{v1, v2, v1} {
+		if _, e := worker.Report(ctx, 1, old.Attempt, domain.Hash(code), code); e != domain.LateArchived {
+			t.Fatal(e)
+		}
+	}
+	f.stop()
+	f.start()
+	m := client.Client{Addr: f.addr, Token: f.main}
+	var d domain.Inspection
+	if err := m.Value(ctx, "GET", "/v1/threads/ledger/deliveries/1", nil, &d); err != nil ||
+		d.Attempt != next || d.OutputHash != "" || len(d.RetryChecks) != 1 || d.RetryChecks[0].ArchivedHash != domain.Hash(v2) {
+		t.Fatal(d.Delivery, d.RetryChecks, err)
+	}
+	prog, e := os.Executable()
+	if e != nil {
+		t.Fatal(e)
+	}
+	for i, code := range [][]byte{v1, v2} {
+		cmd := exec.CommandContext(ctx, prog, "open-late", "1", old.Attempt, domain.Hash(code))
+		cmd.Env = []string{"BEAN_TEST_CLI=1", "BEAN_TOKEN=" + []string{f.main, f.owner}[i], "BEAN_ADDR=" + f.addr}
+		got, e := cmd.Output()
+		if e != nil || !bytes.Equal(got, code) {
+			t.Fatal("archived source differs", e)
+		}
+	}
+	worker.Addr = f.addr
+	hash := domain.Hash(v2)
+	if got, e := worker.ArchivedCode(ctx, 1, old.Attempt, hash); got != nil || e != domain.Denied {
+		t.Fatal("worker read historical source", e)
+	}
+	for _, key := range []struct {
+		run           int
+		attempt, hash string
+	}{{2, old.Attempt, hash}, {1, next, hash}, {1, old.Attempt, domain.Hash(nil)}} {
+		if got, e := m.ArchivedCode(ctx, key.run, key.attempt, key.hash); got != nil || e != domain.Missing {
+			t.Fatal("incorrect archive selected", e)
+		}
+	}
+	fileIs(t, f.root, coding.Path, string(old.Input))
 }
