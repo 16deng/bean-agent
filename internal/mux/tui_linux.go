@@ -21,6 +21,7 @@ import (
 
 	"github.com/16deng/bean-agent/internal/client"
 	"github.com/16deng/bean-agent/internal/domain"
+	"github.com/16deng/bean-agent/internal/project"
 )
 
 type focusMode uint8
@@ -124,7 +125,8 @@ func CommandWithControl(args []string, input *os.File, output, diagnostics io.Wr
 	}
 	projectName := filepath.Base(dir)
 	var projectID string
-	if binding, ok := LoadProjectBinding(dir); ok {
+	binding, bound, bindingErr := project.RepositoryBinding(context.Background(), dir)
+	if bound {
 		projectID = binding.ProjectID
 		if strings.TrimSpace(binding.Name) != "" {
 			projectName = binding.Name
@@ -142,31 +144,36 @@ func CommandWithControl(args []string, input *os.File, output, diagnostics io.Wr
 	}
 
 	app := &muxApp{
-		in:         input,
-		out:        outFile,
-		dir:        dir,
-		project:    projectName,
-		projectID:  projectID,
-		branch:     gitBranch(dir),
-		discovered: discovered,
-		backend:    NewMemoryDispatchBackend(),
-		focus:      focusTerminal,
-		redrawCh:   make(chan struct{}, 1),
+		in:            input,
+		out:           outFile,
+		dir:           dir,
+		project:       projectName,
+		projectID:     projectID,
+		branch:        gitBranch(dir),
+		discovered:    discovered,
+		backend:       NewMemoryDispatchBackend(),
+		localDispatch: !bound && bindingErr == nil,
+		focus:         focusTerminal,
+		redrawCh:      make(chan struct{}, 1),
+	}
+	if bindingErr != nil {
+		app.statusMsg = "project binding unavailable: " + bindingErr.Error()
 	}
 	return app.run(mainLabel, mainArgv, workers)
 }
 
 type muxApp struct {
-	in         *os.File
-	out        *os.File
-	dir        string
-	project    string
-	projectID  string
-	branch     string
-	discovered []DiscoveredCLI
-	backend    CollabBackend
-	bridge     *BridgeServer
-	closeWG    sync.WaitGroup
+	in            *os.File
+	out           *os.File
+	dir           string
+	project       string
+	projectID     string
+	branch        string
+	discovered    []DiscoveredCLI
+	backend       CollabBackend
+	localDispatch bool
+	bridge        *BridgeServer
+	closeWG       sync.WaitGroup
 
 	mu              sync.Mutex
 	rows            int
@@ -239,14 +246,14 @@ func (a *muxApp) run(mainLabel string, mainArgv []string, workers []workerSpec) 
 	}
 	a.rows, a.cols = rows, cols
 
-	if a.projectID == "" {
+	if a.localDispatch {
 		bridge, err := StartBridgeServerWithCallbacks(a.backend, a.triggerRedraw, a.deliverCommentToSession)
 		if err != nil {
 			return fmt.Errorf("start dispatch bridge: %w", err)
 		}
 		a.bridge = bridge
 		defer bridge.Close()
-	} else {
+	} else if a.statusMsg == "" {
 		a.statusMsg = "registered project: read the control plan with --plan-revision"
 	}
 

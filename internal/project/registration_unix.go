@@ -36,6 +36,40 @@ type registrationIntent struct {
 	Request     domain.ProjectRegistration `json:"request"`
 }
 
+// RepositoryBinding reads the same Git marker used by init. A false result
+// without an error requires a reachable common directory with no marker.
+func RepositoryBinding(ctx context.Context, dir string) (domain.ProjectBinding, bool, error) {
+	var empty domain.ProjectBinding
+	common, err := gitWTRunContext(ctx, dir, "", nil, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return empty, false, err
+	}
+	gitDir, err := filepath.EvalSymlinks(strings.TrimSuffix(string(common), "\n"))
+	if err != nil {
+		return empty, false, err
+	}
+	host, err := Open(gitDir)
+	if err != nil {
+		return empty, false, err
+	}
+	defer host.Close()
+	doc, err := readBinding(host.root)
+	if errors.Is(err, os.ErrNotExist) {
+		return empty, false, nil
+	}
+	if err != nil {
+		return empty, false, err
+	}
+	if doc.Pending != nil {
+		return empty, false, errors.New("project registration is pending; retry bean init")
+	}
+	binding := doc.ProjectBinding
+	if binding == nil || !domain.ValidProjectID(binding.ProjectID) || binding.ControlAddr == "" || !domain.ValidGitCommit(binding.InitialCommit) {
+		return empty, false, errors.New("invalid Git project binding")
+	}
+	return *binding, true, nil
+}
+
 // RegisterRepository serializes linked-worktree initialization on their Git
 // common directory and preserves the requested identity before contacting control.
 func RegisterRepository(ctx context.Context, dir, name, controlAddr string, registry Registry) (domain.Project, error) {

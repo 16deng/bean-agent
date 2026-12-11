@@ -66,12 +66,28 @@ func TestSessionPTYRunInputAndOSC7501(t *testing.T) {
 }
 
 func TestMuxTUISplitPaneInteractivePTY(t *testing.T) {
+	head := strings.Repeat("a", 40)
+	for _, tc := range []struct {
+		name, binding, projectID, status string
+	}{
+		{"registered", `{"project_id":"fixture-project","name":"Fixture project","control_addr":"127.0.0.1:8389","initial_commit":"` + head + `"}`, "fixture-project", "read the control plan"},
+		{"pending", `{"pending":{"control_addr":"127.0.0.1:8389","request":{"project_id":"fixture-project","name":"Fixture project","initial_commit":"` + head + `"}}}`, "", "project registration is pending"},
+		{"damaged", `{`, "", "invalid Git project binding"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkMuxTerminalWithoutLocalDispatch(t, tc.binding, tc.projectID, tc.status)
+		})
+	}
+}
+
+func checkMuxTerminalWithoutLocalDispatch(t *testing.T, binding, projectID, status string) {
+	t.Helper()
 	repo := initTestGitRepo(t)
-	binding := []byte(`{"project_id":"fixture-project","name":"Fixture project","control_addr":"127.0.0.1:8389"}`)
-	if err := os.WriteFile(filepath.Join(repo, ".git", project.BindingFile), binding, 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(repo, ".git", project.BindingFile), []byte(binding), 0600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv(muxSocketEnv, "stale-fixture-socket")
+	t.Setenv("BEAN_PROJECT_ID", "stale-fixture-project")
 	master, slave, err := openPTY(24, 100)
 	if err != nil {
 		t.Fatalf("openPTY: %v", err)
@@ -123,7 +139,7 @@ func TestMuxTUISplitPaneInteractivePTY(t *testing.T) {
 	_ = slave.Close()
 	_ = master.Close()
 	screen := <-outputCh
-	for _, want := range []string{"SESSIONS", "main (sh)", "api", "MUX_MAIN_OK=fixture-project:unset"} {
+	for _, want := range []string{"SESSIONS", "main (sh)", "api", "MUX_MAIN_OK=" + projectID + ":unset", status} {
 		if !strings.Contains(screen, want) {
 			t.Fatalf("expected %q in rendered TUI output", want)
 		}

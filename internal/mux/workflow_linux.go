@@ -11,11 +11,15 @@ import (
 	"strings"
 
 	"github.com/16deng/bean-agent/internal/client"
+	"github.com/16deng/bean-agent/internal/project"
 )
 
 func showWorkflowPlan(ctx context.Context, dir string, revision int, output io.Writer, openClient func() (client.Client, error)) error {
-	project, ok := LoadProjectBinding(dir)
-	if !ok {
+	binding, bound, err := project.RepositoryBinding(ctx, dir)
+	if err != nil {
+		return fmt.Errorf("read project binding: %w", err)
+	}
+	if !bound {
 		return errors.New("the control view requires a registered BeanAgent project")
 	}
 	if openClient == nil {
@@ -31,10 +35,10 @@ func showWorkflowPlan(ctx context.Context, dir string, revision int, output io.W
 	}
 	// The Git marker selects the project. Credentials can only go to the
 	// separately configured control address, which must match the binding.
-	if project.ControlAddr == "" || project.ControlAddr != control.Addr {
+	if binding.ControlAddr != control.Addr {
 		return errors.New("the bound project and configured control addresses differ")
 	}
-	plan, err := control.WorkflowPlan(ctx, project.ProjectID, revision)
+	plan, err := control.WorkflowPlan(ctx, binding.ProjectID, revision)
 	if err != nil {
 		return err
 	}
