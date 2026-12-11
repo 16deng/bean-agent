@@ -53,6 +53,17 @@ The Linux tests below use real Bean CLI and PostgreSQL, with Python 3 as fixed p
 sh scripts/test-postgres.sh go test -race -count=1 -v -run '^TestProjectKnowledgePair' ./cmd/bean
 ```
 
+## Prepare a Markdown draft
+
+Use owner or current main credentials to prepare a draft from one or more exact work-note receipts in the bound project. Each record contributes the first paragraph after its first nonblank line. The draft uses that first line when there is no readable summary. BeanAgent renders excerpts as literal text and includes the Issue, Run, Attempt, note ID and SHA-256 for each source. [Work-note receipts](work-notes.md) · [Knowledge layers](knowledge.md)
+
+```sh
+bean knowledge prepare 'Month boundaries' \
+  "$ISSUE_A" "$NOTE_A" "$SHA_A" "$ISSUE_B" "$NOTE_B" "$SHA_B" > combined.md
+```
+
+The draft keeps the selected source order. It flattens whitespace for each excerpt and marks any excerpt shortened to fit the 8,192-byte draft budget with `…`. Each source citation stays complete. Prepare is a read-only operation. An owner can edit the result and publish it with the same source selectors.
+
 ## Publish a note from a work record
 
 Use `bean work-note list ISSUE` to choose a receipt and `bean work-note open ISSUE NOTE_ID WORK_SHA256` to inspect the exact record. Prepare the Markdown to keep in the project, then publish it with the owner token. [Read work records](work-notes.md)

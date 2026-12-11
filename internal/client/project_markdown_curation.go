@@ -74,3 +74,23 @@ func (c Client) ProjectMarkdownSources(ctx context.Context, selected domain.Proj
 	}
 	return receipt, nil
 }
+
+func (c Client) PrepareProjectMarkdown(ctx context.Context, req domain.ProjectMarkdownPreparation) (domain.PreparedProjectMarkdown, error) {
+	var draft domain.PreparedProjectMarkdown
+	if err := req.Validate(); err != nil {
+		return draft, err
+	}
+	path := "/v1/threads/ledger/project-markdown/curation/prepare"
+	if err := c.Value(ctx, http.MethodPost, path, req, &draft); err != nil {
+		return domain.PreparedProjectMarkdown{}, err
+	}
+	if draft.Validate() != nil || len(draft.Sources) != len(req.Sources) {
+		return domain.PreparedProjectMarkdown{}, invalidReply
+	}
+	for i, source := range req.Sources {
+		if !source.Matches(draft.Sources[i]) {
+			return domain.PreparedProjectMarkdown{}, invalidReply
+		}
+	}
+	return draft, nil
+}

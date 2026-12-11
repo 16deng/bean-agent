@@ -13,7 +13,7 @@ import (
 	"github.com/16deng/bean-agent/internal/store/postgres"
 )
 
-const projectMarkdownUsage = "knowledge save NAME EXPECTED_VERSION | knowledge history NAME [BEFORE_VERSION] | knowledge read NAME VERSION SHA256 | knowledge search [QUERY [AFTER_ALIAS]] | knowledge curate NAME EXPECTED_VERSION ISSUE NOTE_ID WORK_SHA256 [ISSUE NOTE_ID WORK_SHA256 ...] | knowledge source NAME VERSION SHA256 | knowledge sources NAME VERSION SHA256"
+const projectMarkdownUsage = "knowledge save NAME EXPECTED_VERSION | knowledge history NAME [BEFORE_VERSION] | knowledge read NAME VERSION SHA256 | knowledge search [QUERY [AFTER_ALIAS]] | knowledge prepare TITLE ISSUE NOTE_ID WORK_SHA256 [ISSUE NOTE_ID WORK_SHA256 ...] | knowledge curate NAME EXPECTED_VERSION ISSUE NOTE_ID WORK_SHA256 [ISSUE NOTE_ID WORK_SHA256 ...] | knowledge source NAME VERSION SHA256 | knowledge sources NAME VERSION SHA256"
 
 const knowledgePairUsage = "draft-code main|owner --knowledge-pair BYTES NAME VERSION SHA256 REASON NAME VERSION SHA256 REASON [--review-owner]"
 
@@ -46,6 +46,9 @@ func knowledgePairDraft(args []string) (domain.KnowledgePairDraft, error) {
 }
 
 func projectMarkdown(ctx context.Context, c client.Client, args []string, stdin io.Reader, stdout io.Writer) error {
+	if len(args) >= 2 && args[0] == "prepare" {
+		return prepareProjectMarkdown(ctx, c, args[1], args[2:], stdout)
+	}
 	if len(args) > 0 && args[0] == "search" {
 		var req domain.ProjectMarkdownSearch
 		switch len(args) {
@@ -157,25 +160,9 @@ func projectMarkdown(ctx context.Context, c client.Client, args []string, stdin 
 
 func curateProjectMarkdown(ctx context.Context, c client.Client, args []string, stdin io.Reader, stdout io.Writer) error {
 	alias := args[1]
-	count := (len(args) - 3) / 3
-	if count > domain.MaxProjectMarkdownSources {
-		return fmt.Errorf("curate accepts up to %d work-note receipts", domain.MaxProjectMarkdownSources)
-	}
-	sources := make([]domain.WorkNoteSelection, 0, count)
-	for i := 3; i < len(args); i += 3 {
-		issue, err := postgres.Revision(args[i])
-		if err != nil {
-			return err
-		}
-		id, err := domain.ParseEventCursor(args[i+1])
-		source := domain.WorkNoteSelection{Issue: issue, ID: id, Digest: args[i+2]}
-		if err != nil || source.Validate() != nil {
-			return errors.New("curate requires ISSUE, NOTE_ID and WORK_SHA256 from each work-note receipt")
-		}
-		sources = append(sources, source)
-	}
-	if err := domain.ValidateProjectMarkdownSources(sources); err != nil {
-		return errors.New("curate requires distinct work-note receipts")
+	sources, err := parseWorkNoteSelections(args[3:])
+	if err != nil {
+		return fmt.Errorf("curate: %w", err)
 	}
 	req, err := readProjectMarkdownSave(alias, args[2], stdin)
 	if err != nil {
@@ -193,6 +180,49 @@ func curateProjectMarkdown(ctx context.Context, c client.Client, args []string, 
 		return fmt.Errorf("curate %s at expected version %d: %w", alias, *req.Expected, err)
 	}
 	return json.NewEncoder(stdout).Encode(receipt)
+}
+
+func prepareProjectMarkdown(ctx context.Context, c client.Client, title string, args []string, out io.Writer) error {
+	sources, err := parseWorkNoteSelections(args)
+	if err != nil {
+		return fmt.Errorf("prepare: %w", err)
+	}
+	draft, err := c.PrepareProjectMarkdown(ctx, domain.ProjectMarkdownPreparation{Title: title, Sources: sources})
+	if err != nil {
+		return fmt.Errorf("prepare: %w", err)
+	}
+	n, err := out.Write(draft.Content)
+	if err == nil && n != len(draft.Content) {
+		return io.ErrShortWrite
+	}
+	return err
+}
+
+func parseWorkNoteSelections(args []string) ([]domain.WorkNoteSelection, error) {
+	if len(args) == 0 || len(args)%3 != 0 {
+		return nil, errors.New("provide ISSUE NOTE_ID WORK_SHA256 for each work-note receipt")
+	}
+	count := len(args) / 3
+	if count > domain.MaxProjectMarkdownSources {
+		return nil, fmt.Errorf("provide up to %d work-note receipts", domain.MaxProjectMarkdownSources)
+	}
+	sources := make([]domain.WorkNoteSelection, 0, count)
+	for i := 0; i < len(args); i += 3 {
+		issue, err := postgres.Revision(args[i])
+		if err != nil {
+			return nil, err
+		}
+		id, err := domain.ParseEventCursor(args[i+1])
+		source := domain.WorkNoteSelection{Issue: issue, ID: id, Digest: args[i+2]}
+		if err != nil || source.Validate() != nil {
+			return nil, errors.New("provide ISSUE NOTE_ID WORK_SHA256 from each work-note receipt")
+		}
+		sources = append(sources, source)
+	}
+	if err := domain.ValidateProjectMarkdownSources(sources); err != nil {
+		return nil, errors.New("provide distinct work-note receipts")
+	}
+	return sources, nil
 }
 
 func readProjectMarkdownSave(alias, version string, stdin io.Reader) (domain.ProjectMarkdownSave, error) {
