@@ -78,6 +78,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 		composer.draft = discussionDraft{}
 		return composer.checkpoint()
 	}
+	issueViews := make(map[int]*issueDiscussionView)
 	var discussion *issueDiscussionView
 	var acceptance *deliveryAcceptance
 	defer func() {
@@ -381,7 +382,13 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 					fmt.Fprint(out, "\x1b[?2004h")
 					display = deskRenderer{}
 				case len(items) != 0 && detail == "" && items[selected].issueNumber != 0:
-					discussion = &issueDiscussionView{number: items[selected].issueNumber}
+					number := items[selected].issueNumber
+					discussion = issueViews[number]
+					if discussion == nil {
+						discussion = &issueDiscussionView{number: number}
+						issueViews[number] = discussion
+					}
+					discussion.plan = false
 					notice = ""
 				case len(items) != 0 && detail == "":
 					detail, acceptance = s.openDeskDetail(items[selected])
