@@ -182,6 +182,9 @@ func run(args []string) error {
 	if args[0] == "knowledge" {
 		return projectMarkdown(ctx, c, args[1:], os.Stdin, os.Stdout)
 	}
+	if args[0] == "work-note" {
+		return workNotes(ctx, c, args[1:], os.Stdin, os.Stdout)
+	}
 	if args[0] == "knowledge-open" {
 		return openPinnedNote(ctx, c, args[1:], os.Stdout)
 	}
@@ -506,4 +509,4 @@ func serve(a string) error {
 	return e
 }
 
-const clientUsage = usage + " | mcp | resume-code RUN NEXT_ATTEMPT | open-late RUN OLD_ATTEMPT SHA256 | list-late RUN OLD_ATTEMPT [AFTER_SHA256] | retry-result RUN ATTEMPT [--wait] | retry-checked RUN ATTEMPT INPUT_SHA --stopped EVIDENCE | send-inputs RUN ATTEMPT | receive-inputs RUN ATTEMPT | " + projectMarkdownUsage + " | " + deviceUsage
+const clientUsage = usage + " | mcp | resume-code RUN NEXT_ATTEMPT | open-late RUN OLD_ATTEMPT SHA256 | list-late RUN OLD_ATTEMPT [AFTER_SHA256] | retry-result RUN ATTEMPT [--wait] | retry-checked RUN ATTEMPT INPUT_SHA --stopped EVIDENCE | send-inputs RUN ATTEMPT | receive-inputs RUN ATTEMPT | " + projectMarkdownUsage + " | " + deviceUsage + " | " + workNoteUsage

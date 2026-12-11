@@ -9,18 +9,22 @@ import (
 )
 
 func (h handler) events(_ http.ResponseWriter, r *http.Request, _ string) (any, error) {
-	var after int64
-	if raw := r.URL.RawQuery; raw != "" {
-		query, err := url.ParseQuery(raw)
-		values := query["after"]
-		// ParseQuery ignores empty components; the endpoint accepts just one parameter.
-		if err != nil || len(query) != 1 || len(values) != 1 || strings.Contains(raw, "&") {
-			return nil, domain.Invalid
-		}
-		after, err = domain.ParseEventCursor(values[0])
-		if err != nil {
-			return nil, err
-		}
+	after, err := afterCursor(r.URL.RawQuery)
+	if err != nil {
+		return nil, err
 	}
 	return h.store.Events(r.Context(), after)
+}
+
+func afterCursor(raw string) (int64, error) {
+	if raw == "" {
+		return 0, nil
+	}
+	query, err := url.ParseQuery(raw)
+	values := query["after"]
+	// ParseQuery ignores empty components. Accept exactly one parameter.
+	if err != nil || len(query) != 1 || len(values) != 1 || strings.Contains(raw, "&") {
+		return 0, domain.Invalid
+	}
+	return domain.ParseEventCursor(values[0])
 }
