@@ -1,11 +1,13 @@
 package postgres
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/16deng/bean-agent/internal/domain"
 	"github.com/jackc/pgx/v5"
@@ -29,6 +31,7 @@ func newWorkflowPlanStore(t *testing.T) *Store {
 		t.Fatal("invalid PostgreSQL fixture DSN")
 	}
 	config.ConnConfig.RuntimeParams["search_path"] = schema
+	config.ConnConfig.RuntimeParams["application_name"] = schema
 	pool, err := pgxpool.NewWithConfig(t.Context(), config)
 	if err != nil {
 		t.Fatal(err)
@@ -86,6 +89,84 @@ func workflowPlanCount(t *testing.T, s *Store, query string, args ...any) int {
 		t.Fatal(err)
 	}
 	return count
+}
+
+func TestWorkflowPlanDraftSerializesMainHandoff(t *testing.T) {
+	s := newWorkflowPlanStore(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	bootstrap := domain.Hash([]byte("fixture bootstrap credential"))
+	next := domain.Hash([]byte("fixture replacement credential"))
+	oldMain := WithMainCredential(ctx, bootstrap, bootstrap)
+	spec := workflowPlanFixture()
+
+	// Leave SELECT available but hold the INSERT after the draft's credential check.
+	blocker, err := s.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blocker.Rollback(context.Background())
+	if _, err := blocker.Exec(ctx, "LOCK TABLE bean_v2_plans IN SHARE MODE"); err != nil {
+		t.Fatal(err)
+	}
+	waitForLock := func(query, description string, early <-chan error) {
+		t.Helper()
+		tick := time.NewTicker(10 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			var waiting bool
+			if err := s.Pool.QueryRow(ctx, query).Scan(&waiting); err != nil {
+				t.Fatalf("wait for %s: %v", description, err)
+			}
+			if waiting {
+				return
+			}
+			select {
+			case err := <-early:
+				t.Fatalf("%s finished before waiting for the lock: %v", description, err)
+			case <-ctx.Done():
+				t.Fatalf("wait for %s: %v", description, ctx.Err())
+			case <-tick.C:
+			}
+		}
+	}
+	drafted := make(chan error, 1)
+	go func() {
+		_, err := s.DraftWorkflowPlan(oldMain, "main", workflowProject, spec)
+		drafted <- err
+	}()
+	waitForLock(`SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype='relation'
+		AND relation='bean_v2_plans'::regclass AND mode='RowExclusiveLock' AND NOT granted)`, "draft INSERT", drafted)
+
+	handedOff := make(chan error, 1)
+	go func() {
+		_, err := s.ReplaceMain(ctx, "owner", bootstrap, domain.MainHandoff{ExpectedEpoch: 1, Name: "next-main", Digest: next})
+		handedOff <- err
+	}()
+	waitForLock(`SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE application_name=current_schema()::text
+		AND query='SELECT id FROM bean_thread FOR UPDATE' AND wait_event_type='Lock')`, "main handoff", handedOff)
+	if err := blocker.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, operation := range []struct {
+		name string
+		done <-chan error
+	}{{"draft", drafted}, {"main handoff", handedOff}} {
+		select {
+		case err := <-operation.done:
+			if err != nil {
+				t.Fatalf("%s: %v", operation.name, err)
+			}
+		case <-ctx.Done():
+			t.Fatalf("%s: %v", operation.name, ctx.Err())
+		}
+	}
+	if _, err := s.DraftWorkflowPlan(oldMain, "main", workflowProject, spec); err != domain.Denied {
+		t.Fatalf("old credential drafted after the handoff: %v", err)
+	}
+	if count := workflowPlanCount(t, s, "SELECT count(*) FROM bean_v2_plans WHERE project_id=$1", workflowProject); count != 1 {
+		t.Fatalf("expected only the draft serialized before handoff, got %d plans", count)
+	}
 }
 
 func TestWorkflowPlanApprovalScopesAndHistory(t *testing.T) {

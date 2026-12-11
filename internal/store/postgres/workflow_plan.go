@@ -25,10 +25,13 @@ func (s *Store) DraftWorkflowPlan(ctx context.Context, actor, projectID string, 
 	}
 	plan := domain.WorkflowPlan{ProjectID: projectID, Spec: frozen, Digest: digest, Status: "draft", CreatedBy: actor}
 	err = pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		if err := lockWorkflowProject(ctx, tx, projectID); err != nil {
-			return err
+		if actor == "main" {
+			// Serialize a main write with credential handoff until the draft commits.
+			if err := lockThread(ctx, tx); err != nil {
+				return err
+			}
 		}
-		if err := checkMainFence(ctx, tx); err != nil {
+		if err := lockWorkflowProject(ctx, tx, projectID); err != nil {
 			return err
 		}
 		var latest int
