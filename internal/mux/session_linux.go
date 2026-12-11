@@ -221,7 +221,7 @@ func sessionEnv(id, name, role string) []string {
 	for _, kv := range env {
 		key, _, _ := strings.Cut(kv, "=")
 		switch key {
-		case "TERM", "BEAN_TOKEN", "BEAN_OWNER_TOKEN", "BEAN_MAIN_TOKEN", "BEAN_WORKER_TOKEN",
+		case "TERM", muxSocketEnv, "BEAN_PROJECT_ID", "BEAN_TOKEN", "BEAN_OWNER_TOKEN", "BEAN_MAIN_TOKEN", "BEAN_WORKER_TOKEN",
 			"BEAN_EXECUTOR_TOKEN", "BEAN_DEVICE_TICKET", "BEAN_DATABASE_URL", "BEAN_TEST_DATABASE_URL":
 			continue
 		}

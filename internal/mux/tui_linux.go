@@ -239,12 +239,16 @@ func (a *muxApp) run(mainLabel string, mainArgv []string, workers []workerSpec) 
 	}
 	a.rows, a.cols = rows, cols
 
-	bridge, err := StartBridgeServerWithCallbacks(a.backend, a.triggerRedraw, a.deliverCommentToSession)
-	if err != nil {
-		return fmt.Errorf("start dispatch bridge: %w", err)
+	if a.projectID == "" {
+		bridge, err := StartBridgeServerWithCallbacks(a.backend, a.triggerRedraw, a.deliverCommentToSession)
+		if err != nil {
+			return fmt.Errorf("start dispatch bridge: %w", err)
+		}
+		a.bridge = bridge
+		defer bridge.Close()
+	} else {
+		a.statusMsg = "registered project: read the control plan with --plan-revision"
 	}
-	a.bridge = bridge
-	defer bridge.Close()
 
 	_, _, _, paneRows, paneCols := a.paneGeometry()
 	baseEnv := a.baseSessionEnv()

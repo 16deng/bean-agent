@@ -4,9 +4,12 @@ package mux
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/16deng/bean-agent/internal/project"
 )
 
 func TestNativeSessionsKeepControlCredentialsOutOfTheirEnvironment(t *testing.T) {
@@ -63,6 +66,12 @@ func TestSessionPTYRunInputAndOSC7501(t *testing.T) {
 }
 
 func TestMuxTUISplitPaneInteractivePTY(t *testing.T) {
+	repo := initTestGitRepo(t)
+	binding := []byte(`{"project_id":"fixture-project","name":"Fixture project","control_addr":"127.0.0.1:8389"}`)
+	if err := os.WriteFile(filepath.Join(repo, ".git", project.BindingFile), binding, 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(muxSocketEnv, "stale-fixture-socket")
 	master, slave, err := openPTY(24, 100)
 	if err != nil {
 		t.Fatalf("openPTY: %v", err)
@@ -72,7 +81,7 @@ func TestMuxTUISplitPaneInteractivePTY(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- Command([]string{"--main", "/bin/sh", "--worker", "api:/bin/sh"}, slave, slave, os.Stderr)
+		done <- Command([]string{"--dir", repo, "--main", "/bin/sh", "--worker", "api:/bin/sh"}, slave, slave, os.Stderr)
 	}()
 
 	outputCh := make(chan string, 1)
@@ -93,7 +102,7 @@ func TestMuxTUISplitPaneInteractivePTY(t *testing.T) {
 
 	// Wait briefly for TUI startup, type into main terminal, toggle sidebar, move to worker, and quit.
 	time.Sleep(150 * time.Millisecond)
-	_, _ = master.Write([]byte("echo MUX_MAIN_OK\n"))
+	_, _ = master.Write([]byte("printf 'MUX_MAIN_OK=%s:%s\\n' \"$BEAN_PROJECT_ID\" \"${BEAN_MUX_SOCKET-unset}\"\n"))
 	time.Sleep(150 * time.Millisecond)
 	_, _ = master.Write([]byte{0x07}) // Ctrl+G -> sidebar
 	time.Sleep(80 * time.Millisecond)
@@ -114,7 +123,7 @@ func TestMuxTUISplitPaneInteractivePTY(t *testing.T) {
 	_ = slave.Close()
 	_ = master.Close()
 	screen := <-outputCh
-	for _, want := range []string{"SESSIONS", "main (sh)", "api", "MUX_MAIN_OK"} {
+	for _, want := range []string{"SESSIONS", "main (sh)", "api", "MUX_MAIN_OK=fixture-project:unset"} {
 		if !strings.Contains(screen, want) {
 			t.Fatalf("expected %q in rendered TUI output", want)
 		}
