@@ -1,0 +1,28 @@
+package control
+
+import (
+	"net/http"
+
+	"github.com/16deng/bean-agent/internal/domain"
+	"github.com/16deng/bean-agent/internal/store/postgres"
+)
+
+func (h handler) registerWorkflowRuns(mux *http.ServeMux) {
+	mux.HandleFunc("PUT /v2/projects/{project_id}/plans/{revision}/issues/{issue_key}/run-requests/{key}", h.auth(http.StatusOK, h.delegateWorkflowRun))
+}
+
+func (h handler) delegateWorkflowRun(w http.ResponseWriter, r *http.Request, actor string) (any, error) {
+	revision, err := postgres.Revision(r.PathValue("revision"))
+	if err != nil {
+		return nil, err
+	}
+	var body struct {
+		Digest string `json:"digest"`
+	}
+	if err := input(w, r, &body); err != nil {
+		return nil, err
+	}
+	return h.store.DelegateWorkflowRun(r.Context(), actor, r.PathValue("project_id"), domain.WorkflowRunRequest{
+		Revision: revision, Digest: body.Digest, IssueKey: r.PathValue("issue_key"), IdempotencyKey: r.PathValue("key"),
+	})
+}
