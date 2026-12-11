@@ -19,20 +19,46 @@ import (
 
 // A separate, controlled coding worker only writes to its private checkout.
 func TestStoppedCodingFixture(t *testing.T) {
-	if os.Getenv("BEAN_STOPPED_TEST_WORKER") != "1" {
+	mode := os.Getenv("BEAN_STOPPED_TEST_WORKER")
+	if mode != "1" && mode != "incomplete" {
 		t.Skip("child only")
 	}
 	src, err := os.ReadFile("range.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	fix := bytes.Replace(src, []byte("day > start && day <= next"), []byte("day >= start && day < next"), 1)
+	replacement := "day >= start && day < next"
+	if mode == "incomplete" {
+		replacement = "day > start && day < next"
+	}
+	fix := bytes.Replace(src, []byte("day > start && day <= next"), []byte(replacement), 1)
 	if !coding.Safe(fix) || bytes.Equal(src, fix) {
 		t.Fatal("missing fixture repair")
 	}
 	if err = os.WriteFile("range.go", fix, 0600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func stoppedCodingFixture(t *testing.T, input []byte, mode string) (string, int, []byte) {
+	t.Helper()
+	dir := t.TempDir()
+	put(t, dir, "range.go", string(input))
+	prog, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := exec.CommandContext(t.Context(), prog, "-test.run=^TestStoppedCodingFixture$")
+	child.Dir = dir
+	child.Env = []string{"BEAN_STOPPED_TEST_WORKER=" + mode}
+	if out, err := child.CombinedOutput(); err != nil {
+		t.Fatalf("worker did not finish: %v %s", err, out)
+	}
+	old, err := os.ReadFile(filepath.Join(dir, "range.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir, child.ProcessState.Pid(), old
 }
 
 func TestOwnerChecksStoppedCodingAttempt(t *testing.T) {
@@ -44,23 +70,8 @@ func TestOwnerChecksStoppedCodingAttempt(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.call(f.main, "", "lost", "1", job.Attempt)
-	dir := t.TempDir()
-	put(t, dir, "range.go", string(job.Input))
-	prog, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	child := exec.CommandContext(t.Context(), prog, "-test.run=^TestStoppedCodingFixture$")
-	child.Dir = dir
-	child.Env = []string{"BEAN_STOPPED_TEST_WORKER=1"}
-	if out, err := child.CombinedOutput(); err != nil {
-		t.Fatalf("worker did not finish: %v %s", err, out)
-	}
-	old, err := os.ReadFile(filepath.Join(dir, "range.go"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	args[5] = fmt.Sprintf("local worker %d exited; private source %s", child.ProcessState.Pid(), domain.Hash(old))
+	dir, pid, old := stoppedCodingFixture(t, job.Input, "1")
+	args[5] = fmt.Sprintf("local worker %d exited; private source %s", pid, domain.Hash(old))
 	f.call(f.main, "scope_denied", args...)
 	f.call(f.worker, "scope_denied", args...)
 	wrong := append([]string(nil), args...)
