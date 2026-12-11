@@ -84,7 +84,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 				selected = len(items) - 1
 			}
 			viewDetail = detail
-			viewOffset, footer := offset, ""
+			viewOffset, heading, footer := offset, "", ""
 			if discussion != nil {
 				opened, err := state.issue(discussion.number)
 				if err != nil {
@@ -92,13 +92,13 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 					notice = "Issue is unavailable"
 				} else {
 					issue = opened
-					viewDetail, viewOffset, footer = discussion.show(opened)
+					viewDetail, viewOffset, heading, footer = discussion.show(opened)
 				}
 			}
 			if footer == "" {
 				screen = renderDesk(state, issue, items, columns, height, page, selected, viewOffset, viewDetail, notice)
 			} else {
-				screen = renderDeskWithFooter(state, issue, items, columns, height, page, selected, viewOffset, viewDetail, notice, footer)
+				screen = renderDeskPage(state, issue, items, columns, height, page, selected, viewOffset, viewDetail, notice, heading, footer)
 			}
 		}
 		if screen != last {
@@ -459,11 +459,11 @@ func (s Store) deliveryRow(i Issue, task string, attempt int, sha string) row {
 }
 
 func renderDesk(st State, issue *Issue, rows []row, width, height, page, selected, offset int, detail, notice string) string {
-	return renderDeskWithFooter(st, issue, rows, width, height, page, selected, offset, detail, notice,
-		"↑↓ Navigate  Enter Open  Tab Switch  q Back")
+	return renderDeskPage(st, issue, rows, width, height, page, selected, offset, detail, notice,
+		sections[page], "↑↓ Navigate  Enter Open  Tab Switch  q Back")
 }
 
-func renderDeskWithFooter(st State, issue *Issue, rows []row, width, height, page, selected, offset int, detail, notice, footer string) string {
+func renderDeskPage(st State, issue *Issue, rows []row, width, height, page, selected, offset int, detail, notice, heading, footer string) string {
 	width, height = max(12, width), max(8, height)
 	title := "BeanAgent  ·  " + filepath.Base(st.Repository)
 	if issue != nil {
@@ -473,7 +473,7 @@ func renderDeskWithFooter(st State, issue *Issue, rows []row, width, height, pag
 	if utf8.RuneCountInString(header) >= width {
 		header = fmt.Sprintf("%s  (%d/%d)", sections[page], page+1, len(sections))
 	}
-	lines := []string{title, header, sections[page]}
+	lines := []string{title, header, heading}
 	size := height - 5
 	if detail != "" {
 		content := detailLines(detail, width-1)

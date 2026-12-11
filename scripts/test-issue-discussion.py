@@ -64,12 +64,23 @@ def run(binary, root):
             expect("#2  draft")
             send(b"\r")
             expect("#2 Issue discussion")
+            expect("Second issue")
             expect("Second discussion only", absent=("First discussion only",))
             expect("p Plan", absent=("First discussion only",))
+            send(b"\x1b[B")
+            expect("#2 Issue discussion")
+            expect("Second discussion only", absent=("First discussion only", "Second issue"))
+            expect("p Plan")
             send("p")
-            expect("#2 Plan " + second["digest"][:16], absent=(first["digest"][:16],))
+            expect("#2 Plan")
+            expect("SHA256 " + second["digest"][:16], absent=(first["digest"][:16],))
+            expect("q Discussion")
+            send(b"\x1b[B")
+            expect("#2 Plan")
+            expect("q Discussion", absent=("SHA256 ", first["digest"][:16]))
             send("q")
-            expect("Second discussion only")
+            expect("#2 Issue discussion")
+            expect("Second discussion only", absent=("Second issue",))
             send("q")
             expect("#2  draft")
             send(b"\x1b[B\x1b[B\r")
@@ -77,7 +88,8 @@ def run(binary, root):
             expect("First discussion only", absent=("Second discussion only",))
             expect("p Plan", absent=("Second discussion only",))
             send("p")
-            expect("#1 Plan " + first["digest"][:16], absent=(second["digest"][:16],))
+            expect("#1 Plan")
+            expect("SHA256 " + first["digest"][:16], absent=(second["digest"][:16],))
             send("q")
             expect("First discussion only")
             send("m")
@@ -86,7 +98,7 @@ def run(binary, root):
         assert (home / "workspace.json").read_bytes() == state_bytes
     assert src.read_text() == "original tracked file\n"
     print(json.dumps({"terminal_columns": [40, 80], "issues": [2, 1], "plan_digests_match": True,
-                      "read_only": True, "real_models": False}))
+                      "issue_number_pinned_after_scroll": True, "read_only": True, "real_models": False}))
 
 
 if __name__ == "__main__":
