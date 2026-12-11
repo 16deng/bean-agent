@@ -76,6 +76,7 @@ sh scripts/try-coding.sh
 | --- | --- |
 | 核对一份方案能改什么 | [批准方案](docs/ba-01.md) |
 | 回到原讨论看待签文件 | [待签工作台](docs/pending-desk.md) |
+| 核对本次派工的输入与实际写回文件 | [交付差异](docs/ba-delivery-diff.md) |
 | 从保存的事件序号续读原讨论 | [讨论事件](docs/discussion-events.md) |
 | 处理重发、断线和失联 | [派工重试](docs/ba-04.md) · [结果补交](docs/ba-05.md) · [失联核对](docs/ba-06.md) |
 | 交接本次获准的源码与测试 | [本机编程输入交接](docs/ba-07-inputs.md) |

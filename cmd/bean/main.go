@@ -26,7 +26,7 @@ import (
 	"github.com/16deng/bean-agent/internal/workbench"
 )
 
-const usage = "bean shell | tui | serve | draft TITLE main|owner [version] | draft-code main|owner [--knowledge-stdin|--review-owner] | show REV | approve REV SHA256 | live-code REV SHA256 [--scripted] | main | handoff EPOCH NAME < NEW_TOKEN | comment TEXT | delegate REV SHA256 [--key KEY] | review-input RUN ATTEMPT SHA | review RUN ATTEMPT SHA VERDICT REASON EVIDENCE | review-status RUN | rework RUN ATTEMPT SHA | review-versions RUN | status | events [AFTER] | desk | comments | native-sessions [LAUNCH_ID] | native-run --cli LABEL -- /absolute/program [args...] | native-handshake | inbox | delivery RUN | conflicts RUN | conflict RUN ATTEMPT SHA256 | open RUN | knowledge-open REV SHA256 | export RUN ISSUE ATTEMPT REV SHA256 OUTDIR | rehearse RUN ISSUE ATTEMPT REV SHA256 REPO COMMIT PARENT | accept RUN SHA256 | publish RUN | fixture-main REV SHA256 | fixture-worker RUN"
+const usage = "bean shell | tui | serve | draft TITLE main|owner [version] | draft-code main|owner [--knowledge-stdin|--review-owner] | show REV | approve REV SHA256 | live-code REV SHA256 [--scripted] | main | handoff EPOCH NAME < NEW_TOKEN | comment TEXT | delegate REV SHA256 [--key KEY] | review-input RUN ATTEMPT SHA | review RUN ATTEMPT SHA VERDICT REASON EVIDENCE | review-status RUN | rework RUN ATTEMPT SHA | review-versions RUN | status | events [AFTER] | desk | comments | native-sessions [LAUNCH_ID] | native-run --cli LABEL -- /absolute/program [args...] | native-handshake | inbox | delivery RUN | conflicts RUN | conflict RUN ATTEMPT SHA256 | open RUN | diff RUN | knowledge-open REV SHA256 | export RUN ISSUE ATTEMPT REV SHA256 OUTDIR | rehearse RUN ISSUE ATTEMPT REV SHA256 REPO COMMIT PARENT | accept RUN SHA256 | publish RUN | fixture-main REV SHA256 | fixture-worker RUN"
 
 func main() {
 	if e := run(os.Args[1:]); e != nil {
@@ -62,6 +62,9 @@ func run(args []string) error {
 		}
 		return terminal.Shell()
 	}
+	if args[0] == "worker" {
+		return pairWorker(context.Background(), args[1:], os.Stdin, os.Stdout)
+	}
 	switch args[0] {
 	case "native-handshake":
 		if len(args) != 1 {
@@ -83,6 +86,9 @@ func run(args []string) error {
 		return errors.New("set BEAN_TOKEN for this client")
 	}
 	c := client.Client{Addr: a, Token: token}
+	if args[0] == "devices" {
+		return manageDevice(context.Background(), c, args[1:], os.Stdout)
+	}
 	if args[0] == "tui" {
 		if len(args) != 1 {
 			return errors.New("usage: bean tui")
@@ -162,10 +168,13 @@ func run(args []string) error {
 	if args[0] == "knowledge-open" {
 		return openPinnedNote(ctx, c, args[1:], os.Stdout)
 	}
-	if args[0] == "open" && len(args) == 2 {
+	if (args[0] == "open" || args[0] == "diff") && len(args) == 2 {
 		id, e := postgres.Revision(args[1])
 		if e != nil {
 			return e
+		}
+		if args[0] == "diff" {
+			return showDiff(ctx, c, id, os.Stdout)
 		}
 		v, e := openDelivery(ctx, c, id)
 		if e != nil {
@@ -287,7 +296,7 @@ func request(args []string) (string, string, any, error) {
 			return "", "", nil, e
 		}
 		if args[0] == "delivery" && len(args) == 2 {
-			return "GET", fmt.Sprintf("/v1/threads/ledger/deliveries/%d", id), nil, nil
+			return "GET", client.DeliveryPath(id), nil, nil
 		}
 		if args[0] == "accept" && len(args) == 3 {
 			return "POST", fmt.Sprintf("/v1/runs/%d/accept", id), map[string]string{"sha256": args[2]}, nil
@@ -456,4 +465,4 @@ func serve(a string) error {
 	return e
 }
 
-const clientUsage = usage + " | mcp | retry-result RUN ATTEMPT | send-inputs RUN ATTEMPT | receive-inputs RUN ATTEMPT | " + projectMarkdownUsage
+const clientUsage = usage + " | mcp | retry-result RUN ATTEMPT | send-inputs RUN ATTEMPT | receive-inputs RUN ATTEMPT | " + projectMarkdownUsage + " | " + deviceUsage
