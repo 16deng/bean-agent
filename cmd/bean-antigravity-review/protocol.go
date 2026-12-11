@@ -100,7 +100,7 @@ func reviewPrompt(ctx context.Context, input io.Reader) ([]byte, string, error) 
 		}
 	}
 	for _, comment := range req.Comments {
-		if strings.TrimSpace(comment.Text) == "" || comment.At.IsZero() {
+		if (comment.Ticket != "" && comment.Ticket != req.Ticket.ID) || strings.TrimSpace(comment.Text) == "" || comment.At.IsZero() {
 			return nil, "", errRequest
 		}
 	}

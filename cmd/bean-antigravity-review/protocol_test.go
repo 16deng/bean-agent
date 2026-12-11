@@ -28,7 +28,7 @@ const (
   "candidate_digest":"` + fixtureDigest + `",
   "patch":"diff --git a/a.txt b/a.txt\n-old\n+new\ndiff --git a/b.txt b/b.txt\n-one\n+two\n",
   "tests":[{"name":"unit","exit":0,"output":"PASS\n"}],
-  "comments":[{"ticket":"example","text":"Keep the original formatting.","mentions":["antigravity"],"at":"2026-12-11T02:00:00Z"}]
+  "comments":[{"ticket":"example","text":"Keep the original formatting.","mentions":["antigravity"],"at":"2026-12-11T02:00:00Z"},{"ticket":"","text":"Use the recorded checks for the whole issue.","mentions":["antigravity"],"at":"2026-12-11T02:01:00Z"}]
 }` + "\n"
 )
 
@@ -61,6 +61,7 @@ func TestAntigravityReviewCommand(t *testing.T) {
 		{"fixture-refuse-ticket", strings.Replace(fixtureRequest, `"id":"example"`, `"id":"example","extra":{"text":"synthetic ticket metadata"}`, 1), errRequest.Error()},
 		{"fixture-refuse-test", strings.Replace(fixtureRequest, `"name":"unit"`, `"name":"unit","extra":{"text":"synthetic check metadata"}`, 1), errRequest.Error()},
 		{"fixture-refuse-comment", strings.Replace(fixtureRequest, `"ticket":"example"`, `"ticket":"example","extra":{"text":"synthetic comment metadata"}`, 1), errRequest.Error()},
+		{"fixture-refuse-other-ticket-comment", strings.Replace(fixtureRequest, `"ticket":"example"`, `"ticket":"other-task"`, 1), errRequest.Error()},
 	} {
 		t.Run(tc.model, func(t *testing.T) {
 			temp := t.TempDir()
