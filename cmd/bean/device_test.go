@@ -156,3 +156,43 @@ func TestDevicePairingHTTP(t *testing.T) {
 		t.Fatal("denied operations changed delivery")
 	}
 }
+
+func TestDeviceSecretResponsesAreNotCached(t *testing.T) {
+	f := titleProject(t)
+	httpClient := &http.Client{Transport: &http.Transport{}}
+	defer httpClient.CloseIdleConnections()
+	post := func(path, owner string, body []byte) *http.Response {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+f.addr+path, bytes.NewReader(body))
+		if err != nil {
+			t.Fatal("could not construct request")
+		}
+		if owner != "" {
+			req.Header.Set("Authorization", "Bearer "+owner)
+		}
+		resp, err := httpClient.Do(req)
+		if err != nil {
+			t.Fatal("device authorization request failed")
+		}
+		t.Cleanup(func() { resp.Body.Close() })
+		if resp.StatusCode != http.StatusCreated || resp.Header.Get("Cache-Control") != "no-store" {
+			t.Fatalf("%s returned HTTP %d without the expected authorization receipt and no-store header", path, resp.StatusCode)
+		}
+		return resp
+	}
+	issued := post("/v1/pairings", f.owner, []byte(`{"device":"separate-device"}`))
+	var envelope domain.PairCode
+	if json.NewDecoder(issued.Body).Decode(&envelope) != nil || !domain.ValidDigest(envelope.Code) {
+		t.Fatal("issuance did not return a valid private envelope")
+	}
+	body, err := json.Marshal(map[string]string{"code": envelope.Code})
+	if err != nil {
+		t.Fatal("could not encode private redemption request")
+	}
+	redeemed := post("/v1/pairings/redeem", "", body)
+	var session domain.DeviceSession
+	if json.NewDecoder(redeemed.Body).Decode(&session) != nil || !domain.ValidDigest(session.Ticket) {
+		t.Fatal("redemption did not return a private device ticket")
+	}
+	t.Log("issue and redeem each returned HTTP 201 with Cache-Control: no-store")
+}
