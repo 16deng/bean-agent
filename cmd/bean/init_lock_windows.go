@@ -9,23 +9,17 @@ import (
 
 // An exclusive delete-on-close file releases the common-directory lock when
 // the process exits, including after an interrupted registration.
-func lockProjectInit(path string) (*os.File, func(), error) {
-	dir, err := os.Open(path)
+func lockProjectInit(dir *os.File) (func(), error) {
+	name, err := windows.UTF16PtrFromString(filepath.Join(dir.Name(), ".bean-project-init.lock"))
 	if err != nil {
-		return nil, nil, err
-	}
-	name, err := windows.UTF16PtrFromString(filepath.Join(path, ".bean-project-init.lock"))
-	if err != nil {
-		dir.Close()
-		return nil, nil, err
+		return nil, err
 	}
 	h, err := windows.CreateFile(name, windows.GENERIC_WRITE|windows.DELETE, 0, nil, windows.CREATE_NEW,
 		windows.FILE_ATTRIBUTE_TEMPORARY|windows.FILE_FLAG_DELETE_ON_CLOSE, 0)
 	if err != nil {
-		dir.Close()
-		return nil, nil, err
+		return nil, err
 	}
-	return dir, func() { _ = windows.CloseHandle(h); _ = dir.Close() }, nil
+	return func() { _ = windows.CloseHandle(h) }, nil
 }
 
 // Windows does not support FlushFileBuffers on a directory handle. Marker
