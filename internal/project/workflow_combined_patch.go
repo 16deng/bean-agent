@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/16deng/bean-agent/internal/domain"
@@ -56,7 +57,7 @@ func CombineWorkflowPatches(ctx context.Context, root, base string, patches []Wo
 		if domain.Hash([]byte(patch.Text)) != patch.SHA256 {
 			return WorkflowCombinedPatch{}, domain.BadArtifact
 		}
-		paths, err := WorkflowPatchPaths(ctx, patch.Text)
+		paths, err := workflowPatchPaths(ctx, scratch, patch.Text)
 		if err != nil {
 			return WorkflowCombinedPatch{}, err
 		}
@@ -113,7 +114,58 @@ func workflowAssemblyPaths(ctx context.Context, root, format string) (source, pa
 			return "", "", domain.Denied
 		}
 	}
+	if err := checkWorkflowAssemblyAlternates(ctx, root, parent); err != nil {
+		return "", "", err
+	}
 	return root, parent, nil
+}
+
+func checkWorkflowAssemblyAlternates(ctx context.Context, source, parent string) error {
+	// Git resolves relative entries and follows nested alternates. Reject an
+	// incomplete inventory as well as a temporary path inside an alternate.
+	cmd, err := gitWTCommandContext(ctx, source, "", "count-objects", "-v")
+	if err != nil {
+		return domain.Unavailable
+	}
+	var diagnostics bytes.Buffer
+	cmd.Stderr = &diagnostics
+	output, err := cmd.Output()
+	if err != nil {
+		return domain.Unavailable
+	}
+	for _, line := range strings.Split(diagnostics.String(), "\n") {
+		// A linked worktree's refs can be reported as unrelated garbage.
+		if line != "" && !strings.HasPrefix(line, "warning: garbage found: ") {
+			return domain.Unavailable
+		}
+	}
+	for _, line := range strings.Split(string(output), "\n") {
+		path, alternate := strings.CutPrefix(line, "alternate:")
+		if !alternate {
+			continue
+		}
+		path, ok := strings.CutPrefix(path, " ")
+		if !ok {
+			return domain.Unavailable
+		}
+		if strings.HasPrefix(path, `"`) {
+			path, err = strconv.Unquote(path)
+			if err != nil {
+				return domain.Unavailable
+			}
+		}
+		if !filepath.IsAbs(path) {
+			return domain.Unavailable
+		}
+		dir, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			return domain.Unavailable
+		}
+		if !gitWTOutside(dir, parent) {
+			return domain.Denied
+		}
+	}
+	return nil
 }
 
 func importWorkflowPatchBase(ctx context.Context, source, scratch, ceiling, base string) error {

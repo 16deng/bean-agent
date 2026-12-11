@@ -265,3 +265,44 @@ func TestCombineWorkflowPatchesReadsLinkedSHA256Objects(t *testing.T) {
 	requireWorkflowAssemblyUnchanged(t, root, mainBefore)
 	requireWorkflowAssemblyUnchanged(t, linked, linkedBefore)
 }
+
+func TestCombineWorkflowPatchesChecksNestedAlternateBeforeScratch(t *testing.T) {
+	source, middle := t.TempDir(), t.TempDir()
+	pool := filepath.Join(t.TempDir(), "shared pool\nquoted")
+	if err := os.Mkdir(pool, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, root := range []string{source, middle, pool} {
+		registrationGit(t, root, "init", "--template=", "-q")
+	}
+	writeWorkflowAssemblyFile(t, pool, "guide.txt", []byte("original guide\n"))
+	registrationGit(t, pool, "add", "--", "guide.txt")
+	base := registrationCommit(t, pool)
+	writeWorkflowAssemblyFile(t, pool, "guide.txt", []byte("next guide\n"))
+	registrationGit(t, pool, "add", "--", "guide.txt")
+	patch := workflowAssemblyPatch(t, pool, base, "guide.txt")
+	poolObjects := filepath.Join(pool, ".git", "objects")
+	alias := filepath.Join(middle, "pool-link")
+	if err := os.Symlink(poolObjects, alias); err != nil {
+		t.Fatal(err)
+	}
+	writeWorkflowAssemblyFile(t, middle, ".git/objects/info/alternates", []byte("../../pool-link\n"))
+	writeWorkflowAssemblyFile(t, source, ".git/objects/info/alternates", []byte(filepath.Join(middle, ".git", "objects")+"\n"))
+	sourceBefore, middleBefore, poolBefore := workflowAssemblySnapshot(t, source), workflowAssemblySnapshot(t, middle), workflowAssemblySnapshot(t, pool)
+	got, err := CombineWorkflowPatches(t.Context(), source, base, []WorkflowPatchInput{patch})
+	if err != nil || !strings.Contains(got.Text, "+next guide\n") || got.SHA256 != domain.Hash([]byte(got.Text)) {
+		t.Fatalf("nested alternate assembly: %+v (%v)", got, err)
+	}
+	t.Setenv("TMPDIR", alias)
+	requireWorkflowAssemblyFault(t, source, base, []WorkflowPatchInput{patch}, domain.Denied)
+	requireWorkflowAssemblyUnchanged(t, source, sourceBefore)
+	requireWorkflowAssemblyUnchanged(t, middle, middleBefore)
+	requireWorkflowAssemblyUnchanged(t, pool, poolBefore)
+
+	t.Setenv("TMPDIR", t.TempDir())
+	writeWorkflowAssemblyFile(t, middle, ".git/objects/info/alternates", []byte("../../pool-link\n../../missing-objects\n"))
+	requireWorkflowAssemblyFault(t, source, base, []WorkflowPatchInput{patch}, domain.Unavailable)
+	if entries, err := os.ReadDir(os.TempDir()); err != nil || len(entries) != 0 {
+		t.Fatalf("assembly retained temporary files after unresolved alternate: %v (%v)", entries, err)
+	}
+}
