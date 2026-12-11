@@ -13,6 +13,37 @@ import (
 	"github.com/16deng/bean-agent/internal/domain"
 )
 
+type unavailableReads struct{ copyStore }
+
+func (unavailableReads) ReadCopy(string) ([]byte, error) {
+	return nil, os.ErrPermission
+}
+
+func TestSaveSucceedsEvenWhenPendingCopyIsTemporarilyUnreadable(t *testing.T) {
+	box, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer box.Close()
+
+	files := box.files
+	box.files = unavailableReads{files}
+	key := Key{Run: 1, Attempt: "worker-attempt"}
+	code := coding.Baseline
+	saved, err := box.Save(key, code)
+	if err != nil || saved.Key != key || saved.Hash != domain.Hash(code) {
+		t.Fatalf("durable save = %+v, %v", saved.Key, err)
+	}
+	if _, err := box.Load(key); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("load with read error = %v", err)
+	}
+	box.files = files
+	reopened, err := box.Load(key)
+	if err != nil || !bytes.Equal(reopened.Code, code) || reopened.Hash != saved.Hash {
+		t.Fatalf("load after read recovery = %v", err)
+	}
+}
+
 func TestPendingCodeSurvivesUntilMatchingReceipt(t *testing.T) {
 	dir := t.TempDir()
 	b, err := Open(dir)
