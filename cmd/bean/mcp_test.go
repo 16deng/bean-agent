@@ -78,11 +78,11 @@ func TestMCPDispatchesOnlyApprovedPlan(t *testing.T) {
 	if err := worker.Value(t.Context(), "POST", "/v1/runs/1/claim", nil, &work); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := worker.Call(t.Context(), "POST", "/v1/runs/1/start", map[string]string{"sha256": work.InputHash}); err != nil {
+	if _, err := worker.StartWork(t.Context(), work.Run, work.Attempt, work.InputHash); err != nil {
 		t.Fatal(err)
 	}
 	fix := bytes.Replace(work.Input, []byte("day > start && day <= next"), []byte("day >= start && day < next"), 1)
-	if _, err := worker.Call(t.Context(), "POST", "/v1/runs/1/complete", map[string][]byte{"candidate": fix}); err != nil {
+	if _, err := worker.Report(t.Context(), work.Run, work.Attempt, domain.Hash(fix), fix); err != nil {
 		t.Fatal(err)
 	}
 	f.call(f.worker, "", "publish", "1")
