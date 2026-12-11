@@ -41,6 +41,8 @@
 
 从源码安装后，可在任意目录用 `bean version` 核对当前执行的二进制。[安装与版本核对](docs/workspace.md#安装和项目配置)
 
+已用 `bean init` 注册的 Git 项目，可以在仓库或关联 worktree 里用 `bean projects --current` 查询绑定的项目，也可传入路径 `bean projects --current PATH`。这只从与绑定一致的 `BEAN_ADDR` 读取，不会重新注册。无参数的 `bean projects` 仍列出项目。
+
 ### 免密钥快速试用
 
 先跑一次月报改名和签收。这个示例使用两个固定程序，无需模型密钥。需要 Go 1.25 或更新版本和 PostgreSQL 服务端工具，在 Linux 或 macOS 上以普通用户运行。Windows 可以用 WSL。
