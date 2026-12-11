@@ -38,11 +38,15 @@ func loopbackAddress(origin string) (string, error) {
 }
 
 func DecodePairing(raw []byte) (p domain.PairCode, err error) {
-	if !utf8.Valid(raw) || !exactFields(raw, map[string]any{"code": &p.Code, "device": &p.Device}) ||
-		!domain.ValidDigest(p.Code) || !domain.ValidRequestKey(p.Device) || p.Code == p.Device {
+	if !utf8.Valid(raw) || !exactFields(raw, map[string]any{"code": &p.Code, "device": &p.Device, "generation": &p.Generation}) || !validPairing(p) {
 		return domain.PairCode{}, domain.Invalid
 	}
 	return p, nil
+}
+
+func validPairing(p domain.PairCode) bool {
+	return domain.ValidDigest(p.Code) && domain.ValidRequestKey(p.Device) && domain.ValidDigest(p.Generation) &&
+		p.Code != p.Device && p.Generation != p.Code && p.Generation != p.Device
 }
 
 // PairDevice and RevokeDevice use the existing owner Bearer credential but
@@ -65,11 +69,11 @@ func (c Client) PairDevice(ctx context.Context, device string, ttl int) (domain.
 	return p, nil
 }
 
-func (c Client) RevokeDevice(ctx context.Context, device string) error {
-	if !domain.ValidRequestKey(device) {
+func (c Client) RevokeDevice(ctx context.Context, device, generation string) error {
+	if !domain.ValidRequestKey(device) || !domain.ValidDigest(generation) {
 		return domain.Invalid
 	}
-	raw, err := c.deviceRequest(ctx, "POST", "/v1/devices/"+device+"/revoke", "Bearer "+c.Token, nil, 200)
+	raw, err := c.deviceRequest(ctx, "POST", "/v1/devices/"+device+"/revoke", "Bearer "+c.Token, map[string]string{"generation": generation}, 200)
 	if err != nil {
 		return err
 	}
@@ -104,7 +108,7 @@ func NewPairing(origin string) (Pairing, error) {
 type Pairing struct{ addr string }
 
 func (p Pairing) Redeem(ctx context.Context, envelope domain.PairCode) (s domain.DeviceSession, err error) {
-	if p.addr == "" || !domain.ValidDigest(envelope.Code) || !domain.ValidRequestKey(envelope.Device) || envelope.Code == envelope.Device {
+	if p.addr == "" || !validPairing(envelope) {
 		return s, domain.Invalid
 	}
 	c := Client{Addr: p.addr}
@@ -112,8 +116,9 @@ func (p Pairing) Redeem(ctx context.Context, envelope domain.PairCode) (s domain
 	if err != nil {
 		return s, err
 	}
-	if !utf8.Valid(raw) || !exactFields(raw, map[string]any{"ticket": &s.Ticket, "thread_id": &s.Thread, "device": &s.Device}) ||
-		s.Thread != domain.Thread || s.Device != envelope.Device || !domain.ValidDigest(s.Ticket) || s.Ticket == envelope.Code || s.Ticket == s.Device {
+	if !utf8.Valid(raw) || !exactFields(raw, map[string]any{"ticket": &s.Ticket, "thread_id": &s.Thread, "device": &s.Device, "generation": &s.Generation}) ||
+		s.Thread != domain.Thread || s.Device != envelope.Device || !domain.ValidDigest(s.Generation) || s.Generation != envelope.Generation ||
+		!domain.ValidDigest(s.Ticket) || s.Ticket == envelope.Code || s.Ticket == s.Device || s.Ticket == s.Generation {
 		return domain.DeviceSession{}, invalidReply
 	}
 	return s, nil
@@ -124,6 +129,15 @@ func (d DeviceClient) Claim(ctx context.Context, run int) (json.RawMessage, erro
 		return nil, domain.Invalid
 	}
 	return d.call(ctx, "POST", fmt.Sprintf("/v1/runs/%d/claim", run), nil, 200)
+}
+
+// Start checks the expected input digest through the existing start protocol
+// and returns the server's start result without substituting a local receipt.
+func (d DeviceClient) Start(ctx context.Context, run int, expectedInputSHA string) (json.RawMessage, error) {
+	if run < 1 || run > 2147483647 || !domain.ValidDigest(expectedInputSHA) {
+		return nil, domain.Invalid
+	}
+	return d.call(ctx, "POST", fmt.Sprintf("/v1/runs/%d/start", run), map[string]string{"sha256": expectedInputSHA}, 200)
 }
 
 func (d DeviceClient) Report(ctx context.Context, run int, attempt, hash string, code []byte) (domain.ResultReceipt, error) {

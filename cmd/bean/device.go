@@ -14,7 +14,7 @@ import (
 	"github.com/16deng/bean-agent/internal/domain"
 )
 
-const deviceUsage = "devices pair DEVICE [TTL] | devices revoke DEVICE | worker pair --url URL --state NEW_DIRECTORY"
+const deviceUsage = "devices pair DEVICE [TTL] | devices revoke DEVICE GENERATION | worker pair --url URL --state NEW_DIRECTORY"
 
 func manageDevice(ctx context.Context, c client.Client, args []string, out io.Writer) error {
 	if len(args) < 2 || !domain.ValidRequestKey(args[1]) {
@@ -42,10 +42,10 @@ func manageDevice(ctx context.Context, c client.Client, args []string, out io.Wr
 		}
 		return nil
 	case "revoke":
-		if len(args) != 2 {
+		if len(args) != 3 {
 			return errors.New(deviceUsage)
 		}
-		if err := c.RevokeDevice(ctx, args[1]); err != nil {
+		if err := c.RevokeDevice(ctx, args[1], args[2]); err != nil {
 			return err
 		}
 		if json.NewEncoder(out).Encode(map[string]bool{"revoked": true}) != nil {
@@ -120,9 +120,9 @@ func pairWorker(ctx context.Context, args []string, in io.Reader, out io.Writer)
 		if err == domain.InvalidPairing {
 			return err
 		}
-		return errors.New("pairing not confirmed; if redeemed, the owner must revoke before issuing a new code")
+		return errors.New("pairing not confirmed; the owner must revoke the original device and generation before issuing a new code")
 	}
-	lost := errors.New("cannot save worker identity; the owner must revoke before issuing a new code")
+	lost := errors.New("cannot save worker identity; the owner must revoke the original device and generation before issuing a new code")
 	if json.NewEncoder(f).Encode(s) != nil || f.Sync() != nil || f.Close() != nil {
 		return lost
 	}

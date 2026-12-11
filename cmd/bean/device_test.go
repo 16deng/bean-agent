@@ -21,16 +21,17 @@ func TestDevicePairingHTTP(t *testing.T) {
 	ctx := t.Context()
 	owner := client.Client{Addr: f.addr, Token: f.owner}
 	origin := "http://" + f.addr
+	unknownGeneration := domain.Hash([]byte("unissued generation"))
 	for _, token := range []string{f.main, f.worker} {
 		c := client.Client{Addr: f.addr, Token: token}
 		if _, err := c.PairDevice(ctx, "laptop", 0); !errors.Is(err, domain.Denied) {
 			t.Fatal("non-owner could sign or wrong HTTP status")
 		}
-		if err := c.RevokeDevice(ctx, "laptop"); !errors.Is(err, domain.Denied) {
+		if err := c.RevokeDevice(ctx, "laptop", unknownGeneration); !errors.Is(err, domain.Denied) {
 			t.Fatal("non-owner could revoke or wrong HTTP status")
 		}
 	}
-	if err := owner.RevokeDevice(ctx, "unknown"); !errors.Is(err, domain.Missing) {
+	if err := owner.RevokeDevice(ctx, "unknown", unknownGeneration); !errors.Is(err, domain.Missing) {
 		t.Fatal("unknown device did not return 404")
 	}
 	prog, err := os.Executable()
@@ -69,7 +70,7 @@ func TestDevicePairingHTTP(t *testing.T) {
 	}
 	raw, err := os.ReadFile(file)
 	var session domain.DeviceSession
-	if err != nil || json.Unmarshal(raw, &session) != nil || session.Thread != domain.Thread || session.Device != "laptop" || !domain.ValidDigest(session.Ticket) || bytes.Contains(raw, []byte(p.Code)) {
+	if err != nil || json.Unmarshal(raw, &session) != nil || session.Thread != domain.Thread || session.Device != "laptop" || session.Generation != p.Generation || !domain.ValidDigest(session.Ticket) || session.Ticket == p.Generation || bytes.Contains(raw, []byte(p.Code)) {
 		t.Fatal("invalid local identity")
 	}
 	var status map[string]string
@@ -109,7 +110,7 @@ func TestDevicePairingHTTP(t *testing.T) {
 			t.Fatal("management request failed")
 		}
 		res.Body.Close()
-		if res.StatusCode != 403 {
+		if res.StatusCode != http.StatusForbidden {
 			t.Fatal("device was not denied management access")
 		}
 	}
@@ -127,10 +128,11 @@ func TestDevicePairingHTTP(t *testing.T) {
 	if err != nil || json.Unmarshal(claim, &work) != nil || !domain.ValidRequestKey(work.Attempt) || work.InputHash != domain.Hash([]byte(before)) {
 		t.Fatal("active device did not claim selected work")
 	}
-	// The old worker caller still works and is not a paired identity.
-	legacy := client.Client{Addr: f.addr, Token: f.worker}
-	if _, err := legacy.Call(ctx, "POST", "/v1/runs/1/start", map[string]string{"sha256": work.InputHash}); err != nil {
-		t.Fatal("legacy worker could not start claimed work")
+	if _, err := d.Start(ctx, 1, domain.Hash([]byte("unexpected input"))); err == nil {
+		t.Fatal("device started work with the wrong expected input digest")
+	}
+	if started, err := d.Start(ctx, 1, work.InputHash); err != nil || !json.Valid(started) {
+		t.Fatal("paired ticket did not start the claimed work")
 	}
 	candidate := []byte(after)
 	for _, want := range []string{"applied", "already_applied"} {
@@ -138,9 +140,31 @@ func TestDevicePairingHTTP(t *testing.T) {
 			t.Fatal("unexpected attempt result receipt")
 		}
 	}
+	// Probe the legacy POST complete route independently. Its body validation
+	// must be reached with the old Bearer credential, without changing delivery.
+	legacyHTTP := &http.Client{Transport: &http.Transport{}}
+	defer legacyHTTP.CloseIdleConnections()
+	for _, probe := range []struct {
+		token string
+		want  int
+	}{{f.worker, http.StatusBadRequest}, {f.main, http.StatusForbidden}} {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, origin+"/v1/runs/1/complete", bytes.NewBufferString(`{"unexpected":true}`))
+		if err != nil {
+			t.Fatal("could not construct legacy auth probe")
+		}
+		req.Header.Set("Authorization", "Bearer "+probe.token)
+		res, err := legacyHTTP.Do(req)
+		if err != nil {
+			t.Fatal("legacy auth probe failed")
+		}
+		res.Body.Close()
+		if res.StatusCode != probe.want {
+			t.Fatal("legacy worker route did not preserve its authorization boundary")
+		}
+	}
 	delivery := f.call(f.main, "", "delivery", "1")
 	for range 2 {
-		if manageDevice(ctx, owner, []string{"revoke", "laptop"}, &output) != nil {
+		if manageDevice(ctx, owner, []string{"revoke", "laptop", p.Generation}, &output) != nil {
 			t.Fatal("owner revoke failed")
 		}
 	}
@@ -154,6 +178,44 @@ func TestDevicePairingHTTP(t *testing.T) {
 	b, _ := json.Marshal(f.call(f.main, "", "delivery", "1"))
 	if !bytes.Equal(a, b) {
 		t.Fatal("denied operations changed delivery")
+	}
+	next, err := owner.PairDevice(ctx, "laptop", 0)
+	if err != nil || next.Generation == p.Generation {
+		t.Fatal("replacement issuance did not rotate the generation")
+	}
+	if err := owner.RevokeDevice(ctx, "laptop", p.Generation); err != nil {
+		t.Fatal("old generation was not found with newer invite pending")
+	}
+	pairing, err := client.NewPairing(origin)
+	if err != nil {
+		t.Fatal("could not initialize replacement pairing")
+	}
+	replacement, err := pairing.Redeem(ctx, next)
+	if err != nil || replacement.Generation != next.Generation {
+		t.Fatal("old revoke prevented replacement redemption")
+	}
+	if err := owner.RevokeDevice(ctx, "laptop", p.Generation); err != nil {
+		t.Fatal("old generation was not found with newer ticket active")
+	}
+	if err := owner.RevokeDevice(ctx, "laptop", unknownGeneration); !errors.Is(err, domain.Missing) {
+		t.Fatal("unknown generation for a known alias did not return 404")
+	}
+	alias, err := owner.PairDevice(ctx, "other-laptop", 0)
+	if err != nil {
+		t.Fatal("could not issue invite for the other alias")
+	}
+	if err := owner.RevokeDevice(ctx, "other-laptop", next.Generation); !errors.Is(err, domain.Missing) {
+		t.Fatal("cross-alias generation did not return 404")
+	}
+	if _, err := pairing.Redeem(ctx, alias); err != nil {
+		t.Fatal("cross-alias revoke changed the other pending invite")
+	}
+	active, err := client.NewDeviceClient(origin, replacement.Ticket)
+	if err != nil {
+		t.Fatal("could not initialize replacement device client")
+	}
+	if receipt, err := active.Report(ctx, 1, work.Attempt, expectedHash, candidate); err != nil || receipt.State != "already_applied" {
+		t.Fatal("replacement ticket did not remain active after old revoke replay")
 	}
 }
 
@@ -182,7 +244,7 @@ func TestDeviceSecretResponsesAreNotCached(t *testing.T) {
 	}
 	issued := post("/v1/pairings", f.owner, []byte(`{"device":"separate-device"}`))
 	var envelope domain.PairCode
-	if json.NewDecoder(issued.Body).Decode(&envelope) != nil || !domain.ValidDigest(envelope.Code) {
+	if json.NewDecoder(issued.Body).Decode(&envelope) != nil || !domain.ValidDigest(envelope.Code) || !domain.ValidDigest(envelope.Generation) || envelope.Generation == envelope.Code {
 		t.Fatal("issuance did not return a valid private envelope")
 	}
 	body, err := json.Marshal(map[string]string{"code": envelope.Code})
@@ -191,7 +253,7 @@ func TestDeviceSecretResponsesAreNotCached(t *testing.T) {
 	}
 	redeemed := post("/v1/pairings/redeem", "", body)
 	var session domain.DeviceSession
-	if json.NewDecoder(redeemed.Body).Decode(&session) != nil || !domain.ValidDigest(session.Ticket) {
+	if json.NewDecoder(redeemed.Body).Decode(&session) != nil || !domain.ValidDigest(session.Ticket) || session.Generation != envelope.Generation || session.Ticket == session.Generation {
 		t.Fatal("redemption did not return a private device ticket")
 	}
 	t.Log("issue and redeem each returned HTTP 201 with Cache-Control: no-store")

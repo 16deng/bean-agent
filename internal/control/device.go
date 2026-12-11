@@ -73,17 +73,15 @@ func (h handler) redeemDevice(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (h handler) revokeDevice(_ http.ResponseWriter, r *http.Request, actor string) (any, error) {
+func (h handler) revokeDevice(w http.ResponseWriter, r *http.Request, actor string) (any, error) {
 	if actor != "owner" {
 		return nil, domain.Denied
 	}
-	if r.URL.ForceQuery || r.URL.RawQuery != "" {
+	var generation string
+	if err := pairingInput(w, r, map[string]any{"generation": &generation}); err != nil || !domain.ValidDigest(generation) {
 		return nil, domain.Invalid
 	}
-	if n, err := io.Copy(io.Discard, io.LimitReader(r.Body, 1)); err != nil || n != 0 {
-		return nil, domain.Invalid
-	}
-	if err := h.store.RevokeDevice(r.Context(), actor, r.PathValue("id")); err != nil {
+	if err := h.store.RevokeDevice(r.Context(), actor, r.PathValue("id"), generation); err != nil {
 		return nil, err
 	}
 	return map[string]bool{"revoked": true}, nil

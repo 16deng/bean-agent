@@ -104,7 +104,7 @@ func TestDeviceUpgradeAndLifecycle(t *testing.T) {
 		t.Helper()
 		p, err := s.PairCode(ctx, "owner", device, 0)
 		must(err)
-		if p.Device != device || p.Code == "" {
+		if p.Device != device || !domain.ValidDigest(p.Code) || !domain.ValidDigest(p.Generation) || p.Generation == p.Code {
 			t.Fatal("invalid invite envelope")
 		}
 		return p
@@ -113,7 +113,7 @@ func TestDeviceUpgradeAndLifecycle(t *testing.T) {
 		t.Helper()
 		d, err := s.Redeem(ctx, p.Code)
 		must(err)
-		if d.Thread != domain.Thread || d.Device != p.Device || d.Ticket == "" {
+		if d.Thread != domain.Thread || d.Device != p.Device || d.Generation != p.Generation || !domain.ValidDigest(d.Ticket) || d.Ticket == p.Generation || d.Ticket == p.Code {
 			t.Fatal("invalid session envelope")
 		}
 		return d
@@ -154,7 +154,7 @@ func TestDeviceUpgradeAndLifecycle(t *testing.T) {
 		}
 	}
 	must(s.Pool.QueryRow(ctx, "SELECT count(*) FROM bean_devices WHERE device='A'").Scan(&count))
-	if wins != 1 || rejected != 1 || count != 1 || winner.Device != "A" || winner.Thread != domain.Thread || winner.Ticket == "" {
+	if wins != 1 || rejected != 1 || count != 1 || winner.Device != "A" || winner.Thread != domain.Thread || winner.Generation != a.Generation || winner.Ticket == "" {
 		t.Fatal("concurrent redemption did not create exactly one identity")
 	}
 	var inviteHash, ticketHash string
@@ -171,7 +171,7 @@ func TestDeviceUpgradeAndLifecycle(t *testing.T) {
 		if p, err := s.PairCode(ctx, actor, "A", 0); err != domain.Denied || p != (domain.PairCode{}) {
 			t.Fatal("non-owner issued an invite")
 		}
-		if s.RevokeDevice(ctx, actor, "A") != domain.Denied {
+		if s.RevokeDevice(ctx, actor, "A", a.Generation) != domain.Denied {
 			t.Fatal("non-owner revoked a device")
 		}
 	}
@@ -180,16 +180,18 @@ func TestDeviceUpgradeAndLifecycle(t *testing.T) {
 			t.Fatal("invalid TTL was accepted")
 		}
 	}
-	must(s.RevokeDevice(ctx, "owner", "A"))
+	must(s.RevokeDevice(ctx, "owner", "A", a.Generation))
 	var first, second time.Time
 	must(s.Pool.QueryRow(ctx, "SELECT revoked_at FROM bean_devices WHERE device='A'").Scan(&first))
-	must(s.RevokeDevice(ctx, "owner", "A"))
+	must(s.RevokeDevice(ctx, "owner", "A", a.Generation))
 	must(s.Pool.QueryRow(ctx, "SELECT revoked_at FROM bean_devices WHERE device='A'").Scan(&second))
 	if !first.Equal(second) {
 		t.Fatal("repeat revocation changed the original timestamp")
 	}
-	if s.RevokeDevice(ctx, "owner", "unknown") != domain.Missing {
-		t.Fatal("unknown device did not return not found")
+	if s.RevokeDevice(ctx, "owner", "unknown", a.Generation) != domain.Missing ||
+		s.RevokeDevice(ctx, "owner", "A", domain.Hash([]byte("unissued generation"))) != domain.Missing ||
+		s.RevokeDevice(ctx, "owner", "A", b.Generation) != domain.Missing {
+		t.Fatal("unknown or cross-device generation did not return not found")
 	}
 	for _, ticket := range []string{"", winner.Ticket} {
 		if d, err := s.Device(ctx, ticket); err != domain.InvalidDeviceTicket || d != (domain.DeviceIdentity{}) {
@@ -197,8 +199,8 @@ func TestDeviceUpgradeAndLifecycle(t *testing.T) {
 		}
 	}
 	pending := issue("pending")
-	must(s.RevokeDevice(ctx, "owner", "pending"))
-	must(s.RevokeDevice(ctx, "owner", "pending"))
+	must(s.RevokeDevice(ctx, "owner", "pending", pending.Generation))
+	must(s.RevokeDevice(ctx, "owner", "pending", pending.Generation))
 	invalid(pending)
 	expired := issue("expired")
 	_, err = s.Pool.Exec(ctx, "UPDATE bean_pairing_codes SET expires_at=clock_timestamp()-interval '1 second' WHERE device='expired'")
@@ -206,9 +208,18 @@ func TestDeviceUpgradeAndLifecycle(t *testing.T) {
 	invalid(expired)
 	old := issue("A")
 	replacement := issue("A")
+	if replacement.Generation == old.Generation || replacement.Generation == a.Generation {
+		t.Fatal("issuance reused a generation")
+	}
 	invalid(old)
+	// Replaying a revoke must find the original row, not the newer pending invite.
+	must(s.RevokeDevice(ctx, "owner", "A", a.Generation))
+	must(s.RevokeDevice(ctx, "owner", "A", old.Generation))
 	newA := redeem(replacement)
 	invalid(replacement)
+	// The same replays must also leave the newer active ticket alone.
+	must(s.RevokeDevice(ctx, "owner", "A", a.Generation))
+	must(s.RevokeDevice(ctx, "owner", "A", old.Generation))
 	if _, err := s.Device(ctx, winner.Ticket); err != domain.InvalidDeviceTicket {
 		t.Fatal("re-pairing revived an old ticket")
 	}

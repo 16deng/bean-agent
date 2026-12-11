@@ -67,11 +67,16 @@ func (s *Store) PairCode(ctx context.Context, actor, device string, ttl int) (do
 		if err != nil {
 			return err
 		}
-		if _, err = tx.Exec(ctx, `INSERT INTO bean_pairing_codes(hash,thread_id,device,expires_at)
-			VALUES ($1,$2,$3,clock_timestamp()+($4::int * interval '1 second'))`, domain.Hash([]byte(code)), domain.Thread, device, ttl); err != nil {
+		// Independently sample a public lifecycle identifier, never an auth credential.
+		generation, err := newDeviceSecret()
+		if err != nil || generation == code || generation == device {
+			return domain.Unavailable
+		}
+		if _, err = tx.Exec(ctx, `INSERT INTO bean_pairing_codes(hash,thread_id,device,generation,expires_at)
+			VALUES ($1,$2,$3,$4,clock_timestamp()+($5::int * interval '1 second'))`, domain.Hash([]byte(code)), domain.Thread, device, generation, ttl); err != nil {
 			return err
 		}
-		out = domain.PairCode{Code: code, Device: device}
+		out = domain.PairCode{Code: code, Device: device, Generation: generation}
 		return nil
 	})
 	if err != nil {
@@ -91,7 +96,7 @@ func (s *Store) Redeem(ctx context.Context, code string) (domain.DeviceSession, 
 		}
 		err := tx.QueryRow(ctx, `UPDATE bean_pairing_codes SET redeemed_at=clock_timestamp()
 			WHERE hash=$1 AND thread_id=$2 AND redeemed_at IS NULL AND invalidated_at IS NULL
-			AND expires_at>clock_timestamp() RETURNING thread_id,device`, domain.Hash([]byte(code)), domain.Thread).Scan(&out.Thread, &out.Device)
+			AND expires_at>clock_timestamp() RETURNING thread_id,device,generation`, domain.Hash([]byte(code)), domain.Thread).Scan(&out.Thread, &out.Device, &out.Generation)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return domain.InvalidPairing
 		}
@@ -99,11 +104,11 @@ func (s *Store) Redeem(ctx context.Context, code string) (domain.DeviceSession, 
 			return err
 		}
 		out.Ticket, err = newDeviceSecret()
-		if err != nil {
-			return err
+		if err != nil || out.Ticket == code || out.Ticket == out.Generation || out.Ticket == out.Device {
+			return domain.Unavailable
 		}
 		// The primary key includes revoked digests, so a collision cannot reissue an old ticket.
-		_, err = tx.Exec(ctx, `INSERT INTO bean_devices(hash,thread_id,device) VALUES ($1,$2,$3)`, domain.Hash([]byte(out.Ticket)), out.Thread, out.Device)
+		_, err = tx.Exec(ctx, `INSERT INTO bean_devices(hash,thread_id,device,generation) VALUES ($1,$2,$3,$4)`, domain.Hash([]byte(out.Ticket)), out.Thread, out.Device, out.Generation)
 		return err
 	})
 	if err != nil {
@@ -129,12 +134,12 @@ func (s *Store) Device(ctx context.Context, ticket string) (domain.DeviceIdentit
 	return out, nil
 }
 
-// A nil result means the device is known and revoked, even on a repeat call.
-func (s *Store) RevokeDevice(ctx context.Context, actor, device string) error {
+// A known generation stays addressable after revocation or replacement.
+func (s *Store) RevokeDevice(ctx context.Context, actor, device, generation string) error {
 	if actor != "owner" {
 		return domain.Denied
 	}
-	if !domain.ValidRequestKey(device) {
+	if !domain.ValidRequestKey(device) || !domain.ValidDigest(generation) {
 		return domain.Invalid
 	}
 	return deviceWrite(ctx, s, func(tx pgx.Tx) error {
@@ -142,19 +147,19 @@ func (s *Store) RevokeDevice(ctx context.Context, actor, device string) error {
 			return err
 		}
 		var known bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM bean_devices WHERE thread_id=$1 AND device=$2)
-			OR EXISTS (SELECT 1 FROM bean_pairing_codes WHERE thread_id=$1 AND device=$2)`, domain.Thread, device).Scan(&known); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM bean_pairing_codes
+			WHERE thread_id=$1 AND device=$2 AND generation=$3)`, domain.Thread, device, generation).Scan(&known); err != nil {
 			return err
 		}
 		if !known {
 			return domain.Missing
 		}
 		if _, err := tx.Exec(ctx, `UPDATE bean_pairing_codes SET invalidated_at=clock_timestamp()
-			WHERE thread_id=$1 AND device=$2 AND redeemed_at IS NULL AND invalidated_at IS NULL`, domain.Thread, device); err != nil {
+			WHERE thread_id=$1 AND device=$2 AND generation=$3 AND redeemed_at IS NULL AND invalidated_at IS NULL`, domain.Thread, device, generation); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `UPDATE bean_devices SET revoked_at=clock_timestamp()
-			WHERE thread_id=$1 AND device=$2 AND revoked_at IS NULL`, domain.Thread, device)
+			WHERE thread_id=$1 AND device=$2 AND generation=$3 AND revoked_at IS NULL`, domain.Thread, device, generation)
 		return err
 	})
 }
