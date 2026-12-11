@@ -55,6 +55,8 @@ func New(s *postgres.Store, owner, main, worker string, host *project.Host) (htt
 	mux.HandleFunc("GET /v1/threads/ledger/pending-deliveries", h.auth(200, h.pendingDesk))
 	mux.HandleFunc("GET /v1/threads/ledger/deliveries", h.auth(200, h.inbox))
 	mux.HandleFunc("GET /v1/threads/ledger/deliveries/{run}", h.auth(200, h.inspect))
+	mux.HandleFunc("GET /v1/threads/ledger/deliveries/{run}/attempts/{attempt}/late", h.auth(200, h.archiveVersions))
+	mux.HandleFunc("GET /v1/threads/ledger/deliveries/{run}/attempts/{attempt}/late/{hash}", h.auth(200, h.archivedCode))
 	mux.HandleFunc("GET /v1/threads/ledger/deliveries/{run}/review-input/{attempt}/{sha}", h.auth(200, h.reviewInput))
 	mux.HandleFunc("POST /v1/threads/ledger/deliveries/{run}/review", h.auth(200, h.review))
 	mux.HandleFunc("GET /v1/threads/ledger/deliveries/{run}/review", h.auth(200, h.reviewStatus))
@@ -63,7 +65,9 @@ func New(s *postgres.Store, owner, main, worker string, host *project.Host) (htt
 	mux.HandleFunc("GET /v1/threads/ledger/deliveries/{run}/conflicts", h.auth(200, h.conflicts))
 	mux.HandleFunc("GET /v1/threads/ledger/deliveries/{run}/conflicts/{attempt}/{sha}", h.auth(200, h.conflict))
 	mux.HandleFunc("POST /v1/runs/{run}/accept", h.auth(200, h.accept))
+	mux.HandleFunc("POST /v1/runs/{run}/attempts/{attempt}/retry", h.auth(200, h.retry))
 	mux.HandleFunc("POST /v1/runs/{run}/claim", h.route(200, true, h.claim))
+	mux.HandleFunc("POST /v1/runs/{run}/attempts/{attempt}/claim", h.route(200, true, h.claim))
 	mux.HandleFunc("GET /v1/runs/{run}/attempts/{attempt}/knowledge/{hash}", h.route(200, true, h.knowledge))
 	mux.HandleFunc("GET /v1/runs/{run}/attempts/{attempt}/knowledge/{hash}/layers/{level}", h.route(200, true, h.knowledgeLayer))
 	mux.HandleFunc("GET /v1/runs/{run}/attempts/{attempt}/inputs", h.route(200, true, h.codingInputs))
@@ -134,7 +138,7 @@ func (h handler) route(success int, worker bool, fn action) http.HandlerFunc {
 					code = 403
 				case domain.Missing:
 					code = 404
-				case domain.AlreadyPaired, domain.ReviewRequired, domain.Unapproved, domain.Stale, domain.Pending, domain.Changed, domain.WrongState, domain.BadArtifact, domain.KeyConflict, domain.WrongAttempt, domain.KnowledgeBudget:
+				case domain.AlreadyPaired, domain.ReviewRequired, domain.Unapproved, domain.Stale, domain.Pending, domain.Changed, domain.WrongState, domain.BadArtifact, domain.KeyConflict, domain.WrongAttempt, domain.KnowledgeBudget, domain.LateArchived:
 					code = 409
 				case domain.Unavailable:
 					code = 501

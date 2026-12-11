@@ -113,7 +113,7 @@ func run(args []string) error {
 		}
 		return json.NewEncoder(os.Stdout).Encode(v)
 	}
-	if args[0] == "live-code" {
+	if args[0] == "live-code" || args[0] == "resume-code" {
 		return liveCode(args, c)
 	}
 	if args[0] == "mcp" && len(args) == 1 {
@@ -121,6 +121,24 @@ func run(args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
+	if args[0] == "list-late" && (len(args) == 3 || len(args) == 4) {
+		id, err := postgres.Revision(args[1])
+		if err != nil {
+			return err
+		}
+		after := ""
+		if len(args) == 4 {
+			after = args[3]
+			if after == "" {
+				return domain.Invalid
+			}
+		}
+		page, err := c.ArchivedVersions(ctx, id, args[2], after)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(page)
+	}
 	if args[0] == "events" {
 		if len(args) > 2 {
 			return errors.New(usage)
@@ -137,6 +155,18 @@ func run(args []string) error {
 			return err
 		}
 		return json.NewEncoder(os.Stdout).Encode(page)
+	}
+	if args[0] == "open-late" && len(args) == 4 {
+		id, err := postgres.Revision(args[1])
+		if err != nil {
+			return err
+		}
+		code, err := c.ArchivedCode(ctx, id, args[2], args[3])
+		if err != nil {
+			return err
+		}
+		_, err = os.Stdout.Write(code)
+		return err
 	}
 	if args[0] == "send-inputs" || args[0] == "receive-inputs" {
 		return codingInputs(ctx, c, args, os.Stdin, os.Stdout)
@@ -221,6 +251,14 @@ func run(args []string) error {
 func request(args []string) (string, string, any, error) {
 	base := "/v1/plans/ledger/revisions"
 	switch args[0] {
+	case "retry-checked":
+		if len(args) == 6 && args[4] == "--stopped" && domain.ValidRequestKey(args[2]) && domain.ValidDigest(args[3]) {
+			id, err := postgres.Revision(args[1])
+			if err != nil {
+				return "", "", nil, err
+			}
+			return "POST", fmt.Sprintf("/v1/runs/%d/attempts/%s/retry", id, args[2]), map[string]string{"sha256": args[3], "stopped_evidence": args[5]}, nil
+		}
 	case "lost":
 		if len(args) == 3 && domain.ValidRequestKey(args[2]) {
 			id, err := postgres.Revision(args[1])
@@ -462,4 +500,4 @@ func serve(a string) error {
 	return e
 }
 
-const clientUsage = usage + " | mcp | retry-result RUN ATTEMPT | send-inputs RUN ATTEMPT | receive-inputs RUN ATTEMPT | " + projectMarkdownUsage + " | " + deviceUsage
+const clientUsage = usage + " | mcp | resume-code RUN NEXT_ATTEMPT | open-late RUN OLD_ATTEMPT SHA256 | list-late RUN OLD_ATTEMPT [AFTER_SHA256] | retry-result RUN ATTEMPT | retry-checked RUN ATTEMPT INPUT_SHA --stopped EVIDENCE | send-inputs RUN ATTEMPT | receive-inputs RUN ATTEMPT | " + projectMarkdownUsage + " | " + deviceUsage

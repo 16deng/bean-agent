@@ -18,7 +18,8 @@ import (
 )
 
 func liveCode(args []string, mainClient client.Client) error {
-	scripted := len(args) == 4 && args[3] == "--scripted"
+	resume := args[0] == "resume-code"
+	scripted := !resume && len(args) == 4 && args[3] == "--scripted"
 	if len(args) != 3 && !scripted {
 		return errors.New(clientUsage)
 	}
@@ -34,7 +35,15 @@ func liveCode(args []string, mainClient client.Client) error {
 	defer end()
 	ctx, cancel := context.WithTimeout(signalCtx, 10*time.Minute)
 	defer cancel()
-	o := live.Options{Main: mainClient, Worker: client.Client{Addr: mainClient.Addr, Token: worker}, Selection: domain.Selection{Revision: rev, Digest: args[2]}, Canary: os.Getenv("BEAN_TEST_CANARY"), Hold: scripted}
+	o := live.Options{Main: mainClient, Worker: client.Client{Addr: mainClient.Addr, Token: worker}, Canary: os.Getenv("BEAN_TEST_CANARY"), Hold: scripted}
+	if resume {
+		result, err := live.Resume(ctx, o, rev, args[2])
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(result)
+	}
+	o.Selection = domain.Selection{Revision: rev, Digest: args[2]}
 	if !scripted {
 		scan := bufio.NewScanner(os.Stdin)
 		lines := make(chan string)

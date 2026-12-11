@@ -76,3 +76,33 @@ func TestDeviceStartVerifiesExactReceipt(t *testing.T) {
 		})
 	}
 }
+
+func TestClaimMustIdentifyTheReservedWork(t *testing.T) {
+	code := []byte("selected source")
+	w := domain.Work{Run: 1, Attempt: "next", Spec: domain.CodingSpec("main"), Input: code, InputHash: domain.Hash(code)}
+	b, _ := json.Marshal(w)
+	for _, tc := range []struct {
+		status int
+		body   string
+		ok     bool
+	}{
+		{200, string(b), true}, {202, string(b), false},
+		{200, strings.Replace(string(b), `"attempt_id":"next"`, `"attempt_id":"old"`, 1), false},
+		{200, strings.Replace(string(b), `"path":`, `"path":"other","path":`, 1), false},
+		{200, strings.Replace(string(b), w.InputHash, domain.Hash(nil), 1), false},
+	} {
+		s := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+			if r.Method != "POST" || r.URL.Path != "/v1/runs/1/attempts/next/claim" {
+				t.Error("wrong reservation", r.Method, r.URL.Path)
+			}
+			rw.WriteHeader(tc.status)
+			fmt.Fprint(rw, tc.body)
+		}))
+		c := Client{Addr: strings.TrimPrefix(s.URL, "http://")}
+		_, err := c.ClaimReserved(t.Context(), 1, "next")
+		s.Close()
+		if (err == nil) != tc.ok {
+			t.Fatal("received a false grant", err)
+		}
+	}
+}

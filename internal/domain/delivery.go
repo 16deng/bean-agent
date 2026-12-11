@@ -14,6 +14,7 @@ const (
 	WrongState   Fault = "invalid_state"
 	BadArtifact  Fault = "artifact_mismatch"
 	WrongAttempt Fault = "attempt_mismatch"
+	LateArchived Fault = "late_result_archived"
 	MaxReport          = 8192
 )
 
@@ -70,8 +71,9 @@ type WriteReceipt struct {
 }
 type Inspection struct {
 	Delivery
-	Spec      Spec   `json:"spec"`
-	Input     []byte `json:"input"`
-	Candidate []byte `json:"candidate,omitempty"`
-	File      []byte `json:"actual_file,omitempty"`
+	RetryChecks []RetryCheck `json:"retry_checks,omitempty"`
+	Spec        Spec         `json:"spec"`
+	Input       []byte       `json:"input"`
+	Candidate   []byte       `json:"candidate,omitempty"`
+	File        []byte       `json:"actual_file,omitempty"`
 }
