@@ -23,7 +23,7 @@ import (
 	"github.com/16deng/bean-agent/internal/store/postgres"
 )
 
-const usage = "bean serve | draft TITLE main|owner [version] | draft-code main|owner [--knowledge-stdin] | show REV | approve REV SHA256 | live-code REV SHA256 [--scripted] | comment TEXT | delegate REV SHA256 [--key KEY] | status | inbox | delivery RUN | open RUN | knowledge-open REV SHA256 | accept RUN SHA256 | publish RUN | retry-result RUN ATTEMPT | fixture-main REV SHA256 | fixture-worker RUN"
+const usage = "bean serve | draft TITLE main|owner [version] | draft-code main|owner [--knowledge-stdin] | show REV | approve REV SHA256 | live-code REV SHA256 [--scripted] | comment TEXT | delegate REV SHA256 [--key KEY] | status | comments | inbox | delivery RUN | open RUN | knowledge-open REV SHA256 | accept RUN SHA256 | publish RUN | fixture-main REV SHA256 | fixture-worker RUN"
 
 func main() {
 	if e := run(os.Args[1:]); e != nil {
@@ -44,7 +44,7 @@ func address() (string, error) {
 }
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New(usage)
+		return errors.New(clientUsage)
 	}
 	a, e := address()
 	if e != nil {
@@ -116,7 +116,7 @@ func run(args []string) error {
 	}
 	if args[0] == "fixture-main" || args[0] == "fixture-worker" {
 		if len(args) < 2 {
-			return errors.New(usage)
+			return errors.New(clientUsage)
 		}
 		id, e := postgres.Revision(args[1])
 		if e != nil {
@@ -129,7 +129,7 @@ func run(args []string) error {
 		case args[0] == "fixture-worker" && len(args) == 2:
 			d, e = fixed.Worker(ctx, c, id)
 		default:
-			return errors.New(usage)
+			return errors.New(clientUsage)
 		}
 		if e != nil {
 			var fault domain.Fault
@@ -222,12 +222,16 @@ func request(args []string) (string, string, any, error) {
 		if len(args) == 2 {
 			return "POST", "/v1/threads/ledger/comments", map[string]string{"body": args[1]}, nil
 		}
+	case "comments":
+		if len(args) == 1 {
+			return "GET", "/v1/threads/ledger/comments", nil, nil
+		}
 	case "status":
 		if len(args) == 1 {
 			return "GET", "/v1/threads/ledger", nil, nil
 		}
 	}
-	return "", "", nil, errors.New(usage)
+	return "", "", nil, errors.New(clientUsage)
 }
 func serve(a string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -277,3 +281,5 @@ func serve(a string) error {
 	}
 	return e
 }
+
+const clientUsage = usage + " | retry-result RUN ATTEMPT"
