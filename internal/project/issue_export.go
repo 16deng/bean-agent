@@ -116,6 +116,13 @@ func ExportIssueFiles(parent string, s IssueExportSelection, v domain.Inspection
 func publishIssueExport(h *Host, parent, name string, data []byte, syncDir func() error) (IssueExport, error) {
 	var result IssueExport
 	fd := int(h.root.Fd())
+	var directory unix.Stat_t
+	if err := unix.Fstat(fd, &directory); err != nil {
+		return result, err
+	}
+	if directory.Uid != uint32(os.Geteuid()) || directory.Mode&0022 != 0 {
+		return result, fmt.Errorf("output directory requires exclusive write access: %w", domain.Denied)
+	}
 	tmp := ".bean-export-" + rand.Text()
 	n, err := unix.Openat(fd, tmp, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
 	if err != nil {
@@ -142,9 +149,6 @@ func publishIssueExport(h *Host, parent, name string, data []byte, syncDir func(
 		return result, closeErr
 	}
 	if err = renameExclusive(fd, tmp, name); errors.Is(err, unix.EEXIST) {
-		if err = compareIssueExport(fd, name, data); err != nil {
-			return result, err
-		}
 		if err = unix.Unlinkat(fd, tmp, 0); err != nil {
 			return result, err
 		}
@@ -152,6 +156,9 @@ func publishIssueExport(h *Host, parent, name string, data []byte, syncDir func(
 		return result, err
 	}
 	tmp = ""
+	if err = compareIssueExport(fd, name, data); err != nil {
+		return result, err
+	}
 	result = IssueExport{File: filepath.Join(parent, name), Digest: domain.Hash(data)}
 	if err = syncDir(); err != nil {
 		return result, fmt.Errorf("archive visible but durability not confirmed: sync output directory: %w", err)

@@ -91,6 +91,20 @@ func TestIssueExportCLI(t *testing.T) {
 	reject("actual_file", f.main, "artifact_pending", args)
 	empty()
 	put(t, f.root, actual, after)
+	if err := os.Chmod(out, 0770); err != nil {
+		t.Fatal(err)
+	}
+	reject("shared writable directory", f.main, "scope_denied", args)
+	empty()
+	if err := os.Chmod(out, 0755); err != nil {
+		t.Fatal(err)
+	}
+	later := f.call(f.main, "", "draft", "later", "main", "version")
+	f.call(f.owner, "", "approve", "2", later["sha256"].(string))
+	next := f.call(f.main, "", "delegate", "2", later["sha256"].(string))
+	nextRun := strconv.Itoa(int(next["run_id"].(float64)))
+	nextFile := f.call(f.worker, "", "fixture-worker", nextRun)
+	f.call(f.main, "", "accept", nextRun, nextFile["candidate_sha256"].(string))
 	opened, err := run(f.main, "open", id)
 	if err != nil || string(opened) != after {
 		t.Fatal("open: unexpected delivery")
