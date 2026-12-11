@@ -179,6 +179,7 @@ def run(binary, root, project_entry):
             second_leave()
         send("后缀")
         draft += "后缀"
+        expect("> 待保存后缀")
         saved = await_json(draft_file, lambda value: value["text"] == draft)
         assert saved["cursor"] == len(draft.encode())
         send(b"\x1b[200~incomplete paste")

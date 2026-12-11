@@ -51,6 +51,8 @@ bean workspace attach
 
 `attach` 从电脑终端或 SSH 进入工作台，自带调度器。SSH 断开后，在同一账号下再次执行该命令可接回已有 tmux 会话。使用 `bean workspace desk` 可以直接打开前台工作台。`Tab` 切换讨论、任务、Agent、收件箱、知识和终端，方向键选择，`Enter` 打开，`q` 返回。由操作者在 Terminal 中打开的 shell 进入项目原目录。
 
+查看详情时，方向键按终端行滚动。Markdown、代码和 Diff 以文本显示，长行按实际列宽在完整字素之间换行。制表符按每四列展开，终端控制字符和方向控制符以空格显示。用 `bean workspace patch ISSUE` 导出原始补丁。
+
 ## 接入外部 harness 与选择模型
 
 用适配器把外部 CLI 接进现有工作台，再由原生 CLI 管理登录和模型。Multica 的自定义 runtime 分别配置可执行文件、参数和兼容协议，并从执行机查询模型。Herdr 在原生终端启动 CLI，通过状态与会话事件跟踪它。BeanAgent 则通过适配器的标准输入与输出交接工单和原生会话编号。[Multica Runtime 配置](https://github.com/multica-ai/multica/blob/main/CLI_AND_DAEMON.md#custom-runtime-compatibility-targets) · [Herdr Agent 集成](https://github.com/herdrdev/herdr/blob/master/docs/next/website/src/content/docs/agents.mdx)
