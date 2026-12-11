@@ -17,3 +17,5 @@ BeanAgent 的第一项可运行功能和复测方法见 [BA-01 单机方案批�
 [BA-02 单机交付与签收](docs/ba-02.md)提供两个固定程序、真实 PostgreSQL 和可打开的报告，可在没有模型密钥的环境中复测。
 
 [BA-03 真实编程委托](docs/ba-03.md)用两个独立的 Codex 会话修复账本筛选错误，保留失败和通过的 Go 测试、实际源码差异与签收收据。
+
+用 `bean diff RUN` 核对本次派工时保存的输入与已写回的实际文件。[BA-DIFF-01 交付差异](docs/ba-delivery-diff.md)

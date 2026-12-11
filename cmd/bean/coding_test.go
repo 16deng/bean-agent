@@ -92,6 +92,9 @@ func TestCodingContract(t *testing.T) {
 	}
 	f.call(f.main, "artifact_pending", "accept", "1", domain.Hash(fix))
 	f.call(f.worker, "", "publish", "1")
+	expectDeliveryDiff(t, f, f.main, deliveryDiff{Run: 1, Path: domain.CodingFile(1),
+		InputHash: w.InputHash, OutputHash: domain.Hash(fix), Changed: true,
+		Removed: []lineChange{{5, "\treturn day > start && day <= next\n"}}, Added: []lineChange{{5, "\treturn day >= start && day < next\n"}}})
 	signed := f.call(f.main, "", "accept", "1", domain.Hash(fix))
 	fileIs(t, f.root, signed["actual_path"].(string), string(fix))
 	fileIs(t, f.root, coding.Path, string(coding.Baseline))
