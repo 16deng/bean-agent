@@ -72,9 +72,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 	var finished <-chan discussionSendResult
 	clearSentDraft := func() error {
 		composer.draft = discussionDraft{}
-		err := composer.close()
-		composer = nil
-		return err
+		return composer.checkpoint()
 	}
 	var discussion *issueDiscussionView
 	defer func() {
@@ -85,21 +83,25 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 	keys()
 	page, selected, offset := 0, 0, 0
 	last, detail, notice := "", "", ""
+	openComposer := func() {
+		var err error
+		composer, err = s.openDiscussionComposer()
+		notice = ""
+		if err != nil {
+			notice = err.Error()
+		}
+	}
+	openComposer()
 	for {
 		columns, height, _ := term.GetSize(int(out.Fd()))
-		var state State
-		var issue *Issue
-		var items []row
-		if composer == nil {
-			state, err = s.read()
-			if err != nil {
-				return err
-			}
-			issue, _ = state.current()
-			items = s.rows(state, issue, page)
-			if selected >= len(items) && len(items) != 0 {
-				selected = len(items) - 1
-			}
+		state, err := s.read()
+		if err != nil {
+			return err
+		}
+		issue, _ := state.current()
+		items := s.rows(state, issue, page)
+		if selected >= len(items) && len(items) != 0 {
+			selected = len(items) - 1
 		}
 		var reply []string
 		var refresh <-chan time.Time
@@ -109,7 +111,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 		}
 		var screen, viewDetail string
 		if composer != nil {
-			screen = renderDiscussionComposer(composer.draft, columns, height, notice, reply)
+			screen = renderDiscussionComposer(composer.draft, items, columns, height, notice, reply)
 		} else {
 			viewDetail = detail
 			viewOffset, heading, footer := offset, "", ""
@@ -173,12 +175,15 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 			}
 			if composer != nil {
 				switch event.key.value {
-				case '\x07':
+				case '\x07', '\t':
 					if err := composer.checkpoint(); err != nil {
 						notice = err.Error()
 					} else {
 						composer.unlock()
 						composer, notice = nil, ""
+						if event.key.value == '\t' {
+							page, selected, detail, offset = 1, 0, "", 0
+						}
 					}
 				case '\r':
 					if send != nil {
@@ -224,8 +229,12 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 					}
 				case 'm':
 					discussion, page, selected = nil, 0, 0
+					openComposer()
 				case '\t':
 					discussion, page, selected = nil, (page+1)%len(sections), 0
+					if page == 0 {
+						openComposer()
+					}
 				}
 				keys()
 				continue
@@ -248,14 +257,13 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 				detail, offset = "", 0
 			case '\t':
 				page, selected, detail, offset = (page+1)%len(sections), 0, "", 0
+				if page == 0 {
+					openComposer()
+				}
 			case '\r', '\n':
 				switch {
 				case page == 0 && selected == 0 && detail == "":
-					composer, err = s.openDiscussionComposer()
-					notice = ""
-					if err != nil {
-						notice = err.Error()
-					}
+					openComposer()
 				case page == 5 && detail == "":
 					if err := state.verifyExecutionProject(ctx); err != nil {
 						notice = err.Error()
@@ -537,11 +545,15 @@ func renderDeskPage(st State, issue *Issue, rows []row, width, height, page, sel
 	}
 	lines = append(lines, footer)
 	for n, line := range lines {
-		display := detailLines(line, width-1)
-		lines[n] = display[0]
-		if len(display) > 1 {
-			lines[n] = detailLines(line, width-2)[0] + "…"
-		}
+		lines[n] = deskLine(line, width)
 	}
 	return strings.Join(lines, "\n")
+}
+
+func deskLine(line string, width int) string {
+	display := detailLines(line, width-1)
+	if len(display) > 1 {
+		return detailLines(line, width-2)[0] + "…"
+	}
+	return display[0]
 }

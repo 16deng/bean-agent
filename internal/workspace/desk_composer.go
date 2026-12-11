@@ -167,22 +167,35 @@ func (c *discussionComposer) edit(key deskKey) string {
 	return ""
 }
 
-func renderDiscussionComposer(d discussionDraft, width, height int, notice string, reply []string) string {
+func renderDiscussionComposer(d discussionDraft, items []row, width, height int, notice string, reply []string) string {
 	width, height = max(12, width), max(8, height)
 	lines, row, col := layoutDiscussionDraft(d, width-3)
-	visible := height - 4 - len(reply)
+	visible := min(4, max(1, (height-4-len(reply))/2))
 	start := max(0, row-visible+1)
-	screen := []string{"Discussion", detailLines("Enter Send  Ctrl+J Newline  Ctrl+G Back", width-1)[0]}
-	for _, line := range lines[start:min(len(lines), start+visible)] {
-		screen = append(screen, "> "+line)
+	input := lines[start:min(len(lines), start+visible)]
+	screen := []string{"Discussion"}
+	if len(items) > 0 {
+		screen = append(screen, deskLine(items[0].label, width))
+	}
+	historySize := max(0, height-len(screen)-len(input)-len(reply)-3)
+	for index := min(historySize, len(items)-1); index >= 1; index-- {
+		screen = append(screen, deskLine(items[index].label, width))
 	}
 	for _, line := range reply {
-		screen = append(screen, detailLines(line, width-1)[0])
+		screen = append(screen, deskLine(line, width))
 	}
 	if notice != "" {
-		screen = append(screen, detailLines(notice, width-1)[0])
+		screen = append(screen, deskLine(notice, width))
 	}
-	return strings.Join(screen, "\n") + fmt.Sprintf("\x1b[%d;%dH", 3+row-start, 3+col)
+	for len(screen) < height-len(input)-2 {
+		screen = append(screen, "")
+	}
+	cursorRow := len(screen) + row - start + 1
+	for _, line := range input {
+		screen = append(screen, "> "+line)
+	}
+	screen = append(screen, deskLine("Enter Send  Ctrl+J Newline", width), deskLine("Tab Switch  Ctrl+G Browse", width))
+	return strings.Join(screen, "\n") + fmt.Sprintf("\x1b[%d;%dH", cursorRow, 3+col)
 }
 
 func layoutDiscussionDraft(d discussionDraft, columns int) ([]string, int, int) {
