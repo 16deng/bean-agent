@@ -4,15 +4,38 @@
 
 ## 安装和项目配置
 
-工作机需要 Linux 或 WSL2、Go 1.25 或更新版本、Git、允许用户命名空间的 Bubblewrap。使用 SSH 重连时，主机还需装好 tmux，并已有可登录的 SSH 服务。Codex 使用 Linux 原生 CLI 的既有登录。Claude Code 需配置其脚本模式支持的认证。配置文件里保存 CLI 名称和模型选项，凭据由各 CLI 的认证环境提供。[Claude Code CLI 参考](https://code.claude.com/docs/en/cli-reference)
-
-从 BeanAgent 源码目录安装。
+使用 Go 1.25 或更新版本，在 BeanAgent 源码目录将 `bean` 安装到用户目录。
 
 ```sh
 mkdir -p "$HOME/.local/bin"
-go build -o "$HOME/.local/bin/bean" ./cmd/bean
+GOBIN="$HOME/.local/bin" go install ./cmd/bean
 export PATH="$HOME/.local/bin:$PATH"
+bean version
 ```
+
+这会让当前 shell 优先从安装目录查找 `bean`。用 `command -v bean` 核对实际找到的路径。`bean version` 或 `bean --version` 显示该二进制的模块版本、构建时的完整修订号和工作树状态。`dirty` 表示构建时源码有未提交改动。Go 可能将本地开发构建的版本记为 `(devel)`。从源码包安装或构建时省略版本控制信息，修订号和工作树状态会显示 `unavailable`。
+
+更新时从目标源码版本重复安装，再运行 `bean version` 对照目标修订号。版本查询不需要项目初始化、Agent、数据库或网络。下文使用 `bean` 指代安装的程序，也可以用绝对路径 `"$HOME/.local/bin/bean"` 运行。
+
+在 Git 源码目录运行以下命令，可用独立的 HOME 和安装目录试装并替换二进制。第一次查询可与 `git rev-parse HEAD` 对照，替换后修订号和工作树状态应为 `unavailable`。
+
+```sh
+(
+  set -e
+  check_dir=$(mktemp -d)
+  trap 'rm -rf -- "$check_dir"' EXIT
+  export HOME="$check_dir/home"
+  export GOBIN="$HOME/.local/bin"
+  mkdir -p "$GOBIN"
+  go install ./cmd/bean
+  git rev-parse HEAD
+  (cd "$HOME" && "$GOBIN/bean" version)
+  go install -buildvcs=false ./cmd/bean
+  (cd "$HOME" && "$GOBIN/bean" version)
+)
+```
+
+工作机需要 Linux 或 WSL2、Git、允许用户命名空间的 Bubblewrap。使用 SSH 重连时，主机还需装好 tmux，并已有可登录的 SSH 服务。Codex 使用 Linux 原生 CLI 的既有登录。Claude Code 需配置其脚本模式支持的认证。配置文件里保存 CLI 名称和模型选项，凭据由各 CLI 的认证环境提供。[Claude Code CLI 参考](https://code.claude.com/docs/en/cli-reference)
 
 在项目仓库之外准备一份配置。例如，这个 Go 项目准备让 Codex 担任主 Agent、Claude Code 担任一个工作角色，另开独立审查会话。`context` 是主 Agent 在讨论中能看见的文件。`knowledge` 登记可以按任务选入的 Markdown 文件。选择仓库中已提交的实际路径。
 
