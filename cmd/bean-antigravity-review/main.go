@@ -103,7 +103,7 @@ func run(parent context.Context, args []string, input io.Reader, output io.Write
 }
 
 func cliEnv() []string {
-	var env []string
+	env := []string{} // A nil Cmd.Env would inherit unrelated credentials.
 	for _, name := range []string{"PATH", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "SystemRoot",
 		"WINDIR", "TEMP", "TMP", "TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "LANG", "LC_ALL"} {
 		if value, ok := os.LookupEnv(name); ok {
