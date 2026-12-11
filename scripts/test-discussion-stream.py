@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import Counter
 from pathlib import Path
 
 
@@ -34,12 +35,14 @@ if sys.argv[1] == "sandbox":
         print("DENIED")
     sys.exit()
 assert sys.argv[1] == "app-server"
+thread = f"fixture-thread-{os.getpid()}"
+turns = 0
 
 def emit(**payload):
     print(json.dumps(payload, ensure_ascii=False), flush=True)
 
 def event(method, **params):
-    emit(method=method, params={"threadId": "fixture-thread", "turnId": "fixture-turn", **params})
+    emit(method=method, params={"threadId": thread, "turnId": turn, **params})
 
 def wait(marker):
     deadline = time.monotonic() + 15
@@ -51,28 +54,45 @@ def wait(marker):
 for line in sys.stdin:
     packet = json.loads(line)
     method, params = packet["method"], packet.get("params", {})
+    if REUSE:
+        with (ROOT / "wire.jsonl").open("a", encoding="utf-8") as log:
+            log.write(json.dumps({"thread": thread, "pid": os.getpid(), "bytes": len(line.encode()),
+                                  "packet": packet}) + "\n")
     if method == "initialize":
         emit(id=packet["id"], result={})
     elif method == "thread/start":
-        emit(id=packet["id"], result={"thread": {"id": "fixture-thread"}, "model": "fixture-model"})
+        emit(id=packet["id"], result={"thread": {"id": thread}, "model": "fixture-model"})
     elif method == "turn/start":
-        assert params["threadId"] == "fixture-thread"
-        request = json.loads(params["input"][0]["text"])
-        if request["role"] == "planning":
-            emit(id=packet["id"], result={"turn": {"id": "fixture-turn"}})
+        assert params["threadId"] == thread
+        turns += 1
+        turn = f"fixture-turn-{turns}"
+        text = params["input"][0]["text"]
+        request = json.loads(text) if turns == 1 else None
+        if request and request["role"] == "planning":
+            emit(id=packet["id"], result={"turn": {"id": turn}})
             plan = {"goal": "Concurrent issue fixture", "tickets": [{
                 "id": "task", "title": "Fixture", "brief": "Write an example",
                 "agent": "lead", "read": [], "write": ["example.txt"], "checks": ["fixture"],
             }]}
             event("item/completed", item={"id": "plan", "type": "agentMessage", "text": json.dumps(plan)})
-            event("turn/completed", turn={"id": "fixture-turn", "status": "completed"})
+            event("turn/completed", turn={"id": turn, "status": "completed"})
             continue
-        body = request["discussion"][-1]["text"]
+        body = request["discussion"][-1]["text"] if request else text
+        if REUSE:
+            if body == "uncertain message":
+                sys.exit()
+            emit(id=packet["id"], result={"turn": {"id": turn}})
+            if body == FIRST:
+                event("item/agentMessage/delta", itemId="message", delta="fixture first delta")
+                wait(ROOT / "finish")
+            event("item/completed", item={"id": "message", "type": "agentMessage", "text": "reply to " + body})
+            event("turn/completed", turn={"id": turn, "status": "completed"})
+            continue
         success = body == FIRST
         assert success or body in (SECOND, LEAVE)
         with (ROOT / "requests.jsonl").open("a", encoding="utf-8") as log:
             log.write(json.dumps(body, ensure_ascii=False) + "\n")
-        emit(id=packet["id"], result={"turn": {"id": "fixture-turn"}})
+        emit(id=packet["id"], result={"turn": {"id": turn}})
         event("item/agentMessage/delta", threadId="unrelated", itemId="message", delta="unrelated text")
         if success:
             for index in range(160):
@@ -83,11 +103,11 @@ for line in sys.stdin:
             event("item/agentMessage/delta", itemId="message", delta="\u0301\x1b[31m片段")
             wait(ROOT / "finish")
             event("item/completed", item={"id": "message", "type": "agentMessage", "text": FINAL})
-            event("turn/completed", turn={"id": "fixture-turn", "status": "completed"})
+            event("turn/completed", turn={"id": turn, "status": "completed"})
         elif body == SECOND:
             event("item/agentMessage/delta", itemId="message", delta="中断片段")
             wait(ROOT / "fail")
-            event("turn/completed", turn={"id": "fixture-turn", "status": "failed"})
+            event("turn/completed", turn={"id": turn, "status": "failed"})
         else:
             (ROOT / "active.pid").write_text(str(os.getpid()))
             event("item/agentMessage/delta", itemId="message", delta="退出前的片段")
@@ -95,11 +115,7 @@ for line in sys.stdin:
 '''
 
 
-def run(binary, root, columns):
-    first = "请打开增量"
-    second = "并发草稿e\u0301\n下一行"
-    final = "完整回复\n首段e\u0301和后续正文。\n```go\n\treturn 42\n```\n" + "长" * 48 + "末尾"
-    quit_early = "回复期间退出"
+def setup(binary, root, first, second, final="", quit_early="", *, reuse=False):
     env = {
         "HOME": str(root / "home"), "CODEX_HOME": str(root / "codex"),
         "XDG_CACHE_HOME": str(root / "cache"), "PATH": "/usr/bin:/bin",
@@ -112,22 +128,38 @@ def run(binary, root, columns):
     peer.write_text(
         "#!/usr/bin/python3\nfrom pathlib import Path\n"
         + f"ROOT = Path({str(root)!r})\nFIRST = {first!r}\nSECOND = {second!r}\nFINAL = {final!r}\n"
-        + f"LEAVE = {quit_early!r}\n"
+        + f"LEAVE = {quit_early!r}\nREUSE = {reuse!r}\n"
         + APP_SERVER
     )
     peer.chmod(0o700)
     repo = root / "repo"
     subprocess.run(["git", "init", "-q", repo], check=True, env=env)
-    subprocess.run(["git", "-C", repo, "-c", "user.name=Fixture", "-c",
-                    "user.email=fixture@example.test", "commit", "--allow-empty", "-qm", "fixture"],
-                   check=True, env=env)
+    if reuse:
+        (repo / "README.md").write_text("approved project fixture v1\n")
+        (repo / "private.md").write_text("unselected synthetic material\n")
+        subprocess.run(["git", "add", "README.md", "private.md"], check=True, cwd=repo, env=env)
+    commit(repo, env)
     config = root / "config.json"
     config.write_text(json.dumps({
         "main": "lead", "reviewer": "lead", "checks": {"fixture": {"argv": ["true"]}},
         "agents": {"lead": {"kind": "codex", "command": str(peer)}},
+        "context": ["README.md"] if reuse else [],
     }))
     initialized = subprocess.check_output([binary, "workspace", "init", ".", config], env=env, cwd=repo)
-    state = Path(json.loads(initialized)["workspace"])
+    return env, repo, Path(json.loads(initialized)["workspace"])
+
+
+def commit(repo, env):
+    subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+                    "commit", "--allow-empty", "-qm", "fixture"], check=True, env=env, cwd=repo)
+
+
+def run(binary, root, columns):
+    first = "请打开增量"
+    second = "并发草稿e\u0301\n下一行"
+    final = "完整回复\n首段e\u0301和后续正文。\n```go\n\treturn 42\n```\n" + "长" * 48 + "末尾"
+    quit_early = "回复期间退出"
+    env, repo, state = setup(binary, root, first, second, final, quit_early)
     history, draft = state / "workspace.json", state / "discussion-draft.json"
     subprocess.run([binary, "workspace", "plan", "Prepare the Issue fixture"], env=env, cwd=repo,
                    check=True, stdout=subprocess.DEVNULL)
@@ -244,8 +276,115 @@ def run(binary, root, columns):
                       "issue_cursor": [22, 13], "real_models": 0}))
 
 
+def run_reuse(binary, root, columns):
+    first, second = "first ordinary message", "second ordinary message"
+    env, repo, state = setup(binary, root, first, second, reuse=True)
+    history, draft = state / "workspace.json", state / "discussion-draft.json"
+    log = root / "wire.jsonl"
+    (root / "other").mkdir()
+    subprocess.run(["git", "init", "-q", root / "other"], check=True, env=env)
+    wrong = subprocess.run([binary], env={**env, "BEAN_WORKSPACE": str(state)}, cwd=root / "other",
+                           capture_output=True, text=True, timeout=5)
+    assert wrong.returncode and "belongs to a different Git repository" in wrong.stderr, wrong
+    assert not log.exists()
+
+    def wire():
+        return [json.loads(line) for line in log.read_text().splitlines()]
+
+    def rows():
+        return json.loads(history.read_text())["discussion"]
+
+    def messages():
+        return [row for row in wire() if row["packet"]["method"] == "turn/start"]
+
+    def verify_seed(row, body, material):
+        seed = json.loads(row["packet"]["params"]["input"][0]["text"])
+        assert [entry["text"] for entry in seed["discussion"]] == [body]
+        assert seed["files"] == {"README.md": material + "\n"}
+        assert "unselected synthetic material" not in json.dumps(seed)
+
+    controls = {}
+    with terminal([binary], env, columns, repo, controls=controls, controlling=True) as (_, expect, send, leave):
+        if columns == 80:
+            controls["resize"](80, 24)
+        expect("Ctrl+J Newline")
+        send(first + "\r")
+        expect("fixture first delta")
+        concurrent = subprocess.run([binary, "workspace", "discuss", "foreign concurrent message"],
+                                    env=env, cwd=repo, capture_output=True, text=True, timeout=5)
+        assert concurrent.returncode and "workspace operation is already running" in concurrent.stderr, concurrent
+        assert [row["text"] for row in rows()] == [first]
+        (root / "finish").touch()
+        expect("reply to " + first)
+        send(second + "\r")
+        expect("reply to " + second)
+
+        first_wire, second_wire = messages()
+        method_counts = Counter(row["packet"]["method"] for row in wire())
+        assert method_counts == {"initialize": 1, "initialized": 1, "thread/start": 1, "turn/start": 2}
+        thread = first_wire["thread"]
+        assert second_wire["thread"] == thread and second_wire["pid"] == first_wire["pid"]
+        assert second_wire["packet"]["params"] == {
+            "environments": [], "input": [{"type": "text", "text": second}], "threadId": thread,
+        }
+        verify_seed(first_wire, first, "approved project fixture v1")
+        assert second_wire["bytes"] < first_wire["bytes"]
+        assert [row["session"] for row in rows() if row["role"] == "main"] == [thread, thread]
+        assert all(not row.get("reply_pending") for row in rows())
+
+        send("uncertain message\r")
+        expect("Message saved; follow-up failed")
+        assert rows()[-1]["text"] == "uncertain message" and rows()[-1]["reply_pending"]
+        assert len(messages()) == 3 and messages()[-1]["thread"] == thread
+        send("new after loss\r")
+        expect("reply to new after loss")
+        verify_seed(messages()[-1], "new after loss", "approved project fixture v1")
+        assert messages()[-1]["thread"] != thread
+
+        # Change one authority input at each width. The original draft must
+        # survive the refusal, and the second Enter must start a new thread.
+        material = "approved project fixture v1"
+        if columns == 40:
+            material = "approved project fixture v2"
+            (repo / "README.md").write_text(material + "\n")
+            subprocess.run(["git", "add", "README.md"], check=True, cwd=repo, env=env)
+            commit(repo, env)
+        else:
+            subprocess.run([binary, "workspace", "use-model", "lead", "replacement-fixture-model"],
+                           cwd=repo, env=env, check=True, stdout=subprocess.DEVNULL)
+        previous_rows = rows()
+        send("kept draft\r")
+        expect("Codex session changed or ended")
+        assert await_json(draft, lambda value: value["text"] == "kept draft")["cursor"] == len("kept draft")
+        assert len(messages()) == 4 and rows() == previous_rows
+        send("\r")
+        expect("reply to kept draft")
+        assert len(messages()) == 5 and messages()[-1]["thread"] != messages()[-2]["thread"]
+        verify_seed(messages()[-1], "kept draft", material)
+        if columns == 80:
+            launches = [row["packet"]["params"] for row in wire() if row["packet"]["method"] == "thread/start"]
+            assert launches[-1]["model"] == "replacement-fixture-model"
+        leave()
+
+    for pid in {row["pid"] for row in wire()}:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            pass
+        else:
+            raise AssertionError(f"app server {pid} outlived its frontend")
+    assert not list((Path(env["XDG_CACHE_HOME"]) / "bean-agent").glob("codex-*"))
+    assert not list(root.glob("bean-agent-call-*"))
+    print(json.dumps({"columns": columns, "rows": 20 if columns == 40 else 24, "thread": thread,
+                      "first_two_methods": method_counts, "turn_bytes": [first_wire["bytes"], second_wire["bytes"]],
+                      "wrong_project": "refused", "concurrent_owner": "refused", "lost_ack": "no replay",
+                      "changed_scope": "git HEAD" if columns == 40 else "model", "real_models": 0}))
+
+
 if __name__ == "__main__":
     for columns in (40, 80):
         with tempfile.TemporaryDirectory(prefix="bean-native-stream-") as temp:
             run(Path(sys.argv[1]).resolve(), Path(temp), columns)
+        with tempfile.TemporaryDirectory(prefix="bean-native-reuse-") as temp:
+            run_reuse(Path(sys.argv[1]).resolve(), Path(temp), columns)
     print("PASS: native delta, responsive editor, multiline history, failed turn, and frontend cleanup at 40 and 80 columns")

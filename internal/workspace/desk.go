@@ -44,10 +44,15 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 	if !term.IsTerminal(int(input.Fd())) || !term.IsTerminal(int(out.Fd())) {
 		return fmt.Errorf("the workbench requires a terminal; use status for JSON")
 	}
-	if err := s.verifyExecutionProject(parent); err != nil {
+	state, err := s.read()
+	if err != nil {
+		return err
+	}
+	if err := state.verifyExecutionProject(parent); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithCancel(parent)
+	main := &mainChat{project: state.ProjectID, repository: state.Repository}
 	var send *discussionSend
 	runner := make(chan error, 1)
 	go func() { runner <- s.run(ctx, false) }()
@@ -56,6 +61,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 		if send != nil {
 			<-send.finished
 		}
+		main.close()
 	}()
 	fd := int(input.Fd())
 	mode, err := term.MakeRaw(fd)
@@ -109,7 +115,6 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 	}
 	detail, notice := "", ""
 	var mainNotice string
-	var state State
 	refreshState := true
 	openComposer := func(number int) {
 		var err error
@@ -347,7 +352,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 						notice = discussionReplyPendingNotice
 						break
 					}
-					send, err = s.startDiscussionDraft(ctx, composer)
+					send, err = s.startDiscussionDraft(ctx, composer, main)
 					notice = ""
 					if err != nil {
 						notice = err.Error()
@@ -523,13 +528,15 @@ func (s Store) submitDiscussionText(ctx context.Context, text, id string) error 
 func (s Store) submitDiscussionTextWithUpdates(ctx context.Context, text, id string, send *discussionSend) error {
 	var received func()
 	var observe func(codex.TurnUpdate)
+	var main *mainChat
 	if send != nil {
 		received = func() { close(send.received) }
 		observe = send.update
+		main = send.main
 	}
 	var err error
 	if strings.ContainsRune(text, '\n') {
-		_, err = s.discussMessageWithUpdates(ctx, text, false, id, received, observe)
+		_, err = s.discussMessageWithUpdates(ctx, text, false, id, received, observe, main)
 		return err
 	}
 	head, rest, _ := strings.Cut(strings.TrimSpace(text), " ")
@@ -547,7 +554,8 @@ func (s Store) submitDiscussionTextWithUpdates(ctx context.Context, text, id str
 			err = s.acceptDiscussionCommand(issue, fields[1], id)
 		}
 	case "/plan":
-		_, err = s.discussMessageWithUpdates(ctx, rest, true, id, received, observe)
+		main.close()
+		_, err = s.discussMessageWithUpdates(ctx, rest, true, id, received, observe, nil)
 	case "/comment":
 		number, parts, ok := strings.Cut(rest, " ")
 		task, message, hasMessage := strings.Cut(parts, " ")
@@ -568,8 +576,10 @@ func (s Store) submitDiscussionTextWithUpdates(ctx context.Context, text, id str
 	case "/main":
 		err = s.switchMainDiscussionCommand(strings.TrimSpace(rest), id)
 	default:
-		_, err = s.discussMessageWithUpdates(ctx, text, false, id, received, observe)
+		_, err = s.discussMessageWithUpdates(ctx, text, false, id, received, observe, main)
+		return err
 	}
+	main.close()
 	return err
 }
 
@@ -580,7 +590,11 @@ func (s Store) rows(st State, issue *Issue, page int) []row {
 		items = append(items, row{label: "Talk to " + st.Config.Main})
 		for n := len(st.Discussion) - 1; n >= 0; n-- {
 			d := st.Discussion[n]
-			items = append(items, row{label: d.Role + "  " + strings.SplitN(d.Text, "\n", 2)[0], detail: d.Text})
+			role := d.Role
+			if d.ReplyPending {
+				role += " · reply needs check"
+			}
+			items = append(items, row{label: role + "  " + strings.SplitN(d.Text, "\n", 2)[0], detail: d.Text})
 		}
 	case 1:
 		for n := len(st.Issues) - 1; n >= 0; n-- {

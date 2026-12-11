@@ -64,15 +64,25 @@ func callAgentWithUpdates(ctx context.Context, profile Agent, req request, obser
 	return h.Run(ctx, req, observe)
 }
 
-func (h localHarness) Run(parent context.Context, req request, observe func(codex.TurnUpdate)) (reply, error) {
-	ctx, cancel := context.WithTimeout(parent, 8*time.Minute)
-	defer cancel()
+const agentTurnTimeout = 8 * time.Minute
+
+func agentRequestBytes(req request) ([]byte, error) {
 	body, err := json.Marshal(req)
 	if err != nil {
-		return reply{}, err
+		return nil, err
 	}
 	if len(body) > maxResponse {
-		return reply{}, errors.New("selected Agent context exceeds 2 MiB")
+		return nil, errors.New("selected Agent context exceeds 2 MiB")
+	}
+	return body, nil
+}
+
+func (h localHarness) Run(parent context.Context, req request, observe func(codex.TurnUpdate)) (reply, error) {
+	ctx, cancel := context.WithTimeout(parent, agentTurnTimeout)
+	defer cancel()
+	body, err := agentRequestBytes(req)
+	if err != nil {
+		return reply{}, err
 	}
 	dir, err := os.MkdirTemp("", "bean-agent-call-")
 	if err != nil {
@@ -113,25 +123,30 @@ func (h localHarness) ListModels(parent context.Context) (string, error) {
 	return strings.TrimRight(catalog, "\n"), nil
 }
 
-func runCodex(ctx context.Context, profile Agent, dir string, req request, body []byte, observe func(codex.TurnUpdate)) (reply, error) {
+func openWorkspaceCodex(ctx context.Context, profile Agent, dir string, req request) (*codex.Session, error) {
 	canary := filepath.Join(dir, "unselected")
 	if err := os.WriteFile(canary, []byte("outside selection\n"), fileMode); err != nil {
-		return reply{}, err
+		return nil, err
 	}
-	s, err := codex.Open(ctx, codex.Options{Role: req.Role, Canary: canary, Executable: profile.Command,
+	return codex.Open(ctx, codex.Options{Role: req.Role, Canary: canary, Executable: profile.Command,
 		Model: profile.Model, Instructions: req.Instructions, Tools: []codex.Tool{}})
+}
+
+func denyWorkspaceTool(context.Context, string, json.RawMessage) (any, error) {
+	return nil, errors.New("tool is outside this session's grant")
+}
+
+func runCodex(ctx context.Context, profile Agent, dir string, req request, body []byte, observe func(codex.TurnUpdate)) (reply, error) {
+	s, err := openWorkspaceCodex(ctx, profile, dir, req)
 	if err != nil {
 		return reply{}, err
 	}
 	defer s.Close()
-	handle := func(context.Context, string, json.RawMessage) (any, error) {
-		return nil, errors.New("tool is outside this session's grant")
-	}
 	if req.issueInbox != nil {
-		answer, err := s.TurnWithInbox(ctx, string(body), handle, req.issueInbox)
+		answer, err := s.TurnWithInbox(ctx, string(body), denyWorkspaceTool, req.issueInbox)
 		return reply{Session: s.ID, Text: answer}, err
 	}
-	answer, err := s.TurnWithUpdates(ctx, string(body), handle, observe)
+	answer, err := s.TurnWithUpdates(ctx, string(body), denyWorkspaceTool, observe)
 	return reply{Session: s.ID, Text: answer}, err
 }
 

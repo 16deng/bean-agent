@@ -83,10 +83,12 @@ type Session struct {
 	in                            io.WriteCloser
 	enc                           *json.Encoder
 	rx                            chan packet
+	ended                         chan struct{}
 	pending                       []packet
 	seq                           int
 	scratch                       string
 	stop                          context.CancelFunc
+	launch                        launchBinding
 }
 type Options struct {
 	Role, Instructions, Canary string
@@ -96,13 +98,17 @@ type Options struct {
 	Model                      string
 }
 
-func (s *Session) Close() {
+func (s *Session) stopTransport() {
 	if s.stop != nil {
 		s.stop()
 	}
 	if s.in != nil {
 		_ = s.in.Close()
 	}
+}
+
+func (s *Session) Close() {
+	s.stopTransport()
 	if s.cmd != nil && s.cmd.Process != nil {
 		_ = s.cmd.Wait()
 	}
@@ -110,43 +116,79 @@ func (s *Session) Close() {
 		_ = os.RemoveAll(s.scratch)
 	} // Fresh private MkdirTemp directory only.
 }
-func Open(ctx context.Context, o Options) (s *Session, err error) {
-	if runtime.GOOS != "linux" {
-		return nil, errors.New("this Codex isolation configuration is verified only on Linux")
-	}
-	cli := o.Executable
+
+type launchBinding struct {
+	cli, auth         string
+	cliInfo, authInfo os.FileInfo
+}
+
+func resolveLaunch(cli string) (launchBinding, error) {
 	if cli == "" {
 		cli = "codex"
 	}
-	cli, err = exec.LookPath(cli)
+	cli, err := exec.LookPath(cli)
 	if err != nil {
-		return nil, err
+		return launchBinding{}, err
 	}
 	cli, err = filepath.EvalSymlinks(cli)
 	if err != nil {
-		return nil, err
+		return launchBinding{}, err
 	}
 	cli, err = filepath.Abs(cli)
 	if err != nil {
-		return nil, err
+		return launchBinding{}, err
 	}
-	if o.Canary == "" || !filepath.IsAbs(o.Canary) {
-		return nil, errors.New("a known, unselected synthetic test file is required for the access check")
-	}
-	if info, e := os.Lstat(o.Canary); e != nil || !info.Mode().IsRegular() {
-		return nil, errors.New("unselected test file is missing")
+	cliInfo, err := os.Stat(cli)
+	if err != nil {
+		return launchBinding{}, err
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return nil, err
+		return launchBinding{}, err
 	}
 	login := os.Getenv("CODEX_HOME")
 	if login == "" {
 		login = filepath.Join(home, ".codex")
 	}
 	auth := filepath.Join(login, "auth.json")
-	if st, e := os.Stat(auth); e != nil || !st.Mode().IsRegular() {
-		return nil, errors.New("log in with the Codex CLI on this Linux account first")
+	authInfo, err := os.Stat(auth)
+	if err != nil || !authInfo.Mode().IsRegular() {
+		return launchBinding{}, errors.New("log in with the Codex CLI on this Linux account first")
+	}
+	return launchBinding{cli: cli, auth: auth, cliInfo: cliInfo, authInfo: authInfo}, nil
+}
+
+// CanContinue checks the live transport and local launch identity without
+// reading credentials or making a protocol request.
+func (s *Session) CanContinue(executable string) bool {
+	select {
+	case <-s.ended:
+		return false
+	default:
+	}
+	current, err := resolveLaunch(executable)
+	unchanged := func(previous, current os.FileInfo) bool {
+		return os.SameFile(previous, current) && previous.Size() == current.Size() &&
+			previous.Mode() == current.Mode() && previous.ModTime().Equal(current.ModTime())
+	}
+	return err == nil && current.cli == s.launch.cli && current.auth == s.launch.auth &&
+		unchanged(s.launch.cliInfo, current.cliInfo) && unchanged(s.launch.authInfo, current.authInfo)
+}
+
+func Open(ctx context.Context, o Options) (s *Session, err error) {
+	if runtime.GOOS != "linux" {
+		return nil, errors.New("this Codex isolation configuration is verified only on Linux")
+	}
+	launch, err := resolveLaunch(o.Executable)
+	if err != nil {
+		return nil, err
+	}
+	cli, auth := launch.cli, launch.auth
+	if o.Canary == "" || !filepath.IsAbs(o.Canary) {
+		return nil, errors.New("a known, unselected synthetic test file is required for the access check")
+	}
+	if info, e := os.Lstat(o.Canary); e != nil || !info.Mode().IsRegular() {
+		return nil, errors.New("unselected test file is missing")
 	}
 	cache, err := os.UserCacheDir()
 	if err != nil {
@@ -161,7 +203,8 @@ func Open(ctx context.Context, o Options) (s *Session, err error) {
 		return nil, err
 	}
 	run, end := context.WithCancel(ctx)
-	sess := &Session{Role: o.Role, scratch: dir, Dir: filepath.Join(dir, "work"), rx: make(chan packet, 64), stop: end}
+	sess := &Session{Role: o.Role, scratch: dir, Dir: filepath.Join(dir, "work"),
+		rx: make(chan packet, 64), ended: make(chan struct{}), stop: end, launch: launch}
 	defer func() {
 		if err != nil {
 			sess.Close()
@@ -253,6 +296,7 @@ func Open(ctx context.Context, o Options) (s *Session, err error) {
 		return nil, e
 	}
 	go func() {
+		defer close(sess.ended)
 		defer close(sess.rx)
 		scan := bufio.NewScanner(stdout)
 		scan.Buffer(make([]byte, 16384), 2<<20)
@@ -349,6 +393,15 @@ func (s *Session) TurnWithInbox(ctx context.Context, text string, handle Handler
 }
 
 func (s *Session) runTurn(ctx context.Context, text string, handle Handler, observe func(TurnUpdate), inbox TurnInbox) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if s.stop != nil {
+		// A retained server can outlive a turn. Cancellation must also unblock
+		// a write to a child that is no longer reading its input pipe.
+		stop := context.AfterFunc(ctx, s.stopTransport)
+		defer stop()
+	}
 	result, e := s.call(ctx, "turn/start", map[string]any{"threadId": s.ID, "input": []any{map[string]string{"type": "text", "text": text}}, "environments": []any{}})
 	if e != nil {
 		return "", e

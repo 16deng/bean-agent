@@ -75,11 +75,12 @@ type Plan struct {
 }
 
 type Discussion struct {
-	Role      string    `json:"role"`
-	Text      string    `json:"text"`
-	At        time.Time `json:"at"`
-	Session   string    `json:"session,omitempty"`
-	MessageID string    `json:"message_id,omitempty"`
+	Role         string    `json:"role"`
+	Text         string    `json:"text"`
+	At           time.Time `json:"at"`
+	Session      string    `json:"session,omitempty"`
+	MessageID    string    `json:"message_id,omitempty"`
+	ReplyPending bool      `json:"reply_pending,omitempty"`
 }
 
 type Comment struct {

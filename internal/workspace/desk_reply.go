@@ -21,6 +21,7 @@ type discussionSendResult struct {
 type discussionSend struct {
 	received chan struct{}
 	finished chan discussionSendResult
+	main     *mainChat
 
 	mu     sync.Mutex
 	itemID string
@@ -29,11 +30,11 @@ type discussionSend struct {
 	done   bool
 }
 
-func (s Store) startDiscussionDraft(ctx context.Context, composer *discussionComposer) (*discussionSend, error) {
+func (s Store) startDiscussionDraft(ctx context.Context, composer *discussionComposer, main *mainChat) (*discussionSend, error) {
 	if err := composer.prepareSend(); err != nil {
 		return nil, err
 	}
-	send := &discussionSend{received: make(chan struct{}), finished: make(chan discussionSendResult, 1)}
+	send := &discussionSend{received: make(chan struct{}), finished: make(chan discussionSendResult, 1), main: main}
 	message := composer.draft
 	go func() {
 		err := s.submitDiscussionTextWithUpdates(ctx, message.Text, message.MessageID, send)

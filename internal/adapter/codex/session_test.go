@@ -126,6 +126,33 @@ func TestSteerTurnTimesOutOnBlockedWrite(t *testing.T) {
 	}
 }
 
+func TestTurnTimeoutStopsRetainedTransport(t *testing.T) {
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	defer write.Close()
+	native, stop := context.WithCancel(t.Context())
+	defer stop()
+	s := &Session{ID: "thread", in: write, enc: json.NewEncoder(write), stop: stop}
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, err := s.TurnWithUpdates(ctx, strings.Repeat("x", 128<<10), nil, nil)
+		result <- err
+	}()
+	select {
+	case err := <-result:
+		if err == nil || native.Err() == nil {
+			t.Fatalf("turn error = %v, retained transport error = %v", err, native.Err())
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the retained transport blocked past the turn deadline")
+	}
+}
+
 func TestNativeReadOnlyTool(t *testing.T) {
 	if os.Getenv("BEAN_TEST_CODEX") != "1" {
 		t.Skip("opt in with BEAN_TEST_CODEX=1 to call one real model on synthetic data")
