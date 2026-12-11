@@ -26,7 +26,7 @@ func serveMCPBridge(c client.Client) error {
 		done = make(chan struct{})
 		go func() {
 			defer close(done)
-			followlocal.Attach(ctx, socket, c.Token)
+			_ = followlocal.Attach(ctx, socket, c.Token)
 		}()
 	})
 }

@@ -13,4 +13,6 @@ func Listen(context.Context, string, *postgres.Store, *postgres.FollowObserver, 
 	return nil, errors.New("BEAN_FOLLOW_SOCKET requires Linux peer credentials")
 }
 
-func Attach(context.Context, string, string) {}
+func Attach(context.Context, string, string) error {
+	return errors.New("BEAN_FOLLOW_SOCKET requires Linux peer credentials")
+}

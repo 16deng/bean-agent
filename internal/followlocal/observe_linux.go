@@ -4,10 +4,10 @@
 package followlocal
 
 import (
-	"bufio"
-	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"io"
 	"net"
@@ -22,7 +22,6 @@ import (
 
 const (
 	maxCredentialBytes = 1024
-	challengeBytes     = 16
 	probeInterval      = time.Second
 	probeTimeout       = 2 * time.Second
 )
@@ -79,10 +78,10 @@ func peerPID(c *net.UnixConn) (int, bool) {
 	return int(cred.Pid), true
 }
 
-func resolveMain(ctx context.Context, db *postgres.Store, bootstrap, digest string) (domain.Coordinator, error) {
+func resolveMain(ctx context.Context, db *postgres.Store, bootstrap string) (domain.Coordinator, string, error) {
 	bounded, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
-	return db.MainForLocalObservation(bounded, bootstrap, digest)
+	return db.LocalObservationMain(bounded, bootstrap)
 }
 
 func observe(ctx context.Context, conn *net.UnixConn, db *postgres.Store, observer *postgres.FollowObserver, bootstrap string) {
@@ -90,16 +89,10 @@ func observe(ctx context.Context, conn *net.UnixConn, db *postgres.Store, observ
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 	pid, ok := peerPID(conn)
-	if !ok || conn.SetReadDeadline(time.Now().Add(probeTimeout)) != nil {
+	if !ok {
 		return
 	}
-	input := bufio.NewReaderSize(conn, maxCredentialBytes+1)
-	credential, err := input.ReadSlice('\n')
-	if err != nil || len(credential) < 33 {
-		return
-	}
-	digest := domain.Hash(credential[:len(credential)-1])
-	main, err := resolveMain(ctx, db, bootstrap, digest)
+	main, key, err := resolveMain(ctx, db, bootstrap)
 	if err != nil {
 		return
 	}
@@ -108,21 +101,11 @@ func observe(ctx context.Context, conn *net.UnixConn, db *postgres.Store, observ
 	defer tick.Stop()
 	for ctx.Err() == nil {
 		stamp := time.Now()
-		var challenge, answer [challengeBytes]byte
-		if conn.SetDeadline(stamp.Add(probeTimeout)) != nil || ctx.Err() != nil {
+		if conn.SetDeadline(stamp.Add(probeTimeout)) != nil || !authenticateBridge(conn, key, pid, os.Getpid()) {
 			return
 		}
-		if _, err = rand.Read(challenge[:]); err != nil {
-			return
-		}
-		if _, err = conn.Write(challenge[:]); err != nil {
-			return
-		}
-		if _, err = io.ReadFull(input, answer[:]); err != nil || !bytes.Equal(challenge[:], answer[:]) {
-			return
-		}
-		current, err := resolveMain(ctx, db, bootstrap, digest)
-		if err != nil || current != main || time.Since(stamp) > probeTimeout {
+		current, activeKey, err := resolveMain(ctx, db, bootstrap)
+		if err != nil || current != main || activeKey != key || time.Since(stamp) > probeTimeout {
 			return
 		}
 		observer.PublishConnection(main, pid, stamp)
@@ -134,37 +117,58 @@ func observe(ctx context.Context, conn *net.UnixConn, db *postgres.Store, observ
 	}
 }
 
+func authenticateBridge(conn io.ReadWriter, key string, bridgePID, controlPID int) bool {
+	var bridgeNonce [challengeBytes]byte
+	if _, err := io.ReadFull(conn, bridgeNonce[:]); err != nil {
+		return false
+	}
+	var frame [challengeBytes + sha256.Size]byte
+	controlNonce := frame[:challengeBytes]
+	if _, err := rand.Read(controlNonce); err != nil {
+		return false
+	}
+	copy(frame[challengeBytes:], localProof(key, "control", bridgePID, controlPID, bridgeNonce[:], controlNonce))
+	if _, err := conn.Write(frame[:]); err != nil {
+		return false
+	}
+	var answer [sha256.Size]byte
+	if _, err := io.ReadFull(conn, answer[:]); err != nil {
+		return false
+	}
+	return hmac.Equal(answer[:], localProof(key, "bridge", bridgePID, controlPID, bridgeNonce[:], controlNonce))
+}
+
 // Attach runs for the lifetime of the initialized bridge. A lost connection
 // requires a new bridge initialization to attach again.
-func Attach(ctx context.Context, socket, token string) {
+func Attach(ctx context.Context, socket, token string) error {
 	if !validSocket(socket) || len(token) < 32 || len(token) > maxCredentialBytes || strings.ContainsAny(token, "\r\n") {
-		return
+		return domain.Invalid
 	}
 	dialer := net.Dialer{Timeout: probeTimeout}
 	raw, err := dialer.DialContext(ctx, "unix", socket)
 	if err != nil {
-		return
+		return err
 	}
 	conn := raw.(*net.UnixConn)
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
-	if _, ok := peerPID(conn); !ok || conn.SetWriteDeadline(time.Now().Add(probeTimeout)) != nil {
-		return
+	controlPID, ok := peerPID(conn)
+	if !ok {
+		return domain.Denied
 	}
-	if _, err = io.WriteString(conn, token+"\n"); err != nil {
-		return
-	}
+	key := domain.Hash([]byte(token))
 	for ctx.Err() == nil {
-		var challenge [challengeBytes]byte
-		if conn.SetDeadline(time.Now().Add(domain.FollowObservationMaxAge)) != nil {
-			return
+		var bridgeNonce [challengeBytes]byte
+		if err = conn.SetDeadline(time.Now().Add(domain.FollowObservationMaxAge)); err != nil {
+			return err
 		}
-		if _, err = io.ReadFull(conn, challenge[:]); err != nil {
-			return
+		if _, err = rand.Read(bridgeNonce[:]); err != nil {
+			return err
 		}
-		if _, err = conn.Write(challenge[:]); err != nil {
-			return
+		if err = authenticateControl(conn, key, os.Getpid(), controlPID, bridgeNonce[:]); err != nil {
+			return err
 		}
 	}
+	return ctx.Err()
 }

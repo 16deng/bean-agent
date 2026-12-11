@@ -16,15 +16,16 @@ sh scripts/test-postgres.sh go test -race -count=1 -v -run '^TestFiniteFollowPos
 
 ## Observe the local main bridge
 
-On Linux, set the same `BEAN_FOLLOW_SOCKET` in `bean serve` and the local `bean mcp` process. Use a dedicated abstract Unix socket name such as `@bean-follow-ledger`. Set the bridge's normal `BEAN_TOKEN` to the current main credential from an owner-recorded handoff. After MCP initialization, the bridge answers short challenges over the socket. Both ends verify that the peer runs as the same Unix user. The service takes the peer PID from the kernel and resolves the persisted main term itself.
+On Linux, set the same `BEAN_FOLLOW_SOCKET` in `bean serve` and the local `bean mcp` process. Use a dedicated abstract Unix socket name such as `@bean-follow-ledger`. Set the bridge's normal `BEAN_TOKEN` to the current main credential from an owner-recorded handoff. After writing a successful MCP `initialize` response, the bridge starts local probes. Both peers require the same Unix user. They prove possession of the term credential with HMAC-SHA256 over both challenges and kernel PIDs, using separate control and bridge proof labels. Only challenges and these connection-bound proofs travel on the socket. The service takes the peer PID from the kernel and resolves the persisted main term itself.
 
-Run `bean follow-presence` as owner or current main. `connected` includes the current term, `local-runtime-socket`, the peer PID, and an observation timestamp. A missing, expired, or old-term connection returns `unavailable`. Observations live in memory. A closed MCP stream, missed challenge, control restart, or handoff retires the previous observation. Restart the bridge to attach to the running service after a disconnect or restart.
+Run `bean follow-presence` as owner or current main. `connected` means a local peer recently proved possession of the current term credential. The response includes that term, `local-runtime-socket`, the peer PID, and an observation timestamp. A missing, expired, or old-term connection returns `unavailable`. Observations live in memory. A closed MCP stream, missed challenge, control restart, or handoff retires the previous observation. Restart the bridge to attach to the running service after a disconnect or restart.
 
 The connection reports unknown activity. A ready handshake or living process supplies connection evidence. Idle state, queued input, and human takeover require signals from the terminal lifecycle before production can issue a fresh follow receipt. This local source keeps the verification gate closed while those signals are unknown. An existing receipt can still be replayed by the authorized current main. Observation age is bounded by elapsed time and checked against wall time, so a wall-clock rollback cannot revive an expired sample.
 
 ```sh
 sh scripts/test-postgres.sh go test -race -count=1 -v -run '^(TestProductionFollowPresenceCLI|TestFiniteFollowPostgres)$' ./cmd/bean
 go test -race -count=1 -v -run '^TestFollowObservationClockChanges$' ./internal/store/postgres
+go test -race -count=1 -v ./internal/followlocal
 ```
 
 The local test runs the production service and real CLI with PostgreSQL, and uses a fixed report worker. The clock test supplies simulated times. Real-model activity and automatic dispatch have their own acceptance paths.

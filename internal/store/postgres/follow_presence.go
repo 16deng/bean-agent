@@ -2,7 +2,6 @@ package postgres
 
 import (
 	"context"
-	"crypto/subtle"
 	"time"
 
 	"github.com/16deng/bean-agent/internal/domain"
@@ -17,17 +16,17 @@ func (o *FollowObserver) PublishConnection(main domain.Coordinator, pid int, cha
 	o.acquired, o.peerPID = challengedAt, pid
 }
 
-// MainForLocalObservation resolves a persisted term from the separate local
-// connection. The producer supplies a credential, never a term or activity.
-func (s *Store) MainForLocalObservation(ctx context.Context, bootstrap, presented string) (domain.Coordinator, error) {
+// LocalObservationMain resolves the persisted term and its proof key for the
+// control's local challenge. Neither value comes from the peer.
+func (s *Store) LocalObservationMain(ctx context.Context, bootstrap string) (domain.Coordinator, string, error) {
 	main, active, seeded, err := currentMain(ctx, s.Pool, bootstrap)
 	if err != nil {
-		return domain.Coordinator{}, err
+		return domain.Coordinator{}, "", err
 	}
-	if !seeded || subtle.ConstantTimeCompare([]byte(presented), []byte(active)) != 1 {
-		return domain.Coordinator{}, domain.Denied
+	if !seeded || !domain.ValidDigest(active) {
+		return domain.Coordinator{}, "", domain.Denied
 	}
-	return main, nil
+	return main, active, nil
 }
 
 func (s *Store) FollowPresence(ctx context.Context, bootstrap string, observer *FollowObserver) (domain.MainPresence, error) {

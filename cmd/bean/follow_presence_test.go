@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"os/exec"
 	"strings"
@@ -20,6 +19,7 @@ import (
 
 	"github.com/16deng/bean-agent/internal/client"
 	"github.com/16deng/bean-agent/internal/domain"
+	"github.com/16deng/bean-agent/internal/followlocal"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -53,10 +53,10 @@ func TestProductionFollowPresenceCLI(t *testing.T) {
 		return client.Client{Addr: f.addr, Token: token}
 	}
 	waitPresence(t, ctx, owner, 1, 0)
-	assertLocalAttachRefused(t, socket, f.main) // Bootstrap term has no persisted authority.
+	assertLocalAttachRefused(t, socket, f.main, false) // Bootstrap term has no persisted authority.
 	main := handoff(1, "local-main", rand.Text()+rand.Text())
 	f.call(f.worker, "scope_denied", "follow-presence")
-	assertLocalAttachRefused(t, socket, f.worker)
+	assertLocalAttachRefused(t, socket, f.worker, true)
 	call(owner, "PUT", "/v1/threads/ledger/native-sessions/native-"+strings.Repeat("a", 64),
 		domain.NativeObservation{Kind: "ready", PID: os.Getpid(), CLI: "synthetic"}, nil)
 	waitPresence(t, ctx, main, 2, 0)
@@ -154,22 +154,13 @@ func TestProductionFollowPresenceCLI(t *testing.T) {
 		firstView.PID, firstView.Main.Epoch, lastView.PID, lastView.Main.Epoch, delivery["candidate_sha256"])
 }
 
-func assertLocalAttachRefused(t *testing.T, socket, token string) {
+func assertLocalAttachRefused(t *testing.T, socket, token string, hasTerm bool) {
 	t.Helper()
-	c, err := net.DialTimeout("unix", socket, 3*time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
-	if err = c.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = fmt.Fprintln(c, token); err != nil {
-		t.Fatal(err)
-	}
-	var b [1]byte
-	if _, err = c.Read(b[:]); !errors.Is(err, io.EOF) {
-		t.Fatal("unauthorized or unpersisted main received a challenge", err)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	err := followlocal.Attach(ctx, socket, token)
+	if ctx.Err() != nil || err == nil || (hasTerm && !errors.Is(err, domain.Denied)) {
+		t.Fatal("unauthorized or unpersisted main completed local authentication", err)
 	}
 }
 
