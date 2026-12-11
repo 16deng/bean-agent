@@ -75,10 +75,11 @@ type Plan struct {
 }
 
 type Discussion struct {
-	Role    string    `json:"role"`
-	Text    string    `json:"text"`
-	At      time.Time `json:"at"`
-	Session string    `json:"session,omitempty"`
+	Role      string    `json:"role"`
+	Text      string    `json:"text"`
+	At        time.Time `json:"at"`
+	Session   string    `json:"session,omitempty"`
+	MessageID string    `json:"message_id,omitempty"`
 }
 
 type Comment struct {
@@ -193,11 +194,12 @@ type Issue struct {
 }
 
 type State struct {
-	Version    int          `json:"version"`
-	Repository string       `json:"repository"`
-	Config     Config       `json:"config"`
-	Discussion []Discussion `json:"discussion,omitempty"`
-	Issues     []Issue      `json:"issues,omitempty"`
+	Version            int          `json:"version"`
+	Repository         string       `json:"repository"`
+	Config             Config       `json:"config"`
+	Discussion         []Discussion `json:"discussion,omitempty"`
+	Issues             []Issue      `json:"issues,omitempty"`
+	DiscussionCommands []string     `json:"discussion_commands,omitempty"`
 }
 
 func digest(value any) string {

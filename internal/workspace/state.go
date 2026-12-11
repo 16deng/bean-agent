@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -92,6 +93,11 @@ func (s Store) read() (State, error) {
 }
 
 func (s Store) update(edit func(*State) error) error {
+	return s.updateDiscussionCommand("", edit)
+}
+
+// Keep the local sender's receipt in the same durable state as the command.
+func (s Store) updateDiscussionCommand(id string, edit func(*State) error) error {
 	unlock, err := lock(filepath.Join(s.Dir, "state.lock"), false)
 	if err != nil {
 		return err
@@ -101,8 +107,14 @@ func (s Store) update(edit func(*State) error) error {
 	if err != nil {
 		return err
 	}
+	if state.receivedDiscussion(id) {
+		return errDiscussionAlreadyReceived
+	}
 	if err = edit(&state); err != nil {
 		return err
+	}
+	if id != "" {
+		state.DiscussionCommands = append(state.DiscussionCommands, id)
 	}
 	return atomicJSON(s.Dir, s.statePath(), state)
 }
@@ -163,6 +175,18 @@ func (state *State) addDiscussion(role, value, session string) {
 	state.Discussion = append(state.Discussion, Discussion{Role: role, Text: value, At: time.Now().UTC(), Session: session})
 }
 
+func (state *State) receivedDiscussion(id string) bool {
+	if id == "" {
+		return false
+	}
+	for n := len(state.Discussion) - 1; n >= 0; n-- {
+		if state.Discussion[n].MessageID == id && state.Discussion[n].Role == "user" {
+			return true
+		}
+	}
+	return slices.Contains(state.DiscussionCommands, id)
+}
+
 func (s Store) putPlan(prior *State, base string, proposal Proposal, planner string) (Issue, error) {
 	var result Issue
 	err := s.update(func(state *State) error {
@@ -184,7 +208,11 @@ func (s Store) putPlan(prior *State, base string, proposal Proposal, planner str
 }
 
 func (s Store) approve(ctx context.Context, sha string) error {
-	return s.update(func(state *State) error {
+	return s.approveDiscussionCommand(ctx, sha, "")
+}
+
+func (s Store) approveDiscussionCommand(ctx context.Context, sha, id string) error {
+	return s.updateDiscussionCommand(id, func(state *State) error {
 		issue, err := state.current()
 		if err != nil {
 			return err
@@ -242,8 +270,12 @@ func (s Store) candidate(i *Issue, ticket string, attempt int, expected string) 
 }
 
 func (s Store) accept(id int, sha string) error {
-	return s.update(func(state *State) error {
-		i, err := state.issue(id)
+	return s.acceptDiscussionCommand(id, sha, "")
+}
+
+func (s Store) acceptDiscussionCommand(issue int, sha, id string) error {
+	return s.updateDiscussionCommand(id, func(state *State) error {
+		i, err := state.issue(issue)
 		if err != nil {
 			return err
 		}
@@ -263,10 +295,14 @@ func (s Store) accept(id int, sha string) error {
 }
 
 func (s Store) comment(issue int, ticket, body string) error {
+	return s.commentDiscussionCommand(issue, ticket, body, "")
+}
+
+func (s Store) commentDiscussionCommand(issue int, ticket, body, id string) error {
 	if strings.TrimSpace(body) == "" || len(body) > 8192 {
 		return errors.New("enter a comment of at most 8192 bytes")
 	}
-	return s.update(func(state *State) error {
+	return s.updateDiscussionCommand(id, func(state *State) error {
 		i, err := state.issue(issue)
 		if err != nil {
 			return err

@@ -198,7 +198,11 @@ func Command(args []string, input *os.File, output, diagnostics io.Writer) error
 }
 
 func (s Store) switchMain(agent string) error {
-	return s.update(func(st *State) error {
+	return s.switchMainDiscussionCommand(agent, "")
+}
+
+func (s Store) switchMainDiscussionCommand(agent, id string) error {
+	return s.updateDiscussionCommand(id, func(st *State) error {
 		if _, ok := st.Config.Agents[agent]; !ok {
 			return errors.New("unknown main Agent")
 		}
