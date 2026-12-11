@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/16deng/bean-agent/internal/client"
@@ -59,6 +60,52 @@ func plan(t *testing.T, f *fixture, versioned bool) string {
 	f.call(f.owner, "", "approve", "1", h)
 	return h
 }
+
+func TestVersionedReportApprovalBeforeDispatch(t *testing.T) {
+	f := titleProject(t)
+	draft := f.call(f.main, "", "draft", "三月账本导出", "main", "version")
+	spec := domain.Spec{Path: domain.Report, Operation: domain.FirstLine, Title: "三月账本导出", Acceptor: "main", Output: domain.VersionPath}
+	digest := spec.Digest()
+	shown := f.call(f.owner, "", "show", "1")
+	var shownSpec domain.Spec
+	wireSpec, err := json.Marshal(shown["spec"])
+	if err != nil || json.Unmarshal(wireSpec, &shownSpec) != nil || shownSpec != spec || shown["sha256"] != digest || shown["revision"] != 1.0 || !reflect.DeepEqual(draft, shown) {
+		t.Fatalf("owner did not see the exact versioned draft: %v", shown)
+	}
+	checkNoRun := func(approvals, comments float64) {
+		t.Helper()
+		status := f.call(f.main, "", "status")
+		if status["run_count"] != 0.0 || status["approval_count"] != approvals || status["comment_count"] != comments {
+			t.Fatalf("unexpected discussion state: %v", status)
+		}
+		fileIs(t, f.root, domain.Report, before)
+		if _, err := os.Lstat(filepath.Join(f.root, domain.VersionFile(1))); !os.IsNotExist(err) {
+			t.Fatalf("unexpected versioned delivery: %v", err)
+		}
+	}
+	f.call(f.main, "plan_not_approved", "delegate", "1", digest)
+	checkNoRun(0, 0)
+	f.call(f.owner, "", "comment", "同意")
+	f.call(f.main, "plan_not_approved", "delegate", "1", digest)
+	f.call(f.main, "scope_denied", "approve", "1", digest)
+	f.call(f.owner, "stale_revision", "approve", "1", strings.Repeat("0", 64))
+	checkNoRun(0, 1)
+
+	approved := f.call(f.owner, "", "approve", "1", digest)
+	if approved["approved_by"] != "owner" || approved["approved_at"] == nil || approved["active"] != true {
+		t.Fatalf("missing approval receipt: %v", approved)
+	}
+	f.stop()
+	f.start()
+	second := f.call(f.main, "", "draft", "四月账本导出", "main", "version")
+	f.call(f.main, "plan_not_approved", "delegate", "2", second["sha256"].(string))
+	if reopened := f.call(f.owner, "", "show", "1"); !reflect.DeepEqual(approved, reopened) {
+		t.Fatalf("approval changed after reopening: %v", reopened)
+	}
+	checkNoRun(1, 1)
+	t.Logf("synthetic fixture owner: revision=1 plan=%s approver=%s approved_at=%s report_before_after=%s run_count=0", digest, approved["approved_by"], approved["approved_at"], domain.Hash([]byte(before)))
+}
+
 func TestTwoFixturePrograms(t *testing.T) {
 	f := titleProject(t)
 	h := plan(t, f, true)
