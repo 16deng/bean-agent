@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"reflect"
 	"strings"
@@ -165,8 +166,88 @@ func TestRD02WorkflowReviewHTTP(t *testing.T) {
 		t.Fatalf("queueing a review must not permit sign-off: %v", err)
 	}
 
+	reviewerCode, err := owner.PairDevice(ctx, "independent-http-reviewer", 300)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reviewer, err := pairing.Redeem(ctx, reviewerCode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reviewDevice, err := client.NewDeviceClient(origin, reviewer.Ticket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assignReview := func(run domain.WorkflowReviewReceipt) domain.WorkflowReviewCompletion {
+		t.Helper()
+		exec(`UPDATE bean_v2_runs SET status='running',worker_device=$2,harness='fixture-review' WHERE run_id=$1`,
+			run.RunID, reviewer.Device+":"+reviewer.Generation)
+		return domain.WorkflowReviewCompletion{
+			ProjectID: projectID, PlanRevision: draft.Revision, PlanDigest: draft.Digest, IssueID: run.IssueID,
+			RunID: run.RunID, Attempt: run.Attempt, CompletionKey: "decision",
+			DeliveryID: run.TargetDeliveryID, DeliveryDigest: run.TargetDeliveryDigest, Verdict: "approved", Reason: "Reviewed the exact candidate.",
+		}
+	}
+	decision := assignReview(receipts[0])
+	decisionPath := fmt.Sprintf("/v2/projects/%s/runs/%s/attempts/%d/review-completion-requests/", projectID, decision.RunID, decision.Attempt)
+	for _, actor := range []client.Client{owner, main} {
+		if _, err := actor.Call(ctx, http.MethodPut, decisionPath+decision.CompletionKey, decision); !errors.Is(err, domain.Denied) {
+			t.Fatalf("human credential must be denied review completion: %v", err)
+		}
+	}
+	if _, err := device.CompleteWorkflowReview(ctx, decision); !errors.Is(err, domain.Denied) {
+		t.Fatalf("execute Device review: %v", err)
+	}
+	decisionBody, err := json.Marshal(decision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repeatedVerdict := append(bytes.Clone(decisionBody[:len(decisionBody)-1]), []byte(`,"verdict":"approved"}`)...)
+	for _, invalidCase := range []struct {
+		key  string
+		body []byte
+	}{
+		{key: "another-key", body: decisionBody},
+		{key: decision.CompletionKey, body: repeatedVerdict},
+	} {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPut, origin+decisionPath+invalidCase.key, bytes.NewReader(invalidCase.body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Device "+reviewer.Ticket)
+		req.Header.Set("Content-Type", "application/json")
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != http.StatusBadRequest {
+			t.Fatalf("ambiguous review completion got HTTP %d", res.StatusCode)
+		}
+	}
+	var count int
+	if err := conn.QueryRow(ctx, `SELECT count(*) FROM bean_v2_review_receipts`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("forbidden review completion wrote a receipt: %d (%v)", count, err)
+	}
+	applied, err := reviewDevice.CompleteWorkflowReview(ctx, decision)
+	if err != nil || applied.Archived || applied.Verdict != "approved" || applied.DeliveryDigest != first.DeliveryDigest {
+		t.Fatalf("independent review completion: %+v (%v)", applied, err)
+	}
+	if repeated, err := reviewDevice.CompleteWorkflowReview(ctx, decision); err != nil || repeated != applied {
+		t.Fatalf("independent review completion replay: %+v (%v)", repeated, err)
+	}
+	changedDecision := decision
+	changedDecision.Reason = "Changed decision evidence."
+	if _, err := reviewDevice.CompleteWorkflowReview(ctx, changedDecision); !errors.Is(err, domain.KeyConflict) {
+		t.Fatalf("changed review request: %v", err)
+	}
+	reviewed, err := owner.WorkflowDelivery(ctx, projectID, first.DeliveryID)
+	if err != nil || reviewed.IssueStatus != "awaiting_accept" || reviewed.ReviewVerdict == nil ||
+		*reviewed.ReviewVerdict != "approved" || reviewed.AcceptedAt != nil {
+		t.Fatalf("review completion changed the exact acceptance gate: %+v (%v)", reviewed, err)
+	}
+
 	const replacementRun = "fixture-rework"
-	exec(`UPDATE bean_v2_runs SET status='completed' WHERE run_id=$1`, receipts[0].RunID)
 	exec(`INSERT INTO bean_v2_runs (run_id,issue_id,attempt,kind,idempotency_key,request_payload_sha256,
 		worker_device,harness,status) VALUES ($1,$2,3,'execute',$1,$3,$4,'fixture','running')`,
 		replacementRun, execution.IssueID, draft.Digest, lifecycle)
@@ -185,7 +266,6 @@ func TestRD02WorkflowReviewHTTP(t *testing.T) {
 	if err != nil || review.Attempt != 4 || review.TargetDeliveryID != second.DeliveryID || review.TargetDeliveryDigest != second.DeliveryDigest {
 		t.Fatalf("replacement review: %+v (%v)", review, err)
 	}
-	var count int
 	var retainedState string
 	if err := conn.QueryRow(ctx, `SELECT count(*),min(i.status) FROM bean_v2_runs r
 		JOIN bean_v2_issues i USING(issue_id) WHERE i.issue_id=$1 AND r.kind='review'`, execution.IssueID).
@@ -193,6 +273,7 @@ func TestRD02WorkflowReviewHTTP(t *testing.T) {
 		t.Fatalf("two exact review attempts must retain the current review gate: %d, %s (%v)", count, retainedState, err)
 	}
 
+	lateDecision := assignReview(review)
 	spec.Goal = "New approved revision"
 	replacementPlan, err := main.DraftWorkflowPlan(ctx, projectID, spec)
 	if err != nil {
@@ -207,5 +288,16 @@ func TestRD02WorkflowReviewHTTP(t *testing.T) {
 	archivedReview, err := owner.DelegateWorkflowReview(ctx, projectID, next)
 	if err != nil || !reflect.DeepEqual(archivedReview, review) {
 		t.Fatalf("plan supersession changed an existing receipt: %+v (%v)", archivedReview, err)
+	}
+	late, err := reviewDevice.CompleteWorkflowReview(ctx, lateDecision)
+	if err != nil || !late.Archived || late.DeliveryID != second.DeliveryID {
+		t.Fatalf("superseded review evidence: %+v (%v)", late, err)
+	}
+	if repeated, err := reviewDevice.CompleteWorkflowReview(ctx, lateDecision); err != nil || repeated != late {
+		t.Fatalf("superseded review completion replay: %+v (%v)", repeated, err)
+	}
+	lateDelivery, err := owner.WorkflowDelivery(ctx, projectID, second.DeliveryID)
+	if err != nil || lateDelivery.ReviewVerdict != nil || lateDelivery.AcceptedAt != nil {
+		t.Fatalf("archived review changed the delivery decision: %+v (%v)", lateDelivery, err)
 	}
 }

@@ -32,3 +32,20 @@ func (h handler) completeWorkflowExecute(w http.ResponseWriter, r *http.Request,
 		return domain.CheckWorkflowWritePaths(scope, paths)
 	})
 }
+
+func (h handler) completeWorkflowReview(w http.ResponseWriter, r *http.Request, _ string) (any, error) {
+	ticket, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Device ")
+	if !ok {
+		return nil, domain.Denied
+	}
+	var completion domain.WorkflowReviewCompletion
+	// A bounded reason may expand when JSON escapes it.
+	if err := limitedInput(w, r, &completion, 64<<10); err != nil {
+		return nil, err
+	}
+	if completion.ProjectID != r.PathValue("project_id") || completion.RunID != r.PathValue("run_id") ||
+		strconv.Itoa(completion.Attempt) != r.PathValue("attempt") || completion.CompletionKey != r.PathValue("key") {
+		return nil, domain.Invalid
+	}
+	return h.store.CompleteWorkflowReview(r.Context(), ticket, completion)
+}

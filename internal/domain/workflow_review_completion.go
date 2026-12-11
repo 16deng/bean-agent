@@ -21,6 +21,20 @@ type WorkflowReviewCompletion struct {
 	Reason         string `json:"reason"`
 }
 
+func (c *WorkflowReviewCompletion) UnmarshalJSON(raw []byte) error {
+	var completion WorkflowReviewCompletion
+	if err := decodeWorkflowFields(raw, map[string]any{
+		"project_id": &completion.ProjectID, "plan_revision": &completion.PlanRevision, "plan_digest": &completion.PlanDigest,
+		"issue_id": &completion.IssueID, "run_id": &completion.RunID, "attempt": &completion.Attempt,
+		"completion_key": &completion.CompletionKey, "delivery_id": &completion.DeliveryID, "delivery_digest": &completion.DeliveryDigest,
+		"verdict": &completion.Verdict, "reason": &completion.Reason,
+	}); err != nil {
+		return err
+	}
+	*c = completion
+	return nil
+}
+
 func (c WorkflowReviewCompletion) Digest() (string, error) {
 	if !ValidProjectID(c.ProjectID) || c.PlanRevision < 1 || c.PlanRevision > math.MaxInt32 || !ValidDigest(c.PlanDigest) ||
 		!ValidRequestKey(c.IssueID) || !ValidRequestKey(c.RunID) || c.Attempt < 2 || c.Attempt > math.MaxInt32 ||
