@@ -85,7 +85,7 @@ def run(binary, root, columns, rows):
             send(b"\x1b[B")
             expect("\x1b[4;1H")
             confirm(expect, send, first)
-            send("n")
+            send(b"\x10n")
             expect("a Approve", hidden=(first["digest"][:16],))
             assert ledger.read_bytes() == original
 

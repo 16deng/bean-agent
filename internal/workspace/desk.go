@@ -265,7 +265,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 			if event.err != nil {
 				return event.err
 			}
-			if event.key.value == '\x10' && (acceptance == nil || acceptance.command == "") {
+			if event.key.value == '\x10' && (confirmation == nil || confirmation.command == "") {
 				if menuSelection < 0 {
 					menuSelection = 0
 				} else {
@@ -295,7 +295,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 							break
 						}
 					}
-					discussion, acceptance = nil, nil
+					discussion, confirmation = nil, nil
 					page, selected, offset, detail, notice = destination, 0, 0, "", ""
 					menuSelection = -1
 					if page == 0 {
