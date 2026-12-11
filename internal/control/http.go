@@ -47,6 +47,7 @@ func NewWithFollowObserver(s *postgres.Store, owner, main, worker string, host *
 	}
 	mux := http.NewServeMux()
 	h.registerProjectMarkdown(mux)
+	h.registerWorkNotes(mux)
 	mux.HandleFunc("POST /v1/pairings", h.auth(201, h.pairDevice))
 	mux.HandleFunc("POST /v1/pairings/redeem", h.redeemDevice)
 	mux.HandleFunc("POST /v1/devices/{id}/revoke", h.auth(200, h.revokeDevice))
