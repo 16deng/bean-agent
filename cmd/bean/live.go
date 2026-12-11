@@ -20,7 +20,7 @@ import (
 func liveCode(args []string, mainClient client.Client) error {
 	scripted := len(args) == 4 && args[3] == "--scripted"
 	if len(args) != 3 && !scripted {
-		return errors.New(usage)
+		return errors.New(clientUsage)
 	}
 	rev, e := postgres.Revision(args[1])
 	if e != nil {
