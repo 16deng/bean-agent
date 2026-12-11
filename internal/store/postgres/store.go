@@ -4,8 +4,6 @@ import (
 	"context"
 	"embed"
 	"errors"
-	"io/fs"
-	"path/filepath"
 	"strconv"
 
 	"github.com/16deng/bean-agent/internal/domain"
@@ -28,37 +26,7 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 	}
 	s := &Store{Pool: p}
 	err = pgx.BeginFunc(ctx, p, func(tx pgx.Tx) error {
-		// Serialize migration discovery and application across simultaneous starts.
-		if _, e := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(1760123401)"); e != nil {
-			return e
-		}
-		if _, e := tx.Exec(ctx, "CREATE TABLE IF NOT EXISTS bean_migrations (name text PRIMARY KEY)"); e != nil {
-			return e
-		}
-		files, e := fs.Glob(migrations, "*.sql")
-		if e != nil {
-			return e
-		}
-		for _, f := range files {
-			var done bool
-			if e = tx.QueryRow(ctx, "SELECT EXISTS (SELECT FROM bean_migrations WHERE name=$1)", filepath.Base(f)).Scan(&done); e != nil {
-				return e
-			}
-			if done {
-				continue
-			}
-			b, e := migrations.ReadFile(f)
-			if e != nil {
-				return e
-			}
-			if _, e = tx.Exec(ctx, string(b)); e != nil {
-				return e
-			}
-			if _, e = tx.Exec(ctx, "INSERT INTO bean_migrations VALUES($1)", f); e != nil {
-				return e
-			}
-		}
-		return nil
+		return applyMigrations(ctx, tx, migrations)
 	})
 	if err != nil {
 		p.Close()

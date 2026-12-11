@@ -318,6 +318,10 @@ func serve(a string) error {
 	defer cancel()
 	s, e := postgres.Open(initCtx, os.Getenv("BEAN_DATABASE_URL"))
 	if e != nil {
+		var mismatch *postgres.MigrationDigestError
+		if errors.As(e, &mismatch) {
+			return mismatch
+		}
 		return errors.New("cannot initialize BeanAgent database (check service configuration)")
 	}
 	defer s.Close()
