@@ -8,6 +8,11 @@ import (
 
 var nativeCLI = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
+func ValidNativeLaunchID(id string) bool {
+	key, ok := strings.CutPrefix(id, "native-")
+	return ok && ValidDigest(key)
+}
+
 type NativeObservation struct {
 	Kind     string `json:"kind"`
 	PID      int    `json:"pid"`
@@ -16,8 +21,7 @@ type NativeObservation struct {
 }
 
 func (o NativeObservation) Validate(id string) error {
-	key, ok := strings.CutPrefix(id, "native-")
-	if !ok || !ValidDigest(key) || !nativeCLI.MatchString(o.CLI) || o.PID < 1 || o.PID > 2147483647 {
+	if !ValidNativeLaunchID(id) || !nativeCLI.MatchString(o.CLI) || o.PID < 1 || o.PID > 2147483647 {
 		return Invalid
 	}
 	switch o.Kind {

@@ -32,3 +32,7 @@ func (h handler) observeNative(w http.ResponseWriter, r *http.Request, actor str
 func (h handler) nativeSessions(_ http.ResponseWriter, r *http.Request, actor string) (any, error) {
 	return h.store.NativeSessions(r.Context(), actor)
 }
+
+func (h handler) nativeSession(_ http.ResponseWriter, r *http.Request, actor string) (any, error) {
+	return h.store.NativeSession(r.Context(), actor, r.PathValue("launch_id"))
+}

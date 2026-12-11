@@ -129,6 +129,23 @@ func TestNativeSessionReceipts(t *testing.T) {
 		expected = append(expected, check(f.owner, fmt.Sprintf("native-%064x", i), ready, nil))
 	}
 	verifyNativeWindow(t, f, expected)
+	for _, r := range expected[:50] {
+		if r.LaunchID == id {
+			t.Fatal("original receipt is still in the list window")
+		}
+	}
+	if got := f.call(f.main, "", "native-sessions", id); !reflect.DeepEqual(got, row) {
+		t.Fatalf("older receipt changed: got %v, want %v", got, row)
+	}
+	wrongID := "native-" + domain.Hash([]byte(t.Name()+"/unregistered"))
+	f.call(f.main, string(domain.Missing), "native-sessions", wrongID)
+	f.call(f.worker, string(domain.Denied), "native-sessions", id)
+	f.call(f.main, string(domain.Invalid), "native-sessions", "native-invalid")
+	var result domain.NativeSession
+	read := client.Client{Addr: f.addr, Token: f.main}
+	if err := read.Value(t.Context(), "GET", path+"/native-invalid", nil, &result); err != domain.Invalid {
+		t.Fatalf("malformed lookup: got %v, want %v", err, domain.Invalid)
+	}
 }
 
 func verifyNativeWindow(t *testing.T, f *fixture, expected []domain.NativeSession) {

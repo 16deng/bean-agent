@@ -61,6 +61,21 @@ func (s *Store) ObserveNative(ctx context.Context, actor, id string, o domain.Na
 	return r, nil
 }
 
+func (s *Store) NativeSession(ctx context.Context, actor, id string) (domain.NativeSession, error) {
+	if actor != "owner" && actor != "main" {
+		return domain.NativeSession{}, domain.Denied
+	}
+	if !domain.ValidNativeLaunchID(id) {
+		return domain.NativeSession{}, domain.Invalid
+	}
+	r, err := scanNativeSession(s.Pool.QueryRow(ctx, `SELECT `+nativeSessionColumns+` FROM bean_native_sessions
+		WHERE thread_id=$1 AND launch_id=$2`, domain.Thread, id))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.NativeSession{}, domain.Missing
+	}
+	return r, err
+}
+
 func (s *Store) NativeSessions(ctx context.Context, actor string) (domain.NativeSessionList, error) {
 	if actor != "owner" && actor != "main" {
 		return domain.NativeSessionList{}, domain.Denied
