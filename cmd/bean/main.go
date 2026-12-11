@@ -18,6 +18,7 @@ import (
 	"github.com/16deng/bean-agent/internal/control"
 	"github.com/16deng/bean-agent/internal/domain"
 	fixed "github.com/16deng/bean-agent/internal/fixture"
+	"github.com/16deng/bean-agent/internal/outbox"
 	"github.com/16deng/bean-agent/internal/project"
 	"github.com/16deng/bean-agent/internal/store/postgres"
 	"github.com/16deng/bean-agent/internal/terminal"
@@ -44,7 +45,7 @@ func address() (string, error) {
 }
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New(usage)
+		return errors.New(clientUsage)
 	}
 	if args[0] == "shell" {
 		if len(args) != 1 {
@@ -64,6 +65,24 @@ func run(args []string) error {
 		return errors.New("set BEAN_TOKEN for this client")
 	}
 	c := client.Client{Addr: a, Token: token}
+	if args[0] == "retry-result" && len(args) == 3 {
+		id, err := postgres.Revision(args[1])
+		if err != nil {
+			return err
+		}
+		b, err := outbox.OpenWorker()
+		if err != nil {
+			return err
+		}
+		defer b.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer cancel()
+		v, err := b.Resend(ctx, c, outbox.Key{Run: id, Attempt: args[2]})
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(v)
+	}
 	if args[0] == "live-code" {
 		return liveCode(args, c)
 	}
@@ -104,7 +123,7 @@ func run(args []string) error {
 	}
 	if args[0] == "fixture-main" || args[0] == "fixture-worker" {
 		if len(args) < 2 {
-			return errors.New(usage)
+			return errors.New(clientUsage)
 		}
 		id, e := postgres.Revision(args[1])
 		if e != nil {
@@ -117,7 +136,7 @@ func run(args []string) error {
 		case args[0] == "fixture-worker" && len(args) == 2:
 			d, e = fixed.Worker(ctx, c, id)
 		default:
-			return errors.New(usage)
+			return errors.New(clientUsage)
 		}
 		if e != nil {
 			var fault domain.Fault
@@ -228,7 +247,7 @@ func request(args []string) (string, string, any, error) {
 			return "GET", "/v1/threads/ledger", nil, nil
 		}
 	}
-	return "", "", nil, errors.New(usage)
+	return "", "", nil, errors.New(clientUsage)
 }
 func serve(a string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -278,3 +297,5 @@ func serve(a string) error {
 	}
 	return e
 }
+
+const clientUsage = usage + " | retry-result RUN ATTEMPT"
