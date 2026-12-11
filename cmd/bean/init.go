@@ -56,12 +56,9 @@ func initProject(ctx context.Context, c client.Client, args []string, out io.Wri
 	if err != nil {
 		return fmt.Errorf("not a git repository: %s", absDir)
 	}
-	commonDir, err := gitOutput(ctx, absDir, "rev-parse", "--git-common-dir")
+	commonDir, err := gitOutput(ctx, absDir, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
 		return fmt.Errorf("could not locate git common directory: %w", err)
-	}
-	if !filepath.IsAbs(commonDir) {
-		commonDir = filepath.Clean(filepath.Join(absDir, commonDir))
 	}
 	root, err := os.OpenRoot(commonDir)
 	if err != nil {
@@ -79,7 +76,7 @@ func initProject(ctx context.Context, c client.Client, args []string, out io.Wri
 	}
 	defer unlock()
 
-	commit, err := gitOutput(ctx, absDir, "rev-parse", "--verify", "HEAD")
+	commit, err := gitOutput(ctx, absDir, "rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil || !domain.ValidGitCommit(commit) {
 		return fmt.Errorf("git repository has no commits yet: %s", toplevel)
 	}
@@ -87,7 +84,7 @@ func initProject(ctx context.Context, c client.Client, args []string, out io.Wri
 	if err != nil {
 		return err
 	}
-	rawRemote, err := gitOutput(ctx, absDir, "config", "--local", "--no-includes", "--get", "remote.origin.url")
+	rawRemote, err := gitOutput(ctx, absDir, "config", "--includes", "--get", "remote.origin.url")
 	var exit *exec.ExitError
 	if err != nil && !(errors.As(err, &exit) && exit.ExitCode() == 1) {
 		return errors.New("could not read Git origin")
@@ -96,7 +93,7 @@ func initProject(ctx context.Context, c client.Client, args []string, out io.Wri
 	if err != nil {
 		return err
 	}
-	if err := verifyProjectDirectory(gitDir, commonDir); err != nil {
+	if err := verifyProjectDirectory(ctx, gitDir, absDir); err != nil {
 		return err
 	}
 	name := strings.TrimSpace(nameOverride)
@@ -142,7 +139,7 @@ func initProject(ctx context.Context, c client.Client, args []string, out io.Wri
 		switch {
 		case errors.Is(err, domain.Denied), errors.Is(err, domain.Invalid), errors.Is(err, domain.Fault("unauthenticated")):
 			if fresh {
-				if verifyErr := verifyProjectInit(root, gitDir, pending); verifyErr != nil {
+				if verifyErr := verifyProjectInit(ctx, absDir, root, gitDir, pending); verifyErr != nil {
 					return errors.Join(err, verifyErr)
 				}
 				if cleanupErr := root.Remove(projectBindingFile); cleanupErr != nil {
@@ -159,7 +156,7 @@ func initProject(ctx context.Context, c client.Client, args []string, out io.Wri
 			return fmt.Errorf("project registration pending, rerun bean init to recover it: %w", err)
 		}
 	}
-	if err := verifyProjectInit(root, gitDir, pending); err != nil {
+	if err := verifyProjectInit(ctx, absDir, root, gitDir, pending); err != nil {
 		return err
 	}
 	if err := writeProjectMarker(root, gitDir, pending.Binding, false); err != nil {
@@ -168,10 +165,16 @@ func initProject(ctx context.Context, c client.Client, args []string, out io.Wri
 	return json.NewEncoder(out).Encode(proj)
 }
 
-func verifyProjectDirectory(held *os.File, path string) error {
+func verifyProjectDirectory(ctx context.Context, held *os.File, checkout string) error {
 	original, err := held.Stat()
 	if err != nil {
 		return err
+	}
+	// A linked checkout can move to a different repository while both Git
+	// common directories still exist. Resolve the caller's checkout again.
+	path, err := gitOutput(ctx, checkout, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return errors.New("cannot resolve Git common directory for current checkout")
 	}
 	current, err := os.Stat(path)
 	if err != nil || !os.SameFile(original, current) {
@@ -180,8 +183,8 @@ func verifyProjectDirectory(held *os.File, path string) error {
 	return nil
 }
 
-func verifyProjectInit(root *os.Root, dir *os.File, expected *pendingProjectInit) error {
-	if err := verifyProjectDirectory(dir, root.Name()); err != nil {
+func verifyProjectInit(ctx context.Context, checkout string, root *os.Root, dir *os.File, expected *pendingProjectInit) error {
+	if err := verifyProjectDirectory(ctx, dir, checkout); err != nil {
 		return err
 	}
 	current, err := readProjectInit(root)

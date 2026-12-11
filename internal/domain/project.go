@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -85,16 +86,15 @@ func (r ProjectRegistration) Validate() error {
 	return nil
 }
 
+var gitRemoteHelper = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*::`)
+
 // ProjectRemote removes transport credentials before registration. The API
 // independently checks that incoming metadata is already in its public form.
 func ProjectRemote(raw string) (string, error) {
-	if !utf8.ValidString(raw) || strings.ContainsFunc(raw, unicode.IsControl) {
+	if !utf8.ValidString(raw) || strings.ContainsFunc(raw, unicode.IsControl) || gitRemoteHelper.MatchString(raw) {
 		return "", Invalid
 	}
 	if !strings.Contains(raw, "://") {
-		if strings.Contains(raw, "::") || strings.ContainsAny(raw, "?#") {
-			return "", Invalid
-		}
 		return raw, nil // A local path or Git's user@host:path syntax.
 	}
 	u, err := url.Parse(raw)

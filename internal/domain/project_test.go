@@ -25,6 +25,8 @@ func TestProjectRegistrationValidate(t *testing.T) {
 	commit64 := strings.Repeat("0123456789abcdef", 4)
 
 	okCases := []ProjectRegistration{
+		{Name: "local", GitRemote: "/repos/sprint#2/project.git", InitialCommit: commit40},
+		{Name: "scp", GitRemote: "git@[2001:db8::1]:project.git", InitialCommit: commit40},
 		{Name: "bean-agent", InitialCommit: commit40},
 		{Name: "中文项目", GitRemote: "https://github.com/16deng/bean-agent.git", InitialCommit: commit64},
 	}
@@ -35,6 +37,7 @@ func TestProjectRegistrationValidate(t *testing.T) {
 	}
 
 	badCases := []ProjectRegistration{
+		{Name: "helper", GitRemote: "fixture::opaque", InitialCommit: commit40},
 		{Name: "", InitialCommit: commit40},
 		{Name: "   ", InitialCommit: commit40},
 		{Name: "bad\nname", InitialCommit: commit40},

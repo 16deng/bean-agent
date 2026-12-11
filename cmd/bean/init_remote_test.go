@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -17,7 +19,12 @@ func TestRD01ProjectRemotePrivacy(t *testing.T) {
 	ctx := t.Context()
 	const clean = "https://fixture.invalid/repo.git"
 	const private = "https://fixture:synthetic@fixture.invalid/repo.git?fixture=synthetic#fragment"
-	repo, base := makeGitRepo(t, "registry", private, true)
+	repo, base := makeGitRepo(t, "registry", "", true)
+	config := filepath.Join(repo, ".git", "fixture-remote")
+	if err := os.WriteFile(config, []byte("[remote \"origin\"]\nurl = \""+private+"\"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repo, "config", "include.path", "fixture-remote")
 	out, stderr, err := runBeanCLI(t, f, repo, f.owner, "init")
 	var registered domain.Project
 	if err != nil || json.Unmarshal([]byte(out), &registered) != nil || registered.GitRemote != clean {

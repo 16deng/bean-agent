@@ -167,15 +167,29 @@ func TestRD01InitRecoversCommittedRegistrationAfterLostReply(t *testing.T) {
 }
 
 func TestRD01InitLeavesReplacementRepositoryUntouched(t *testing.T) {
-	for _, outcome := range []string{"committed", "denied"} {
-		t.Run(outcome, func(t *testing.T) {
+	for _, tc := range []struct {
+		outcome string
+		linked  bool
+	}{
+		{"committed", false}, {"denied", false}, {"linked-committed", true}, {"linked-denied", true},
+	} {
+		t.Run(tc.outcome, func(t *testing.T) {
 			f := setup(t)
 			repo, initial := makeGitRepo(t, "original", "", true)
 			replacement, _ := makeGitRepo(t, "replacement", "", true)
 			if _, stderr, err := runBeanCLI(t, f, replacement, f.owner, "init"); err != nil {
 				t.Fatalf("prepare replacement binding: %v (%s)", err, stderr)
 			}
-			path := filepath.Join(replacement, ".git", projectBindingFile)
+			bindingFile := func(dir string) string {
+				return filepath.Join(runGit(t, dir, "rev-parse", "--path-format=absolute", "--git-common-dir"), projectBindingFile)
+			}
+			mainA, mainB := repo, replacement
+			if tc.linked {
+				repo, replacement = filepath.Join(t.TempDir(), "a-linked"), filepath.Join(t.TempDir(), "b-linked")
+				runGit(t, mainA, "worktree", "add", "--detach", repo)
+				runGit(t, mainB, "worktree", "add", "--detach", replacement)
+			}
+			path := bindingFile(replacement)
 			otherBinding, err := os.ReadFile(path)
 			if err != nil {
 				t.Fatal(err)
@@ -197,7 +211,7 @@ func TestRD01InitLeavesReplacementRepositoryUntouched(t *testing.T) {
 			defer release()
 			front := &fixture{addr: server.Listener.Addr().String()}
 			token, wantStatus := f.owner, http.StatusCreated
-			if outcome == "denied" {
+			if strings.HasSuffix(tc.outcome, "denied") {
 				token, wantStatus = f.main, http.StatusForbidden
 			}
 			first := make(chan error, 1)
@@ -217,25 +231,30 @@ func TestRD01InitLeavesReplacementRepositoryUntouched(t *testing.T) {
 			}
 
 			original := filepath.Join(t.TempDir(), "moved")
-			before, err := os.ReadFile(filepath.Join(repo, ".git", projectBindingFile))
+			before, err := os.ReadFile(bindingFile(repo))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Rename(repo, original); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Rename(replacement, repo); err != nil {
-				t.Fatal(err)
+			if tc.linked {
+				runGit(t, mainA, "worktree", "move", repo, original)
+				runGit(t, mainB, "worktree", "move", replacement, repo)
+			} else {
+				if err := os.Rename(repo, original); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Rename(replacement, repo); err != nil {
+					t.Fatal(err)
+				}
 			}
 			release()
 			if err := <-first; err == nil {
 				t.Fatal("init succeeded after the Git directory was replaced")
 			}
-			got, err := os.ReadFile(filepath.Join(repo, ".git", projectBindingFile))
+			got, err := os.ReadFile(bindingFile(repo))
 			if err != nil || !bytes.Equal(got, otherBinding) {
 				t.Fatalf("replacement binding changed: %v", err)
 			}
-			got, err = os.ReadFile(filepath.Join(original, ".git", projectBindingFile))
+			got, err = os.ReadFile(bindingFile(original))
 			if err != nil || !bytes.Equal(got, before) {
 				t.Fatalf("original pending binding changed: %v", err)
 			}
