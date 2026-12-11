@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/16deng/bean-agent/internal/client"
@@ -77,8 +77,15 @@ func initProject(ctx context.Context, c client.Client, args []string, out io.Wri
 	if err != nil {
 		return err
 	}
-	remote, _ := gitOutput(ctx, absDir, "config", "--get", "remote.origin.url")
-	remote = strings.TrimSpace(remote)
+	rawRemote, err := gitOutput(ctx, absDir, "config", "--local", "--no-includes", "--get", "remote.origin.url")
+	var exit *exec.ExitError
+	if err != nil && !(errors.As(err, &exit) && exit.ExitCode() == 1) {
+		return errors.New("could not read Git origin")
+	}
+	remote, err := domain.ProjectRemote(rawRemote)
+	if err != nil {
+		return err
+	}
 	name := strings.TrimSpace(nameOverride)
 	fresh := pending == nil
 	if fresh {
@@ -94,7 +101,8 @@ func initProject(ctx context.Context, c client.Client, args []string, out io.Wri
 			},
 			GitRemoteHash: domain.Hash([]byte(remote)),
 		}
-	} else if pending.Binding.ControlAddr != c.Addr || pending.GitRemoteHash != domain.Hash([]byte(remote)) ||
+	} else if pending.Binding.ControlAddr != c.Addr ||
+		(pending.GitRemoteHash != domain.Hash([]byte(remote)) && pending.GitRemoteHash != domain.Hash([]byte(rawRemote))) ||
 		(name != "" && pending.Binding.Name != name) {
 		return errors.New("resume project initialization with its original control address, Git remote and name")
 	}
@@ -124,7 +132,7 @@ func initProject(ctx context.Context, c client.Client, args []string, out io.Wri
 				if cleanupErr := os.Remove(bindingPath); cleanupErr != nil {
 					return errors.Join(err, cleanupErr)
 				}
-				if cleanupErr := gitDir.Sync(); cleanupErr != nil {
+				if cleanupErr := syncProjectDir(gitDir); cleanupErr != nil {
 					return errors.Join(err, cleanupErr)
 				}
 			}
@@ -185,7 +193,7 @@ func writeProjectMarker(dir *os.File, path string, value any, create bool) error
 	if err != nil {
 		return err
 	}
-	return dir.Sync()
+	return syncProjectDir(dir)
 }
 
 func listOrGetProjects(ctx context.Context, c client.Client, args []string, out io.Writer) error {
@@ -208,12 +216,12 @@ func listOrGetProjects(ctx context.Context, c client.Client, args []string, out 
 }
 
 func gitOutput(ctx context.Context, dir string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
+	git := "/usr/bin/git"
+	if runtime.GOOS == "windows" {
+		git = "git"
 	}
-	return strings.TrimSpace(stdout.String()), nil
+	cmd := exec.CommandContext(ctx, git, append([]string{"-C", dir}, args...)...)
+	cmd.Env = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_NO_LAZY_FETCH=1", "GIT_NO_REPLACE_OBJECTS=1", "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0"}
+	data, err := cmd.Output()
+	return strings.TrimSuffix(strings.TrimSuffix(string(data), "\n"), "\r"), err
 }

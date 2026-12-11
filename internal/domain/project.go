@@ -3,6 +3,7 @@ package domain
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"net/url"
 	"strings"
 	"time"
 	"unicode"
@@ -73,9 +74,43 @@ func (r ProjectRegistration) Validate() error {
 		if !utf8.ValidString(r.GitRemote) || len(r.GitRemote) > 512 || strings.TrimSpace(r.GitRemote) != r.GitRemote || strings.IndexFunc(r.GitRemote, unicode.IsControl) >= 0 {
 			return Invalid
 		}
+		clean, err := ProjectRemote(r.GitRemote)
+		if err != nil || clean != r.GitRemote {
+			return Invalid
+		}
 	}
 	if !ValidGitCommit(r.InitialCommit) {
 		return Invalid
 	}
 	return nil
+}
+
+// ProjectRemote removes transport credentials before registration. The API
+// independently checks that incoming metadata is already in its public form.
+func ProjectRemote(raw string) (string, error) {
+	if !utf8.ValidString(raw) || strings.ContainsFunc(raw, unicode.IsControl) {
+		return "", Invalid
+	}
+	if !strings.Contains(raw, "://") {
+		if strings.Contains(raw, "::") || strings.ContainsAny(raw, "?#") {
+			return "", Invalid
+		}
+		return raw, nil // A local path or Git's user@host:path syntax.
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Opaque != "" || (u.Host == "" && u.Scheme != "file") {
+		return "", Invalid
+	}
+	switch u.Scheme {
+	case "ssh", "git+ssh", "ssh+git":
+		if u.User != nil {
+			u.User = url.User(u.User.Username())
+		}
+	case "https", "http", "git", "file":
+		u.User = nil
+	default:
+		return "", Invalid
+	}
+	u.RawQuery, u.Fragment, u.RawFragment, u.ForceQuery = "", "", "", false
+	return u.String(), nil
 }

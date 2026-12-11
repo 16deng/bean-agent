@@ -9,6 +9,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func syncProjectDir(dir *os.File) error { return dir.Sync() }
+
 func lockProjectInit(path string) (*os.File, func(), error) {
 	dir, err := os.Open(path)
 	if err != nil {

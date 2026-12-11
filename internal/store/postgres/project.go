@@ -55,6 +55,9 @@ func (s *Store) Project(ctx context.Context, id string) (domain.Project, error) 
 	if errors.Is(err, pgx.ErrNoRows) {
 		return p, domain.Missing
 	}
+	// Older controls accepted private transport metadata. Return only the
+	// public form, even before the owner cleans an existing database.
+	p.GitRemote, _ = domain.ProjectRemote(p.GitRemote)
 	return p, err
 }
 
@@ -71,6 +74,7 @@ func (s *Store) ListProjects(ctx context.Context) ([]domain.Project, error) {
 		if err := rows.Scan(&p.ID, &p.Name, &p.GitRemote, &p.InitialCommit, &p.CreatedBy, &p.CreatedAt); err != nil {
 			return nil, err
 		}
+		p.GitRemote, _ = domain.ProjectRemote(p.GitRemote)
 		out = append(out, p)
 	}
 	return out, rows.Err()
