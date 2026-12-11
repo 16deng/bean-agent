@@ -109,6 +109,11 @@ def run(binary, root, columns, rows):
             assert ledger.read_bytes() == original
 
             confirm(expect, send, first)
+            send(b"\x1by")
+            expect("a Approve", hidden=(first["digest"][:16], "Approved plan"))
+            assert ledger.read_bytes() == original
+
+            confirm(expect, send, first)
             second = json.loads(bean("plan", "freeze for review"))
             assert second["number"] == 2 and second["digest"] == first["digest"]
             replaced = ledger.read_bytes()

@@ -420,7 +420,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 					if done {
 						confirmation = nil
 					}
-				case 'n', 'q', '\x07':
+				case 'n', 'q', '\x07', '\x1b':
 					confirmation.command, notice = "", ""
 				}
 				keys()
