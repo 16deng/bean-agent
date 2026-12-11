@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
@@ -16,8 +17,55 @@ func outsideRepository(root, path string) bool {
 	return err == nil && (relative == ".." || strings.HasPrefix(relative, ".."+string(os.PathSeparator)))
 }
 
-// Name the private store after the canonical checkout, including for linked worktrees.
-func defaultProjectDir(root string, create bool) (string, error) {
+func commonGitDir(ctx context.Context, root string) (string, error) {
+	out, err := git(ctx, root, nil, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(strings.TrimSuffix(string(out), "\n"))
+}
+
+// Publish one complete identifier shared by all linked worktrees. A fresh clone
+// at a previously used path has its own Git metadata and starts unbound.
+func projectID(dir string, create bool) (string, error) {
+	marker := filepath.Join(dir, "bean-project-id")
+	info, err := os.Lstat(marker)
+	if create && errors.Is(err, os.ErrNotExist) {
+		f, err := os.CreateTemp(dir, ".bean-id-*")
+		if err != nil {
+			return "", err
+		}
+		defer os.Remove(f.Name())
+		var nonce [32]byte
+		rand.Read(nonce[:])
+		_, err = f.Write(nonce[:])
+		if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
+			return "", err
+		}
+		if err = os.Link(f.Name(), marker); err != nil && !errors.Is(err, os.ErrExist) {
+			return "", err
+		}
+		info, err = os.Lstat(marker)
+		if err != nil {
+			return "", err
+		}
+	} else if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() || info.Size() != 32 {
+		return "", errors.New("invalid BeanAgent project identifier in Git metadata")
+	}
+	data, err := os.ReadFile(marker)
+	if err != nil {
+		return "", err
+	}
+	if len(data) != 32 {
+		return "", errors.New("BeanAgent project identifier changed while opening the project")
+	}
+	return domain.Hash(data), nil
+}
+
+func defaultProjectDir(root, id string, create bool) (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
@@ -45,7 +93,7 @@ func defaultProjectDir(root string, create bool) (string, error) {
 	if !info.IsDir() || info.Mode().Perm()&0077 != 0 {
 		return "", errors.New("~/.bean-projects must be a private directory")
 	}
-	return filepath.Join(parent, domain.Hash([]byte(root))), nil
+	return filepath.Join(parent, id), nil
 }
 
 func currentProjectStore(ctx context.Context, dir string) (Store, error) {
@@ -53,9 +101,17 @@ func currentProjectStore(ctx context.Context, dir string) (Store, error) {
 	if err != nil {
 		return Store{}, fmt.Errorf("open bean in a Git working tree: %w", err)
 	}
+	common, err := commonGitDir(ctx, root)
+	if err != nil {
+		return Store{}, err
+	}
 	explicit := dir != ""
+	var id string
 	if !explicit {
-		dir, err = defaultProjectDir(root, false)
+		id, err = projectID(common, false)
+		if err == nil {
+			dir, err = defaultProjectDir(root, id, false)
+		}
 	}
 	var s Store
 	if err == nil {
@@ -75,7 +131,25 @@ func currentProjectStore(ctx context.Context, dir string) (Store, error) {
 		return Store{}, err
 	}
 	if state.Repository != root {
-		return Store{}, errors.New("workspace belongs to a different Git working tree; check BEAN_WORKSPACE and the current directory")
+		// The discussion is shared. Jobs keep using the configured worktree,
+		// so also check that it still belongs to this repository.
+		boundRoot, err := repository(ctx, state.Repository)
+		if err != nil || boundRoot != state.Repository {
+			return Store{}, errors.New("the project's configured execution worktree is unavailable")
+		}
+		boundCommon, err := commonGitDir(ctx, boundRoot)
+		if err != nil || boundCommon != common {
+			return Store{}, errors.New("workspace belongs to a different Git repository; check BEAN_WORKSPACE and the current directory")
+		}
+	}
+	if explicit && state.ProjectID != "" {
+		id, err = projectID(common, false)
+		if err != nil {
+			return Store{}, fmt.Errorf("verify workspace project identity: %w", err)
+		}
+	}
+	if state.ProjectID != id {
+		return Store{}, errors.New("workspace belongs to a different Git repository")
 	}
 	return s, nil
 }

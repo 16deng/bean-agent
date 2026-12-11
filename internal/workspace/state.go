@@ -35,8 +35,17 @@ func initStore(ctx context.Context, repo, dir string, c Config) (Store, error) {
 			return Store{}, err
 		}
 	}
+	var id string
 	if dir == "" {
-		dir, err = defaultProjectDir(root, true)
+		common, err := commonGitDir(ctx, root)
+		if err != nil {
+			return Store{}, err
+		}
+		id, err = projectID(common, true)
+		if err != nil {
+			return Store{}, err
+		}
+		dir, err = defaultProjectDir(root, id, true)
 		if err != nil {
 			return Store{}, err
 		}
@@ -57,7 +66,7 @@ func initStore(ctx context.Context, repo, dir string, c Config) (Store, error) {
 		return Store{}, err
 	}
 	s := Store{Dir: dir}
-	if err = atomicJSON(dir, s.statePath(), State{Version: 1, Repository: root, Config: c}); err != nil {
+	if err = atomicJSON(dir, s.statePath(), State{Version: 1, Repository: root, ProjectID: id, Config: c}); err != nil {
 		return Store{}, err
 	}
 	return s, nil

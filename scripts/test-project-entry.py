@@ -48,18 +48,25 @@ def check_entry(binary, root):
     state = Path(json.loads(bean(sub, "workspace", "init", ".", cfg))["workspace"])
     other_state = Path(json.loads(bean(other, "workspace", "init", ".", cfg))["workspace"])
     assert state != other_state
-    assert "different Git working tree" in bean(other, ok=False, BEAN_WORKSPACE=str(state))
+    assert "different Git repository" in bean(other, ok=False, BEAN_WORKSPACE=str(state))
     legacy = root / "legacy-state"
     bean(root, "workspace", "--state", legacy, "init", main, cfg)
     assert "requires a terminal" in bean(sub, ok=False, BEAN_WORKSPACE=str(legacy))
     bean(sub, "workspace", "discuss", "hello")
     assert json.loads(bean(other, "workspace", "status")).get("discussion", []) == []
 
-    # Check the existing conversation is visible without flags, a state variable or a native CLI.
+    linked = root / "feature"
+    subprocess.run(["git", "-C", main, "worktree", "add", "-q", "-b", "feature", linked], check=True, env=env)
+    (linked / "nested").mkdir()
+    shared = json.loads(bean(linked, "workspace", "status"))
+    assert shared["repository"] == str(main)
+    assert shared["discussion"] == json.loads(bean(sub, "workspace", "status"))["discussion"]
+
+    # Navigate from another worktree to the same live discussion using only bean.
     master, slave = pty.openpty()
     try:
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
-        with subprocess.Popen([binary], cwd=sub, env=env, stdin=slave, stdout=slave, stderr=slave) as proc:
+        with subprocess.Popen([binary], cwd=linked / "nested", env=env, stdin=slave, stdout=slave, stderr=slave) as proc:
             try:
                 output = bytearray()
                 deadline = time.monotonic() + 10
@@ -81,8 +88,19 @@ def check_entry(binary, root):
     # Explicit state is still usable by scripts outside the repository.
     assert json.loads(bean(root, "workspace", "--state", state, "status"))["repository"] == str(main)
 
+    # A new repository at the same filesystem path must not start the old scheduler.
+    saved = (state / "workspace.json").read_bytes()
+    main.rename(root / "saved-checkout")
+    project(main)
+    assert "workspace init" in bean(main, ok=False)
+    replacement = Path(json.loads(bean(main, "workspace", "init", ".", cfg))["workspace"])
+    assert replacement != state
+    assert "different Git repository" in bean(main, ok=False, BEAN_WORKSPACE=str(state))
+    assert not json.loads(bean(main, "workspace", "status")).get("discussion")
+    assert (state / "workspace.json").read_bytes() == saved
+
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="bean-project-entry-") as tmp:
         check_entry(Path(sys.argv[1]).resolve(), Path(tmp).resolve())
-    print("PASS: project entry, nested directory, restored discussion, separate same-name checkouts and legacy CLI")
+    print("PASS: linked worktrees share the discussion and execution binding; independent and replacement repositories are isolated")
