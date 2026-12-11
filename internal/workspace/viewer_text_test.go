@@ -10,6 +10,8 @@ import (
 	"github.com/rivo/uniseg"
 )
 
+const walesFlag = "🏴\U000E0067\U000E0062\U000E0077\U000E006C\U000E0073\U000E007F"
+
 func TestDetailLinesUseGraphemeWidths(t *testing.T) {
 	for _, test := range []struct {
 		name    string
@@ -23,6 +25,10 @@ func TestDetailLinesUseGraphemeWidths(t *testing.T) {
 		{"combining mark at start", "\u0301文", 2, []string{"◌\u0301", "文"}},
 		{"very narrow display", "界x", 1, []string{"?", "x"}},
 		{"paragraph breaks", "# Head\n\nbody\n", 8, []string{"# Head", "", "body", ""}},
+		{"keycaps at the narrow viewport boundary", strings.Repeat("1️⃣", 22), 39, []string{strings.Repeat("1️⃣", 19), strings.Repeat("1️⃣", 3)}},
+		{"keycap without variation selector", "#\u20e3x", 2, []string{"#\u20e3", "x"}},
+		{"subdivision flag", "a" + walesFlag + "b", 3, []string{"a" + walesFlag, "b"}},
+		{"stray emoji tag is filtered", "a\U000E0067b", 3, []string{"a b"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if got := detailLines(test.value, test.columns); !slices.Equal(got, test.want) {
@@ -35,7 +41,7 @@ func TestDetailLinesUseGraphemeWidths(t *testing.T) {
 func TestWorkspaceViewerKeepsDiffReadable(t *testing.T) {
 	const inboxPage = 3
 	// The ANSI and bidi bytes are part of the untrusted artifact, not the frame.
-	long := "+ " + strings.Repeat("中文e\u0301👩‍💻 ", 32)
+	long := "+ " + strings.Repeat("中文e\u0301👩‍💻 ", 28) + "1️⃣ " + walesFlag
 	detail := "# 审查结果\n\n```diff\n@@ -1 +1 @@\n- old\n" + long + "\n```\n\x1b[31m\u009b\u202e可见"
 	st := State{Repository: "/fixture/演示"}
 	for _, size := range [][2]int{{80, 24}, {40, 20}} {
@@ -47,7 +53,8 @@ func TestWorkspaceViewerKeepsDiffReadable(t *testing.T) {
 				t.Fatalf("frame has %d rows for %d-line terminal", len(rows), height)
 			}
 			for _, row := range rows {
-				if uniseg.StringWidth(row) >= width || strings.ContainsFunc(row, unicode.IsControl) || strings.ContainsRune(row, '\u202e') {
+				cells := uniseg.StringWidth(strings.ReplaceAll(row, "1️⃣", "中"))
+				if cells >= width || strings.ContainsFunc(row, unicode.IsControl) || strings.ContainsRune(row, '\u202e') {
 					t.Fatalf("invalid %d-column row %q", width, row)
 				}
 			}
