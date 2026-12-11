@@ -97,7 +97,7 @@ func TestIssueComposerRecoversRecordedMessage(t *testing.T) {
 		if err := os.Mkdir(blocked, 0700); err != nil {
 			t.Fatal(err)
 		}
-		if sent, err := s.sendIssueDiscussionDraft(c); sent || err == nil {
+		if sent, err := s.sendIssueDiscussionDraft(t.Context(), c, false); sent || err == nil {
 			t.Fatalf("failed ledger write reported as sent: sent=%v err=%v", sent, err)
 		}
 		if err := readJSON(c.path, &pending); err != nil {
@@ -113,7 +113,7 @@ func TestIssueComposerRecoversRecordedMessage(t *testing.T) {
 		if err := os.Remove(blocked); err != nil {
 			t.Fatal(err)
 		}
-		if sent, err := s.sendIssueDiscussionDraft(c); !sent || err != nil {
+		if sent, err := s.sendIssueDiscussionDraft(t.Context(), c, false); !sent || err != nil {
 			t.Fatalf("retry did not record the issue message: sent=%v err=%v", sent, err)
 		}
 		// Disconnect after the durable write and before the draft is cleared on disk.
@@ -128,7 +128,7 @@ func TestIssueComposerRecoversRecordedMessage(t *testing.T) {
 		t.Fatalf("an already recorded message reopened as unsent: %+v", reopened.draft)
 	}
 	reopened.draft = pending
-	if sent, err := s.sendIssueDiscussionDraft(reopened); !sent || err != nil {
+	if sent, err := s.sendIssueDiscussionDraft(t.Context(), reopened, false); !sent || err != nil {
 		t.Fatalf("replay did not recognize the saved receipt: sent=%v err=%v", sent, err)
 	}
 	got, err := s.read()

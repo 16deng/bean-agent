@@ -63,6 +63,12 @@ func issueDiscussionText(issue *Issue) string {
 			fmt.Fprintf(&textBuilder, "%s\n", title)
 		}
 		fmt.Fprintf(&textBuilder, "%s\n\n", note.Text)
+		if note.Delivery != nil {
+			fmt.Fprintf(&textBuilder, "%s\n\n", note.Delivery.label())
+			if note.Delivery.Reply != "" {
+				fmt.Fprintf(&textBuilder, "Task Agent reply\n%s\n\n", note.Delivery.Reply)
+			}
+		}
 	}
 	return textBuilder.String()
 }
@@ -87,6 +93,31 @@ func issueDiscussionEntries(issue *Issue, rows int) []Discussion {
 	}
 	for _, note := range issue.Comments[first:] {
 		entries = append(entries, Discussion{Role: issueTicketTitle(issue, note.Ticket), Text: note.Text})
+		if message := note.Delivery; message != nil {
+			entries = append(entries, Discussion{Text: message.label()})
+			if message.Reply != "" {
+				entries = append(entries, Discussion{Role: "Task Agent reply", Text: message.Reply})
+			}
+		}
 	}
 	return entries
+}
+
+func (message issueMessage) label() string {
+	switch message.Status {
+	case issueQueued:
+		return "Saved · waiting to send"
+	case issueSending:
+		return "Sending · awaiting Codex confirmation"
+	case issueCheck:
+		return "Delivery unconfirmed · check"
+	case issueReceived:
+		return "Codex received"
+	case issueReplyCheck:
+		return "Codex received · reply needs check"
+	case issueRejected:
+		return "Delivery failed · " + message.Reason
+	default:
+		return "Saved only · " + message.Reason
+	}
 }

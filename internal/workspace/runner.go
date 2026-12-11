@@ -89,6 +89,11 @@ func (s Store) claim(ctx context.Context, running int) ([]job, error) {
 			if slots < 1 {
 				return errIdle
 			}
+			for _, note := range i.Comments {
+				if note.Delivery != nil && note.Delivery.Status == issueSending {
+					return errIdle
+				}
+			}
 			allReady := true
 			for _, task := range i.Plan.Tickets {
 				run := i.Runs[task.ID]
@@ -187,6 +192,7 @@ func (s Store) record(i *Issue, phase, task string, number int, workerErr error)
 	var err error
 	switch phase {
 	case "running":
+		finishIssueTurn(i, task, number, &run)
 		var c Candidate
 		if c, err = s.candidate(i, task, number, ""); err == nil {
 			attempt.Candidate, attempt.Worker = digest(c), c.Session
