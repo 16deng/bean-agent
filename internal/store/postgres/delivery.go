@@ -27,7 +27,10 @@ func event(ctx context.Context, tx pgx.Tx, rev, run int, kind, actor string) err
 }
 func lockThread(ctx context.Context, tx pgx.Tx) error {
 	var id string
-	return tx.QueryRow(ctx, "SELECT id FROM bean_thread FOR UPDATE").Scan(&id)
+	if err := tx.QueryRow(ctx, "SELECT id FROM bean_thread FOR UPDATE").Scan(&id); err != nil {
+		return err
+	}
+	return checkMainFence(ctx, tx)
 }
 func (s *Store) RequestRun(ctx context.Context, sel domain.Selection, actor string, host *project.Host, key string) (domain.Delivery, error) {
 	var d domain.Delivery
@@ -109,8 +112,9 @@ func (s *Store) RequestRun(ctx context.Context, sel domain.Selection, actor stri
 
 type record struct {
 	domain.Inspection
-	active  bool
-	retried bool
+	active   bool
+	archived bool
+	retried  bool
 }
 
 func (v record) dbState(state string) string {
@@ -125,8 +129,8 @@ func lookup(ctx context.Context, q queryer, id int) (record, error) {
 	v.Thread = domain.Thread
 	var grade []byte
 	err := q.QueryRow(ctx, `SELECT r.id,i.id,r.revision,r.state,i.state,r.input_digest,coalesce(r.candidate_digest,''),i.candidate_path,i.actual_path,i.write_state,coalesce(i.accepted_by,''),coalesce(i.accepted_digest,''),
-  r.input_body,r.candidate,p.title,p.acceptor,p.output_path,coalesce(t.active=p.revision,false),p.source_path,p.operation,p.goal,p.suite_digest,r.test_result,coalesce(r.attempt_id,'')
-  FROM bean_runs r JOIN bean_issues i ON i.run_id=r.id JOIN bean_specs p ON p.revision=r.revision CROSS JOIN bean_thread t WHERE r.id=$1`, id).Scan(&v.Run, &v.Issue, &v.Revision, &v.RunState, &v.IssueState, &v.InputHash, &v.OutputHash, &v.CandidatePath, &v.ActualPath, &v.WriteState, &v.AcceptedBy, &v.AcceptedHash, &v.Input, &v.Candidate, &v.Spec.Title, &v.Spec.Acceptor, &v.Spec.Output, &v.active, &v.Spec.Path, &v.Spec.Operation, &v.Spec.Goal, &v.Spec.Suite, &grade, &v.Attempt)
+  r.input_body,r.candidate,p.title,p.acceptor,p.output_path,(coalesce(t.active=p.revision,false) AND NOT i.archived),i.archived,p.source_path,p.operation,p.goal,p.suite_digest,p.knowledge_digest,r.test_result,coalesce(r.attempt_id,''),p.reviewer
+  FROM bean_runs r JOIN bean_delivery_issues i ON i.run_id=r.id JOIN bean_review_specs p ON p.revision=r.revision CROSS JOIN bean_thread t WHERE r.id=$1`, id).Scan(&v.Run, &v.Issue, &v.Revision, &v.RunState, &v.IssueState, &v.InputHash, &v.OutputHash, &v.CandidatePath, &v.ActualPath, &v.WriteState, &v.AcceptedBy, &v.AcceptedHash, &v.Input, &v.Candidate, &v.Spec.Title, &v.Spec.Acceptor, &v.Spec.Output, &v.active, &v.archived, &v.Spec.Path, &v.Spec.Operation, &v.Spec.Goal, &v.Spec.Suite, &v.Spec.KnowledgeHash, &grade, &v.Attempt, &v.Spec.Reviewer)
 	if err == nil && len(grade) > 0 {
 		err = json.Unmarshal(grade, &v.Tests)
 	}
@@ -290,7 +294,14 @@ func (s *Store) Inspect(ctx context.Context, id int, host *project.Host) (domain
 	if e != nil {
 		return v.Inspection, e
 	}
-	if host != nil && v.ActualPath != "" {
+	if v.archived {
+		// Rework archives this metadata only after verifying the actual file.
+		// Serve the exact historical bytes without depending on that path again.
+		if v.WriteState == "written" && v.ActualPath == domain.CodingFile(v.Run) &&
+			v.Candidate != nil && domain.Hash(v.Candidate) == v.OutputHash {
+			v.File = v.Candidate
+		}
+	} else if host != nil && v.ActualPath != "" {
 		if b, e := host.Read(v.ActualPath); e == nil && domain.Hash(b) == v.OutputHash {
 			v.File = b
 		}
@@ -368,6 +379,9 @@ func (s *Store) publish(ctx context.Context, id int, host *project.Host, attempt
 		case readErr != nil:
 			result = domain.Pending
 		case domain.Hash(current) != v.InputHash:
+			if e := s.recordConflict(ctx, tx, v, current); e != nil {
+				return e
+			}
 			result = domain.Changed
 		case v.Spec.Output == domain.VersionPath || v.Spec.Output == coding.OutputPath:
 			dest := fmt.Sprintf("bean-deliveries/run-%d/%s", id, v.Spec.Path)
@@ -440,6 +454,9 @@ func (s *Store) Accept(ctx context.Context, id int, hash, actor string, host *pr
 		}
 		if v.OutputHash != hash {
 			return domain.BadArtifact
+		}
+		if err := requireReview(ctx, tx, v); err != nil {
+			return err
 		}
 		b, e := host.Read(v.ActualPath)
 		if e != nil || !bytes.Equal(b, v.Candidate) {
