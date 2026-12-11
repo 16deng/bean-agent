@@ -448,10 +448,10 @@ func execute(ctx context.Context, o Options, id int, j *journal, started chan<- 
 			case <-c.Done():
 				return nil, c.Err()
 			}
-			if _, e = box.Save(key, b); e != nil {
+			if e = box.Persist(key, b); e != nil {
 				return nil, e
 			}
-			saved = true // A later reporting failure is recoverable from the outbox.
+			saved = true // A subsequent outbox read or report can fail after both writes.
 			j.record("worker", "saved_tested_code", coding.Path, green)
 			result, e := box.Resend(c, o.Worker, key)
 			if errors.Is(e, client.ErrNoReply) && c.Err() == nil {

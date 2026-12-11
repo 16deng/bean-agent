@@ -44,24 +44,29 @@ func (k Key) dir() (string, error) {
 	return fmt.Sprintf("pending/run-%d/%s", k.Run, k.Attempt), nil
 }
 
-// Save completes both durable writes before a caller can transmit the result.
-// Retaining the short digest also prevents reuse of the attempt for new bytes.
+// Save persists the result and verifies the bytes read back from the outbox.
 func (b *Box) Save(k Key, code []byte) (Pending, error) {
-	dir, err := k.dir()
-	if err != nil {
-		return Pending{}, err
-	}
-	if len(code) == 0 || len(code) > domain.MaxReport {
-		return Pending{}, domain.Invalid
-	}
-	hash := domain.Hash(code)
-	if err = b.files.SaveCopy(dir+"/sha256", []byte(hash)); err != nil {
-		return Pending{}, err
-	}
-	if err = b.files.SaveCopy(dir+"/candidate.go", code); err != nil {
+	if err := b.Persist(k, code); err != nil {
 		return Pending{}, err
 	}
 	return b.Load(k)
+}
+
+// Persist completes both durable writes. The retained digest prevents reuse of
+// the attempt for new bytes. Load still verifies the stored bytes before sending.
+func (b *Box) Persist(k Key, code []byte) error {
+	dir, err := k.dir()
+	if err != nil {
+		return err
+	}
+	if len(code) == 0 || len(code) > domain.MaxReport {
+		return domain.Invalid
+	}
+	hash := domain.Hash(code)
+	if err = b.files.SaveCopy(dir+"/sha256", []byte(hash)); err != nil {
+		return err
+	}
+	return b.files.SaveCopy(dir+"/candidate.go", code)
 }
 func (b *Box) Load(k Key) (Pending, error) {
 	dir, err := k.dir()
