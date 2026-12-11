@@ -283,8 +283,13 @@ func readHandoffDigest(r io.Reader) (string, error) {
 	if strings.HasSuffix(token, "\n") {
 		token = strings.TrimSuffix(strings.TrimSuffix(token, "\n"), "\r")
 	}
-	if len(token) < 32 || len(token) > maxTokenBytes || strings.ContainsAny(token, "\r\n\x00") {
+	if len(token) < 32 || len(token) > maxTokenBytes {
 		return "", domain.Invalid
+	}
+	for i := range len(token) {
+		if token[i] <= ' ' || token[i] >= 127 {
+			return "", domain.Invalid
+		}
 	}
 	return domain.Hash([]byte(token)), nil
 }

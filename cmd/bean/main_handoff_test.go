@@ -31,6 +31,8 @@ func TestReadHandoffDigest(t *testing.T) {
 		{"second line below limit", minToken + "\r\nnext\n", ""},
 		{"bare CR", minToken + "\r", ""},
 		{"NUL", minToken + "\x00", ""},
+		{"trailing space", minToken + " ", ""},
+		{"leading tab", "\t" + minToken, ""},
 		{"overlong token", maxToken + "x", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
