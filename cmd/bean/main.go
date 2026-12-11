@@ -540,7 +540,7 @@ func serve(a string) error {
 		writerDone := make(chan struct{})
 		go func() {
 			defer close(writerDone)
-			s.RunApprovalCheckpointWriter(writerCtx, host)
+			s.RunCheckpointWriter(writerCtx, host)
 		}()
 		defer func() {
 			cancelWriter()

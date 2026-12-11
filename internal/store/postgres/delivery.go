@@ -471,7 +471,7 @@ func (s *Store) Accept(ctx context.Context, id int, hash, actor string, host *pr
 		if _, e = tx.Exec(ctx, "UPDATE bean_issues SET state='accepted',accepted_by=$1,accepted_digest=$2 WHERE run_id=$3", actor, hash, id); e != nil {
 			return e
 		}
-		return event(ctx, tx, v.Revision, id, "accepted", actor)
+		return recordDeliveryCheckpoint(ctx, tx, v, actor, nil)
 	})
 	return v.Delivery, e
 }

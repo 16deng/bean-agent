@@ -153,7 +153,7 @@ func TestApprovalCheckpointWriteback(t *testing.T) {
 	}
 	oldDigest := domain.Hash([]byte(f.main))
 	stale := postgres.WithMainCredential(t.Context(), oldDigest, oldDigest)
-	if _, err := db.ApprovalCheckpoint(stale, liveSeq); !errors.Is(err, domain.Denied) {
+	if _, err := db.Checkpoint(stale, liveSeq); !errors.Is(err, domain.Denied) {
 		t.Fatal("retired request received a checkpoint receipt", err)
 	}
 	if got := f.call(newMain, "", "checkpoint", "show", aSeq); !reflect.DeepEqual(got, aw) {
