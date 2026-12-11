@@ -2,7 +2,6 @@ package workspace
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -18,6 +17,29 @@ type deskConfirmation struct {
 	command        string
 	reviewRequired bool
 	approvePlan    bool
+}
+
+type deskDeliveryLink struct {
+	issue     Issue
+	task      string
+	attempt   int
+	digest    string
+	canAccept bool
+}
+
+type deskDeliveryView struct {
+	number    int
+	testLog   string
+	showTests bool
+	changesAt detailAnchor
+	testsAt   detailAnchor
+}
+
+func (v *deskDeliveryView) anchor() *detailAnchor {
+	if v.showTests {
+		return &v.testsAt
+	}
+	return &v.changesAt
 }
 
 func (a deskConfirmation) confirmationScreen(columns, height int, notice string) (string, rune) {
@@ -76,24 +98,34 @@ func stableConfirmationViewport(ctx context.Context, resize <-chan os.Signal, fd
 	}
 }
 
-func (s Store) openDeskDetail(item row) (string, *deskConfirmation) {
+func (s Store) openDeskDetail(item row) (string, *deskConfirmation, *deskDeliveryView) {
 	if i := item.reviewPlan; i != nil {
 		if i.Number < 1 || i.Digest != digest(i.Plan) {
-			return "Plan changed. Reopen Inbox.", nil
+			return "Plan changed. Reopen Inbox.", nil, nil
 		}
-		return item.load(), &deskConfirmation{issue: i.Number, digest: i.Digest, approvePlan: true}
+		return item.load(), &deskConfirmation{issue: i.Number, digest: i.Digest, approvePlan: true}, nil
 	}
-	if i := item.acceptDelivery; i != nil {
-		detail, err := s.deliveryDetail(*i, "integration", 1, i.Final)
+	if link := item.delivery; link != nil {
+		c, err := s.candidate(&link.issue, link.task, link.attempt, link.digest)
 		if err != nil {
-			return err.Error(), nil
+			return err.Error(), nil, nil
 		}
-		return detail, &deskConfirmation{issue: i.Number, digest: i.Final}
+		var action *deskConfirmation
+		if link.canAccept {
+			action = &deskConfirmation{issue: link.issue.Number, digest: link.digest}
+		}
+		summary, report := deliveryTestReport(link.digest, c.Tests)
+		detail := link.digest + "\n\n" + summary + "\n"
+		if link.task == "integration" && link.issue.Summary != "" {
+			detail += "\n" + link.issue.Summary + "\n"
+		}
+		return detail + "\n" + string(c.Patch), action,
+			&deskDeliveryView{number: link.issue.Number, testLog: report}
 	}
 	if item.load != nil {
-		return item.load(), nil
+		return item.load(), nil, nil
 	}
-	return item.detail, nil
+	return item.detail, nil, nil
 }
 
 func (s Store) recordDeskConfirmation(ctx context.Context, action deskConfirmation) (string, bool) {
@@ -123,15 +155,26 @@ func (s Store) recordDeskConfirmation(ctx context.Context, action deskConfirmati
 	}
 }
 
-func (s Store) deliveryDetail(i Issue, task string, attempt int, sha string) (string, error) {
-	c, err := s.candidate(&i, task, attempt, sha)
-	if err != nil {
-		return "", err
+func deliveryTestReport(digest string, tests []TestResult) (summary, report string) {
+	if len(tests) == 0 {
+		const absent = "No test results recorded"
+		return absent, digest + "\n\n" + absent
 	}
-	reports, _ := json.MarshalIndent(c.Tests, "", "  ")
-	detail := sha + "\n"
-	if task == "integration" && i.Summary != "" {
-		detail += "\n" + i.Summary + "\n"
+	var log strings.Builder
+	failed := 0
+	for _, test := range tests {
+		status := "PASS"
+		if test.Exit != 0 {
+			status = "FAIL"
+			failed++
+		}
+		fmt.Fprintf(&log, "\n\n%s  %s  (exit %d)\n", status, test.Name, test.Exit)
+		if test.Output == "" {
+			log.WriteString("No output recorded")
+		} else {
+			log.WriteString(strings.TrimRight(test.Output, "\r\n"))
+		}
 	}
-	return detail + "\n" + string(reports) + "\n\n" + string(c.Patch), nil
+	summary = fmt.Sprintf("Checks  %d passed · %d failed", len(tests)-failed, failed)
+	return summary, digest + "\n" + summary + log.String()
 }

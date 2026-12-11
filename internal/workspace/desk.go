@@ -33,11 +33,11 @@ var deskMenu = []struct {
 const discussionReplyPendingNotice = "Wait for the current reply before sending."
 
 type row struct {
-	label, detail  string
-	load           func() string
-	issueNumber    int
-	reviewPlan     *Issue
-	acceptDelivery *Issue
+	label, detail string
+	load          func() string
+	issueNumber   int
+	reviewPlan    *Issue
+	delivery      *deskDeliveryLink
 }
 
 func (s Store) desk(parent context.Context, input, out *os.File) (result error) {
@@ -93,6 +93,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 	issueViews := make(map[int]*issueDiscussionView)
 	var discussion *issueDiscussionView
 	var confirmation *deskConfirmation
+	var delivery *deskDeliveryView
 	defer func() {
 		if composer != nil {
 			result = errors.Join(result, composer.close())
@@ -174,7 +175,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 			reply = send.replyLines(columns, received != nil)
 		}
 		var screen string
-		var discussionAnchors []detailAnchor
+		var detailAnchors []detailAnchor
 		var confirmationAction rune
 		if menuSelection >= 0 {
 			items := make([]row, len(deskMenu))
@@ -201,15 +202,27 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 					notice = "Issue is unavailable"
 				} else {
 					issue = opened
-					content, discussionAnchors, viewOffset, heading, footer = discussion.show(opened, max(12, columns)-1)
+					content, detailAnchors, viewOffset, heading, footer = discussion.show(opened, max(12, columns)-1)
 				}
 			}
 			if confirmation != nil && confirmation.approvePlan {
 				heading = fmt.Sprintf("Plan #%d awaiting approval", confirmation.issue)
 				footer = "↑↓ Read  a Approve  q Back"
-			} else if confirmation != nil {
-				heading = fmt.Sprintf("#%d Delivery", confirmation.issue)
-				footer = "↑↓ Read  a Accept  q Back"
+			} else if delivery != nil {
+				text := detail
+				if delivery.showTests {
+					text = delivery.testLog
+					heading = fmt.Sprintf("#%d Tests", delivery.number)
+					footer = "↑↓ Read  q Changes"
+				} else {
+					heading = fmt.Sprintf("#%d Delivery", delivery.number)
+					footer = "↑↓ Read  t Tests  q Back"
+					if confirmation != nil {
+						footer = "↑↓ Read  t Tests  a Accept  q Back"
+					}
+				}
+				content = layoutDetail(text, max(12, columns)-1, &detailAnchors)
+				viewOffset = detailRowAt(detailAnchors, *delivery.anchor())
 			}
 			if footer == "" {
 				screen = renderDesk(state, issue, items, columns, height, page, selected, viewOffset, detail, notice, reply)
@@ -298,7 +311,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 							break
 						}
 					}
-					discussion, confirmation = nil, nil
+					discussion, confirmation, delivery = nil, nil, nil
 					page, selected, offset, detail, notice = destination, 0, 0, "", ""
 					menuSelection = -1
 					if page == 0 {
@@ -369,7 +382,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 					if event.key.value == deskDown {
 						delta = 1
 					}
-					discussion.scroll(delta, discussionAnchors)
+					scrollDetailAnchor(discussion.anchor(), delta, detailAnchors)
 				case 'p':
 					discussion.plan = true
 				case 'i':
@@ -433,8 +446,12 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 				continue
 			}
 			switch event.key.value {
+			case 't':
+				if delivery != nil {
+					delivery.showTests = !delivery.showTests
+				}
 			case 'a':
-				if confirmation != nil {
+				if confirmation != nil && (delivery == nil || !delivery.showTests) {
 					confirmation.command, confirmation.reviewRequired, notice = rand.Text(), false, ""
 				}
 			case deskUp, deskDown:
@@ -442,19 +459,25 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 				if event.key.value == deskDown {
 					delta = 1
 				}
-				if detail != "" {
+				if delivery != nil {
+					scrollDetailAnchor(delivery.anchor(), delta, detailAnchors)
+				} else if detail != "" {
 					offset = max(0, min(len(detailLines(detail, max(12, columns)-1))-1, offset+delta))
 				} else {
 					selected = max(0, min(len(items)-1, selected+delta))
 				}
 			case 'q':
+				if delivery != nil && delivery.showTests {
+					delivery.showTests = false
+					break
+				}
 				if detail == "" {
 					return nil
 				}
-				detail, offset, confirmation = "", 0, nil
+				detail, offset, confirmation, delivery = "", 0, nil, nil
 			case '\t':
 				page, selected, detail, offset = (page+1)%len(sections), 0, "", 0
-				confirmation = nil
+				confirmation, delivery = nil, nil
 				if page == 0 {
 					openComposer(0)
 				}
@@ -489,7 +512,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 					discussion.plan = false
 					openComposer(number)
 				case len(items) != 0 && detail == "":
-					detail, confirmation = s.openDeskDetail(items[selected])
+					detail, confirmation, delivery = s.openDeskDetail(items[selected])
 					offset, notice = 0, ""
 				}
 			}
@@ -659,7 +682,7 @@ func (s Store) inboxRows(st State) []row {
 			switch {
 			case i.Phase == "awaiting_acceptance" && !i.Accepted:
 				final.label = "Accept delivery  " + final.label
-				final.acceptDelivery = &i
+				final.delivery.canAccept = true
 				pending = append(pending, final)
 			case current && i.Phase == "blocked":
 				final.label = fmt.Sprintf("Check integration  #%d  %s", i.Number, i.Reason)
@@ -716,13 +739,8 @@ func agentSessions(issue *Issue, name string) string {
 }
 
 func (s Store) deliveryRow(i Issue, task string, attempt int, sha string) row {
-	return row{label: fmt.Sprintf("#%d  %s / %d  %.12s", i.Number, task, attempt, sha), load: func() string {
-		detail, err := s.deliveryDetail(i, task, attempt, sha)
-		if err != nil {
-			return err.Error()
-		}
-		return detail
-	}}
+	return row{label: fmt.Sprintf("#%d  %s / %d  %.12s", i.Number, task, attempt, sha),
+		delivery: &deskDeliveryLink{issue: i, task: task, attempt: attempt, digest: sha}}
 }
 
 func renderDesk(st State, issue *Issue, rows []row, width, height, page, selected, offset int, detail, notice string, reply []string) string {

@@ -33,22 +33,24 @@ func TestInboxPrioritizesOwnerActionsAndOpensExactReceipts(t *testing.T) {
 		!strings.Contains(detail, "last receipt missing") || strings.Contains(detail, "earlier-b") {
 		t.Fatalf("wrong interrupted attempt: %s", detail)
 	}
-	if detail := rows[1].load(); !strings.Contains(detail, delivery.Final) ||
-		!strings.Contains(detail, "+final C") || !strings.Contains(detail, "C passed") {
+	detail, action, view := s.openDeskDetail(rows[1])
+	if !strings.Contains(detail, delivery.Final) || !strings.Contains(detail, "+final C") ||
+		!strings.Contains(detail, "1 passed") || strings.Contains(detail, "C passed") ||
+		view == nil || !strings.Contains(view.testLog, "C passed") || !strings.Contains(view.testLog, delivery.Final) {
 		t.Fatalf("wrong final receipt: %s", detail)
 	}
-	if _, action := s.openDeskDetail(rows[1]); action == nil || action.issue != delivery.Number || action.digest != delivery.Final {
+	if action == nil || action.issue != delivery.Number || action.digest != delivery.Final {
 		t.Fatalf("pending detail did not bind the delivery: %+v", action)
 	}
 	st.Issues[0].Final = "wrong-digest"
-	if detail, action := s.openDeskDetail(s.inboxRows(st)[1]); action != nil ||
+	if detail, action, view := s.openDeskDetail(s.inboxRows(st)[1]); action != nil || view != nil ||
 		!strings.Contains(detail, "does not match") || strings.Contains(detail, "+final C") {
 		t.Fatalf("displayed an unverified patch: %s", detail)
 	}
 	if err := os.Remove(s.artifactPath(delivery.Number, c.Ticket, c.Attempt, "candidate")); err != nil {
 		t.Fatal(err)
 	}
-	if detail, action := s.openDeskDetail(rows[1]); action != nil || !strings.Contains(detail, "candidate.json") {
+	if detail, action, view := s.openDeskDetail(rows[1]); action != nil || view != nil || !strings.Contains(detail, "candidate.json") {
 		t.Fatalf("missing candidate left an action: %s, %+v", detail, action)
 	}
 }
@@ -64,11 +66,11 @@ func TestInboxOnlyShowsOutstandingDecisions(t *testing.T) {
 		!strings.Contains(rows[0].load(), "new plan") || !strings.Contains(rows[0].load(), i.Digest) {
 		t.Fatalf("wrong draft: %v", rows)
 	}
-	if _, action := s.openDeskDetail(rows[0]); action == nil || !action.approvePlan || action.issue != i.Number || action.digest != i.Digest {
+	if _, action, _ := s.openDeskDetail(rows[0]); action == nil || !action.approvePlan || action.issue != i.Number || action.digest != i.Digest {
 		t.Fatalf("pending detail did not bind the plan: %+v", action)
 	}
 	st.Issues[1].Number = 0
-	if detail, action := s.openDeskDetail(s.inboxRows(st)[0]); action != nil || !strings.Contains(detail, "Plan changed") {
+	if detail, action, _ := s.openDeskDetail(s.inboxRows(st)[0]); action != nil || !strings.Contains(detail, "Plan changed") {
 		t.Fatalf("displayed an unnumbered plan: %s, %+v", detail, action)
 	}
 	zero := 0
@@ -77,7 +79,7 @@ func TestInboxOnlyShowsOutstandingDecisions(t *testing.T) {
 	}
 	st.Issues[1].Number = i.Number
 	st.Issues[1].Digest = "changed"
-	if detail, action := s.openDeskDetail(s.inboxRows(st)[0]); action != nil || !strings.Contains(detail, "Plan changed") {
+	if detail, action, _ := s.openDeskDetail(s.inboxRows(st)[0]); action != nil || !strings.Contains(detail, "Plan changed") {
 		t.Fatalf("displayed an unverified plan: %s, %+v", detail, action)
 	}
 	for _, tt := range []struct{ phase, final, label string }{

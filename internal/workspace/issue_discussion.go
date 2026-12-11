@@ -21,8 +21,7 @@ func (v *issueDiscussionView) anchor() *detailAnchor {
 	return &v.historyAt
 }
 
-func (v *issueDiscussionView) scroll(delta int, anchors []detailAnchor) {
-	anchor := v.anchor()
+func scrollDetailAnchor(anchor *detailAnchor, delta int, anchors []detailAnchor) {
 	row := detailRowAt(anchors, *anchor)
 	next := max(0, min(len(anchors)-1, row+delta))
 	if next != row {

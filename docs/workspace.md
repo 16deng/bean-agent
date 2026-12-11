@@ -79,7 +79,7 @@ bean
 
 `bean workspace attach` 从电脑终端或 SSH 进入工作台，自带调度器。SSH 断开后，在同一账号下再次执行该命令可接回已有 tmux 会话。使用 `bean workspace desk` 可以直接打开前台工作台。`Tab` 切换讨论、任务、Agent、收件箱、知识和终端，方向键选择，`Enter` 打开，`q` 返回。按 Ctrl+P 打开菜单可直达主对话、任务列表或 Inbox，按 Esc 返回原处。由操作者在 Terminal 中打开的 shell 进入项目原目录。
 
-查看详情时，方向键按终端行滚动。Markdown、代码和 Diff 以文本显示，长行按实际列宽在完整字素之间换行。制表符按每四列展开，终端控制字符和方向控制符以空格显示。用 `bean workspace patch ISSUE` 导出原始补丁。
+查看交付预览时，检查摘要显示通过数、失败数或缺少检查结果。按 `t` 可打开同一候选的测试日志，按 `q` 回到 Diff 的原阅读位置。历史候选使用各自保存的测试回执。查看详情时，方向键按终端行滚动。Markdown、代码和 Diff 以文本显示，长行按实际列宽在完整字素之间换行。制表符按每四列展开，终端控制字符和方向控制符以空格显示。用 `bean workspace patch ISSUE` 导出原始补丁。
 
 ## 接入外部 harness 与选择模型
 

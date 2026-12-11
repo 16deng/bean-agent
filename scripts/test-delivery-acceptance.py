@@ -23,7 +23,7 @@ def final_candidate(state, number, name, exit_code=0):
     patch = base64.b64encode(f"+{name} patch\n".encode()).decode()
     raw = json.dumps({"plan": plan, "ticket": "integration", "attempt": 1,
                       "changes": None, "patch": patch,
-                      "tests": [{"name": "unit", "exit": exit_code, "output": name}]},
+                      "tests": [{"name": "unit", "exit": exit_code, "output": name + " log"}]},
                      separators=(",", ":")).encode()
     file = state / "deliveries" / str(number) / "integration" / "1" / "candidate.json"
     file.parent.mkdir(parents=True, exist_ok=True)
@@ -87,10 +87,17 @@ def run(binary, root, columns):
         expect("#2 Delivery")
         expect(second["final"][:16])
         expect("+old patch")
-        expect("a Accept")
+        expect("a Accept", visible=("1 passed",), hidden=("old log",))
         # Scroll once so cancel must restore the existing detail position.
         send(b"\x1b[B")
         expect("a Accept")
+        send("t")
+        expect("#2 Tests")
+        expect("q Changes", visible=("PASS  unit  (exit 0)", "old log", second["final"][:16]),
+               hidden=("a Accept", "+old patch"))
+        send("ayq")
+        expect("a Accept", visible=("+old patch",), hidden=("old log", second["final"][:16]))
+        assert file.read_bytes() == original
         controls["resize"](22, 8)
         expect(CLEAR)
         expect("#2 Delivery")
@@ -159,6 +166,13 @@ def run(binary, root, columns):
 
         send(b"\x1b[B\r")
         expect("#1 Delivery")
+        expect("a Accept", visible=("1 failed",), hidden=("failing log",))
+        send("t")
+        expect("#1 Tests")
+        expect("q Changes", visible=("FAIL  unit  (exit 1)", "failing log", first["final"][:16]),
+               hidden=("old log",))
+        send("q")
+        expect("a Accept")
         send("a")
         expect("Accept delivery #1?")
         send("y")
@@ -221,7 +235,11 @@ def run(binary, root, columns):
             second_leave()
         send(b"q\x1b[B\r")
         expect("+replacement patch")
-        expect("Tab Switch", absent=("a Accept",))
+        expect("t Tests", absent=("a Accept",))
+        send("t")
+        expect("q Changes", visible=("replacement log", replacement["final"][:16]), hidden=("old log", "a Accept"))
+        send("q")
+        expect("t Tests", visible=("+replacement patch",), hidden=("replacement log", "a Accept"))
         send("ay")
         leave()
     assert file.read_bytes() == recorded
