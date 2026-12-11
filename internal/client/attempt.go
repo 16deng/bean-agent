@@ -2,11 +2,42 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 
 	"github.com/16deng/bean-agent/internal/domain"
 )
+
+func (c Client) ClaimReserved(ctx context.Context, run int, attempt string) (w domain.Work, err error) {
+	if run < 1 || !domain.ValidRequestKey(attempt) {
+		return w, domain.Invalid
+	}
+	b, err := c.call(ctx, "POST", fmt.Sprintf("/v1/runs/%d/attempts/%s/claim", run, attempt), nil, http.StatusOK)
+	if err != nil {
+		return w, err
+	}
+	var spec json.RawMessage
+	if !exactFields(b, map[string]any{"run_id": &w.Run, "attempt_id": &w.Attempt, "spec": &spec, "input": &w.Input, "input_sha256": &w.InputHash}) ||
+		!exactFields(spec, map[string]any{"path": &w.Spec.Path, "operation": &w.Spec.Operation, "title": &w.Spec.Title, "acceptor": &w.Spec.Acceptor,
+			"output_path": &w.Spec.Output, "goal": &w.Spec.Goal, "test_suite_sha256": &w.Spec.Suite}) ||
+		w.Run != run || w.Attempt != attempt || len(w.Input) == 0 || domain.Hash(w.Input) != w.InputHash {
+		return domain.Work{}, domain.BadArtifact
+	}
+	return w, nil
+}
+
+func (c Client) InspectRun(ctx context.Context, run int) (v domain.Inspection, err error) {
+	b, err := c.call(ctx, "GET", fmt.Sprintf("/v1/threads/ledger/deliveries/%d", run), nil, http.StatusOK)
+	if err != nil {
+		return v, err
+	}
+	err = json.Unmarshal(b, &v)
+	if err != nil || v.Thread != domain.Thread || v.Run != run {
+		return domain.Inspection{}, domain.BadArtifact
+	}
+	return v, nil
+}
 
 // Confirm only the fresh, pre-delivery state of this coding attempt.
 func attemptState(raw []byte, run int, attempt, hash, state string) bool {

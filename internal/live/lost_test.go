@@ -97,7 +97,7 @@ func TestLauncherRecordsUncertainStart(t *testing.T) {
 				Main: client.Client{Addr: addr, Token: "main"}, Worker: client.Client{Addr: addr, Token: "worker"},
 				Selection: domain.Selection{Revision: 1, Digest: spec.Digest()},
 			}
-			_, err := execute(t.Context(), o, 1, &journal{}, make(chan struct{}), make(chan struct{}))
+			_, err := execute(t.Context(), o, 1, nil, &journal{}, make(chan struct{}), make(chan struct{}))
 			if starts.Load() != 1 || err == nil {
 				t.Fatal(starts.Load(), err)
 			}

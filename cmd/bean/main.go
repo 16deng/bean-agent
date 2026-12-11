@@ -113,7 +113,7 @@ func run(args []string) error {
 		}
 		return json.NewEncoder(os.Stdout).Encode(v)
 	}
-	if args[0] == "live-code" {
+	if args[0] == "live-code" || args[0] == "resume-code" {
 		return liveCode(args, c)
 	}
 	if args[0] == "mcp" && len(args) == 1 {
@@ -503,4 +503,4 @@ func serve(a string) error {
 	return e
 }
 
-const clientUsage = usage + " | mcp | open-late RUN OLD_ATTEMPT SHA256 | list-late RUN OLD_ATTEMPT [AFTER_SHA256] | retry-result RUN ATTEMPT | retry-checked RUN ATTEMPT INPUT_SHA --stopped EVIDENCE | send-inputs RUN ATTEMPT | receive-inputs RUN ATTEMPT | " + projectMarkdownUsage + " | " + deviceUsage
+const clientUsage = usage + " | mcp | resume-code RUN NEXT_ATTEMPT | open-late RUN OLD_ATTEMPT SHA256 | list-late RUN OLD_ATTEMPT [AFTER_SHA256] | retry-result RUN ATTEMPT | retry-checked RUN ATTEMPT INPUT_SHA --stopped EVIDENCE | send-inputs RUN ATTEMPT | receive-inputs RUN ATTEMPT | " + projectMarkdownUsage + " | " + deviceUsage
