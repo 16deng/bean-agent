@@ -22,11 +22,19 @@ func (c Client) RegisterProject(ctx context.Context, reg domain.ProjectRegistrat
 }
 
 func (c Client) Project(ctx context.Context, id string) (domain.Project, error) {
+	return c.project(ctx, id, "")
+}
+
+func (c Client) ProjectRegistrationReceipt(ctx context.Context, id string) (domain.Project, error) {
+	return c.project(ctx, id, "/registration")
+}
+
+func (c Client) project(ctx context.Context, id, suffix string) (domain.Project, error) {
 	var out domain.Project
 	if !domain.ValidProjectID(id) {
 		return out, domain.Invalid
 	}
-	raw, err := c.call(ctx, http.MethodGet, "/v1/projects/"+url.PathEscape(id), nil, http.StatusOK)
+	raw, err := c.call(ctx, http.MethodGet, "/v1/projects/"+url.PathEscape(id)+suffix, nil, http.StatusOK)
 	if err != nil {
 		return out, err
 	}

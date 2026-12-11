@@ -2,7 +2,11 @@
 
 package project
 
-import "github.com/16deng/bean-agent/internal/domain"
+import (
+	"context"
+
+	"github.com/16deng/bean-agent/internal/domain"
+)
 
 type Host struct{}
 
@@ -15,4 +19,8 @@ func (h *Host) Publish(string, []byte) error           { return domain.Unavailab
 func (h *Host) PublishCheckpoint(string, []byte) error { return domain.Unavailable }
 func (h *Host) RemoveCopy(string, []byte) error        { return domain.Unavailable }
 func (h *Host) SaveCopy(string, []byte) error          { return domain.Unavailable }
-func (h *Host) ReadCopy(string) ([]byte, error)        { return nil, domain.Unavailable }
+
+func RegisterRepository(context.Context, string, string, string, Registry) (domain.Project, error) {
+	return domain.Project{}, domain.Unavailable
+}
+func (h *Host) ReadCopy(string) ([]byte, error) { return nil, domain.Unavailable }
