@@ -57,7 +57,7 @@ def check_wide_conversations(frontend, env, repo, state):
         expect("\x1b[22;33H", visible=(*sidebar, "> 乙e\u0301"))
 
         send(b"\x10\x1b[B\r")
-        expect("› #2  draft")
+        expect("#2  draft  Second issue", visible=("› ◉ #2  draft  Second issue", "[Issues]"))
         send(b"\r")
         expect("\x1b[22;31H", visible=("› #2  Second issue", "#2 Issue message", "Second discussion only"),
                hidden=("First discussion only", "> 乙e\u0301"))
@@ -78,7 +78,7 @@ def check_wide_conversations(frontend, env, repo, state):
         expect("q Back", visible=("› Inbox", "Review plan  #2"))
 
         send(b"\x10\x1b[B\r")
-        expect("› #2  draft")
+        expect("#2  draft  Second issue", visible=("› ◉ #2  draft  Second issue", "[Issues]"))
         send(b"\x1b[B\x1b[B\r")
         expect("\x1b[22;31H", visible=("› #1  First issue", "First discussion only"),
                hidden=("Second discussion only", second))
