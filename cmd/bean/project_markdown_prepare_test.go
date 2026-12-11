@@ -46,8 +46,8 @@ func TestProjectMarkdownPrepareCuration(t *testing.T) {
 		return receipt
 	}
 	first := appendNote("observed-bounds", "# Findings\r\n\r\nUse a half-open interval.\r\n\tRetain <example>\x00as text.\r\n\r\nFULL_RECORD_TAIL\r\n")
-	second := appendNote("title-only", "# 账本边界 👩‍💻\u2029")
-	third := appendNote("invisible-summary", "# 保留标题\n\n\uFEFF\x00\n")
+	second := appendNote("title-only", "# 账本边界 👩‍💻 ❤️\u2029")
+	third := appendNote("invisible-summary", "# 保留标题\n\n\uFEFF\x00\uFE0F\n")
 	selected := func(n domain.WorkNoteRef) domain.WorkNoteSelection {
 		return domain.WorkNoteSelection{Issue: n.Issue, ID: n.ID, Digest: n.Digest}
 	}
@@ -60,7 +60,7 @@ func TestProjectMarkdownPrepareCuration(t *testing.T) {
 	for _, want := range []string{
 		"# 月报 \\[摘录\\] \\<notes\\>\n\n",
 		"    Note 1. Use a half-open interval. Retain <example> as text.\n",
-		"    Note 2. # 账本边界 👩‍💻\n",
+		"    Note 2. # 账本边界 👩‍💻 ❤️\n",
 		"    Note 3. # 保留标题\n",
 		"\n## Sources\n\n",
 		fmt.Sprintf("Note 1 · Issue %d · Run %d · Attempt `%s` · Work note %d · SHA-256 `%s`", first.Issue, first.Run, first.Attempt, first.ID, first.Digest),
@@ -76,10 +76,12 @@ func TestProjectMarkdownPrepareCuration(t *testing.T) {
 	if _, err := worker.PrepareProjectMarkdown(ctx, req); !errors.Is(err, domain.Denied) {
 		t.Fatal("worker could prepare project knowledge", err)
 	}
-	invisibleTitle := req
-	invisibleTitle.Title = "\uFEFF"
-	if _, err := main.PrepareProjectMarkdown(ctx, invisibleTitle); !errors.Is(err, domain.Invalid) {
-		t.Fatal("prepare accepted an invisible title", err)
+	for _, title := range []string{"\uFEFF", "\uFE0F", "\u115F", "\u2800"} {
+		invisibleTitle := req
+		invisibleTitle.Title = title
+		if _, err := main.PrepareProjectMarkdown(ctx, invisibleTitle); !errors.Is(err, domain.Invalid) {
+			t.Fatalf("prepare accepted an invisible title %q: %v", title, err)
+		}
 	}
 	bad := req
 	bad.Sources = slices.Clone(req.Sources)

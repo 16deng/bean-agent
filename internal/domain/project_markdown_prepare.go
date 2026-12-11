@@ -110,6 +110,11 @@ func workNoteExcerpt(note WorkNote) (string, error) {
 
 func readableMarkdownText(text string) bool {
 	return strings.IndexFunc(text, func(r rune) bool {
-		return unicode.IsGraphic(r) && !unicode.IsSpace(r)
+		// Marks and format characters can accompany readable text, but a
+		// variation selector or blank braille cell alone supplies no excerpt.
+		if r == '\u2800' || unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r) {
+			return false
+		}
+		return unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsPunct(r) || unicode.IsSymbol(r)
 	}) >= 0
 }
