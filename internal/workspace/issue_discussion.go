@@ -24,10 +24,10 @@ func (v *issueDiscussionView) scroll(delta, lines int) {
 func (v *issueDiscussionView) show(issue *Issue) (text string, offset int, footer string) {
 	if v.plan {
 		data, _ := json.MarshalIndent(issue, "", "  ")
-		return "Plan " + issue.Digest + "\n\n" + string(data), v.planAt, "↑↓ Scroll  q Discussion  m Main"
+		return fmt.Sprintf("#%d Plan %s\n\n%s", issue.Number, issue.Digest, data), v.planAt, "↑↓ Scroll  q Discussion  m Main"
 	}
 	var textBuilder strings.Builder
-	fmt.Fprintf(&textBuilder, "Issue discussion\n%s\n\n", issue.Plan.Goal)
+	fmt.Fprintf(&textBuilder, "#%d Issue discussion\n%s\n\n", issue.Number, issue.Plan.Goal)
 	if len(issue.Comments) == 0 {
 		textBuilder.WriteString("No comments yet")
 	}
