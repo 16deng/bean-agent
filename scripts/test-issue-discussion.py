@@ -31,7 +31,10 @@ def check_wide_conversations(frontend, env, repo, state):
     first = "第一项"
     second = "任务二 e\u0301"
     sidebar = ("Conversations", " │ ", "#1  First issue", "#2  Second issue")
-    with terminal(frontend, env, 112, repo, controls=controls, controlling=True) as (_, expect, send, leave):
+    # Darwin closes access to a controlling terminal when its session leader
+    # exits. Use an ordinary PTY there to keep testing post-exit input.
+    with terminal(frontend, env, 112, repo, controls=controls,
+                  controlling=sys.platform == "linux") as (_, expect, send, leave):
         expect("\x1b[18;31H", visible=(*sidebar, "› Main conversation", "Talk to lead"))
         controls["resize"](112, 24)
         expect("\x1b[22;31H", visible=sidebar)

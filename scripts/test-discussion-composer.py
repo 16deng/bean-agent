@@ -217,7 +217,9 @@ def run(binary, root, project_entry):
         expect("Go to")
         send(b"\x1b")
         split_at = time.monotonic()
-        time.sleep(0.08)
+        # Split the sequence across reads with room for host scheduling inside
+        # the parser's 150 ms inter-byte deadline.
+        time.sleep(0.03)
         menu_split_ms = round(1000 * (time.monotonic() - split_at), 1)
         send(b"[B")
         try:
@@ -225,7 +227,7 @@ def run(binary, root, project_entry):
         except AssertionError as error:
             raise AssertionError(f"split arrow after {menu_split_ms} ms: {error}") from error
         send(b"\x1b[")
-        time.sleep(0.08)
+        time.sleep(0.03)
         send(b"\x1b[B")
         expect("› Inbox", visible=("Go to",), hidden=("[B",))
         send(b"\x1b[\x1b\r")
