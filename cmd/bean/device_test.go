@@ -128,10 +128,13 @@ func TestDevicePairingHTTP(t *testing.T) {
 	if err != nil || json.Unmarshal(claim, &work) != nil || !domain.ValidRequestKey(work.Attempt) || work.InputHash != domain.Hash([]byte(before)) {
 		t.Fatal("active device did not claim selected work")
 	}
-	if _, err := d.Start(ctx, 1, domain.Hash([]byte("unexpected input"))); err == nil {
+	if _, err := d.Start(ctx, 1, work.Attempt, domain.Hash([]byte("unexpected input"))); err == nil {
 		t.Fatal("device started work with the wrong expected input digest")
 	}
-	if started, err := d.Start(ctx, 1, work.InputHash); err != nil || !json.Valid(started) {
+	if _, err := d.Start(ctx, 1, work.Attempt+"-different", work.InputHash); err == nil {
+		t.Fatal("device started work with a different attempt identity")
+	}
+	if started, err := d.Start(ctx, 1, work.Attempt, work.InputHash); err != nil || started.Attempt != work.Attempt {
 		t.Fatal("paired ticket did not start the claimed work")
 	}
 	candidate := []byte(after)

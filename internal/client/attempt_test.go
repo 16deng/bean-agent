@@ -33,6 +33,50 @@ func TestDistinguishStartGrantFromUnknown(t *testing.T) {
 	}
 }
 
+func TestDeviceStartVerifiesExactReceipt(t *testing.T) {
+	hash := domain.Hash([]byte("selected input"))
+	want := domain.Delivery{Thread: domain.Thread, Run: 1, Issue: 2, Revision: 3, Attempt: "a", RunState: "running", IssueState: "open", WriteState: "pending", InputHash: hash}
+	raw, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		body string
+		ok   bool
+	}{
+		{"exact", string(raw), true},
+		{"repeated attempt", strings.Replace(string(raw), `{`, `{"attempt_id":"other",`, 1), false},
+		{"wrong field case", strings.Replace(string(raw), `"run_state"`, `"RUN_STATE"`, 1), false},
+		{"missing write state", strings.TrimSuffix(string(raw), `,"write_state":"pending"}`) + `}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ticket := domain.Hash([]byte("test ticket"))
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/v1/runs/1/attempts/a/start" || r.Header.Get("Authorization") != "Device "+ticket {
+					t.Error("unexpected device request")
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				fmt.Fprint(w, tc.body)
+			}))
+			defer s.Close()
+			d, err := NewDeviceClient(s.URL, ticket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := d.Start(t.Context(), 1, "a", hash)
+			if tc.ok {
+				if err != nil || got != want {
+					t.Fatalf("valid receipt: %+v %v", got, err)
+				}
+			} else if err != invalidReply || got != (domain.Delivery{}) {
+				t.Fatalf("malformed receipt: %+v %v", got, err)
+			}
+		})
+	}
+}
+
 func TestClaimMustIdentifyTheReservedWork(t *testing.T) {
 	code := []byte("selected source")
 	w := domain.Work{Run: 1, Attempt: "next", Spec: domain.CodingSpec("main"), Input: code, InputHash: domain.Hash(code)}
