@@ -172,7 +172,8 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 			refresh = replyTicks.C
 			reply = send.replyLines(columns, received != nil)
 		}
-		var screen, viewDetail string
+		var screen string
+		var discussionAnchors []detailAnchor
 		var confirmationAction rune
 		if menuSelection >= 0 {
 			items := make([]row, len(deskMenu))
@@ -190,7 +191,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 		} else if acceptance != nil && acceptance.command != "" {
 			screen, confirmationAction = acceptance.confirmationScreen(columns, height, notice)
 		} else {
-			viewDetail = detail
+			var content []string
 			viewOffset, heading, footer := offset, "", ""
 			if discussion != nil {
 				opened, err := state.issue(discussion.number)
@@ -199,7 +200,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 					notice = "Issue is unavailable"
 				} else {
 					issue = opened
-					viewDetail, viewOffset, heading, footer = discussion.show(opened)
+					content, discussionAnchors, viewOffset, heading, footer = discussion.show(opened, max(12, columns)-1)
 				}
 			}
 			if acceptance != nil {
@@ -207,9 +208,11 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 				footer = "↑↓ Read  a Accept  q Back"
 			}
 			if footer == "" {
-				screen = renderDesk(state, issue, items, columns, height, page, selected, viewOffset, viewDetail, notice, reply)
+				screen = renderDesk(state, issue, items, columns, height, page, selected, viewOffset, detail, notice, reply)
+			} else if content != nil {
+				screen = renderDeskPageLines(state, issue, items, columns, height, page, selected, viewOffset, content, notice, heading, footer, nil)
 			} else {
-				screen = renderDeskPage(state, issue, items, columns, height, page, selected, viewOffset, viewDetail, notice, heading, footer, nil)
+				screen = renderDeskPage(state, issue, items, columns, height, page, selected, viewOffset, detail, notice, heading, footer, nil)
 			}
 		}
 		if err := display.paint(out, screen, columns, height); err != nil {
@@ -359,7 +362,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 					if event.key.value == deskDown {
 						delta = 1
 					}
-					discussion.scroll(delta, len(detailLines(viewDetail, max(12, columns)-1)))
+					discussion.scroll(delta, discussionAnchors)
 				case 'p':
 					discussion.plan = true
 				case 'i':
@@ -723,6 +726,14 @@ func renderDesk(st State, issue *Issue, rows []row, width, height, page, selecte
 }
 
 func renderDeskPage(st State, issue *Issue, rows []row, width, height, page, selected, offset int, detail, notice, heading, footer string, reply []string) string {
+	var content []string
+	if detail != "" {
+		content = detailLines(detail, max(12, width)-1)
+	}
+	return renderDeskPageLines(st, issue, rows, width, height, page, selected, offset, content, notice, heading, footer, reply)
+}
+
+func renderDeskPageLines(st State, issue *Issue, rows []row, width, height, page, selected, offset int, content []string, notice, heading, footer string, reply []string) string {
 	width, height = max(12, width), max(8, height)
 	title := "BeanAgent  ·  " + filepath.Base(st.Repository)
 	if issue != nil {
@@ -734,8 +745,7 @@ func renderDeskPage(st State, issue *Issue, rows []row, width, height, page, sel
 	}
 	lines := []string{title, header, heading}
 	size := height - 5 - len(reply)
-	if detail != "" {
-		content := detailLines(detail, width-1)
+	if len(content) != 0 {
 		offset := min(offset, len(content)-1)
 		lines = append(lines, content[offset:min(len(content), offset+size)]...)
 	} else {
