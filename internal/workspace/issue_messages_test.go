@@ -14,7 +14,11 @@ func TestIssueDeliverySerializesTaskClaim(t *testing.T) {
 			if _, err := git(ctx, repo, nil, "init", "-q"); err != nil {
 				t.Fatal(err)
 			}
-			common, err := commonGitDir(ctx, repo)
+			root, err := repository(ctx, repo)
+			if err != nil {
+				t.Fatal(err)
+			}
+			common, err := commonGitDir(ctx, root)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -27,7 +31,7 @@ func TestIssueDeliverySerializesTaskClaim(t *testing.T) {
 				Plan: Plan{Proposal: Proposal{Tickets: []Ticket{a, b}}, Config: Config{Parallelism: 2}},
 				Runs: map[string]Run{"a": {Status: "running", Attempts: []Attempt{{Number: 1}}},
 					"b": {Status: "blocked", Attempts: []Attempt{{Number: 1}}}}}
-			if err := atomicJSON(store.Dir, store.statePath(), State{Version: 1, Repository: repo, ProjectID: project, Issues: []Issue{issue}}); err != nil {
+			if err := atomicJSON(store.Dir, store.statePath(), State{Version: 1, Repository: root, ProjectID: project, Issues: []Issue{issue}}); err != nil {
 				t.Fatal(err)
 			}
 			box := issueInbox{store: store, job: job{issue: issue, ticket: a, attempt: 1}}
