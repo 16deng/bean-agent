@@ -143,3 +143,33 @@ func TestMuxTUISplitPaneInteractivePTY(t *testing.T) {
 		}
 	}
 }
+
+func TestMuxCommandRejectsInvalidArgsAndNonTTY(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux mux CLI test requires Linux")
+	}
+	var out, diag strings.Builder
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"unknown flag", []string{"--bogus"}, "unknown bean mux argument"},
+		{"missing main value", []string{"--main"}, "--main requires a command"},
+		{"missing worker value", []string{"--worker"}, "--worker requires NAME:COMMAND"},
+		{"malformed worker", []string{"--worker", "onlyname"}, "NAME:COMMAND"},
+		{"empty worker name", []string{"--worker", ":/bin/sh"}, "NAME:COMMAND"},
+		{"non-tty", nil, "interactive terminal"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := Command(tc.args, nil, &out, &diag)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Command(%v) err = %v, want substring %q", tc.args, err, tc.want)
+			}
+		})
+	}
+	if _, err := StartSession("bad", "bad", "worker", t.TempDir(), []string{"/nonexistent/bean-mux-cli"}, 10, 40, nil); err == nil {
+		t.Fatal("StartSession accepted nonexistent executable")
+	}
+}
+
