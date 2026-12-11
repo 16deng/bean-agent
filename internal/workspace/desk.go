@@ -3,7 +3,9 @@ package workspace
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -23,7 +25,7 @@ type row struct {
 	load          func() string
 }
 
-func (s Store) desk(parent context.Context, input, out *os.File) error {
+func (s Store) desk(parent context.Context, input, out *os.File) (result error) {
 	if !term.IsTerminal(int(input.Fd())) || !term.IsTerminal(int(out.Fd())) {
 		return fmt.Errorf("the workbench requires a terminal; use status for JSON")
 	}
@@ -39,37 +41,51 @@ func (s Store) desk(parent context.Context, input, out *os.File) error {
 	if err != nil {
 		return err
 	}
-	defer term.Restore(fd, mode)
-	fmt.Fprint(out, "\x1b[?1049h")
-	defer fmt.Fprint(out, "\x1b[?1049l")
+	defer func() { result = errors.Join(result, term.Restore(fd, mode)) }()
+	fmt.Fprint(out, "\x1b[?1049h\x1b[?2004h")
+	defer fmt.Fprint(out, "\x1b[?2004l\x1b[?1049l")
 	ticks := time.NewTicker(500 * time.Millisecond)
 	defer ticks.Stop()
-	key := make(chan byte, 1)
+	type reading struct {
+		key deskKey
+		err error
+	}
+	inputReader := bufio.NewReader(deskTerminalReader{input})
+	key := make(chan reading, 1)
 	keys := func() {
 		go func() {
-			var one [1]byte
-			if _, err := io.ReadFull(input, one[:]); err != nil {
-				close(key)
-			} else {
-				key <- one[0]
-			}
+			event, err := readDeskKey(inputReader)
+			key <- reading{event, err}
 		}()
 	}
+	var composer *discussionComposer
+	defer func() {
+		if composer != nil {
+			result = errors.Join(result, composer.close())
+		}
+	}()
 	keys()
-	page, selected, escape, offset := 0, 0, 0, 0
+	page, selected, offset := 0, 0, 0
 	last, detail, notice := "", "", ""
 	for {
-		state, readErr := s.read()
-		if readErr != nil {
-			return readErr
-		}
-		issue, _ := state.current()
-		items := s.rows(state, issue, page)
-		if selected >= len(items) && len(items) != 0 {
-			selected = len(items) - 1
-		}
 		columns, height, _ := term.GetSize(int(out.Fd()))
-		screen := renderDesk(state, issue, items, columns, height, page, selected, offset, detail, notice)
+		var state State
+		var items []row
+		var screen string
+		if composer != nil {
+			screen = renderDiscussionComposer(composer.draft, columns, height, notice)
+		} else {
+			state, err = s.read()
+			if err != nil {
+				return err
+			}
+			issue, _ := state.current()
+			items = s.rows(state, issue, page)
+			if selected >= len(items) && len(items) != 0 {
+				selected = len(items) - 1
+			}
+			screen = renderDesk(state, issue, items, columns, height, page, selected, offset, detail, notice)
+		}
 		if screen != last {
 			fmt.Fprint(out, "\x1b[H\x1b[2J", strings.ReplaceAll(screen, "\n", "\r\n"))
 			last = screen
@@ -82,66 +98,90 @@ func (s Store) desk(parent context.Context, input, out *os.File) error {
 				notice = err.Error()
 			}
 		case <-ticks.C:
-		case ch, ok := <-key:
-			if !ok || ch == 3 || ch == 4 {
+			if composer != nil {
+				if err := composer.checkpoint(); err != nil {
+					notice = err.Error()
+				}
+			}
+		case event := <-key:
+			if errors.Is(event.err, io.EOF) || event.key.value == 3 || event.key.value == 4 {
 				return nil
 			}
-			if ch == 27 {
-				escape = 1
-			} else if escape == 1 && ch == '[' {
-				escape = 2
-			} else if escape == 2 {
-				if ch == 'A' || ch == 'B' {
-					delta := -1
-					if ch == 'B' {
-						delta = 1
-					}
-					if detail != "" {
-						offset = max(0, min(len(detailLines(detail, max(12, columns)-1))-1, offset+delta))
+			if event.err != nil {
+				return event.err
+			}
+			if composer != nil {
+				switch event.key.value {
+				case '\x07':
+					if err := composer.checkpoint(); err != nil {
+						notice = err.Error()
 					} else {
-						selected = max(0, min(len(items)-1, selected+delta))
+						composer.unlock()
+						composer, notice = nil, ""
 					}
+				case '\r':
+					sent, err := s.sendDiscussionDraft(ctx, composer)
+					notice = ""
+					if sent {
+						err = errors.Join(err, composer.close())
+						composer = nil
+					}
+					if err != nil {
+						notice = err.Error()
+					}
+				default:
+					notice = composer.edit(event.key)
 				}
-				escape = 0
-			} else {
-				escape = 0
-				switch ch {
-				case 'q':
-					if detail == "" {
-						return nil
+				keys()
+				continue
+			}
+			switch event.key.value {
+			case deskUp, deskDown:
+				delta := -1
+				if event.key.value == deskDown {
+					delta = 1
+				}
+				if detail != "" {
+					offset = max(0, min(len(detailLines(detail, max(12, columns)-1))-1, offset+delta))
+				} else {
+					selected = max(0, min(len(items)-1, selected+delta))
+				}
+			case 'q':
+				if detail == "" {
+					return nil
+				}
+				detail, offset = "", 0
+			case '\t':
+				page, selected, detail, offset = (page+1)%len(sections), 0, "", 0
+			case '\r', '\n':
+				switch {
+				case page == 0 && selected == 0 && detail == "":
+					composer, err = s.openDiscussionComposer()
+					notice = ""
+					if err != nil {
+						notice = err.Error()
 					}
-					detail, offset = "", 0
-				case '\t':
-					page, selected, detail, offset = (page+1)%len(sections), 0, "", 0
-				case '\r', '\n':
-					switch {
-					case page == 0 && selected == 0 && detail == "":
-						term.Restore(fd, mode)
-						notice = s.prompt(ctx, input, out)
-						if _, err = term.MakeRaw(fd); err != nil {
-							return err
-						}
-						last = ""
-					case page == 5 && detail == "":
-						if err := state.verifyExecutionProject(ctx); err != nil {
-							notice = err.Error()
-							break
-						}
-						term.Restore(fd, mode)
-						cmd := exec.CommandContext(ctx, "/bin/sh", "-i")
-						cmd.Dir, cmd.Stdin, cmd.Stdout, cmd.Stderr = state.Repository, input, out, out
-						if err = cmd.Run(); err != nil {
-							notice = err.Error()
-						}
-						if _, err = term.MakeRaw(fd); err != nil {
-							return err
-						}
-						last = ""
-					case len(items) != 0 && detail == "":
-						detail, offset = items[selected].detail, 0
-						if items[selected].load != nil {
-							detail = items[selected].load()
-						}
+				case page == 5 && detail == "":
+					if err := state.verifyExecutionProject(ctx); err != nil {
+						notice = err.Error()
+						break
+					}
+					fmt.Fprint(out, "\x1b[?2004l")
+					term.Restore(fd, mode)
+					cmd := exec.CommandContext(ctx, "/bin/sh", "-i")
+					cmd.Dir, cmd.Stdin, cmd.Stdout, cmd.Stderr = state.Repository, input, out, out
+					if err = cmd.Run(); err != nil {
+						notice = err.Error()
+					}
+					if _, err = term.MakeRaw(fd); err != nil {
+						return err
+					}
+					fmt.Fprint(out, "\x1b[?2004h")
+					last = ""
+				case len(items) != 0 && detail == "":
+					detail, offset = items[selected].detail, 0
+					if items[selected].load != nil {
+						detail = items[selected].load()
 					}
 				}
 			}
@@ -150,34 +190,58 @@ func (s Store) desk(parent context.Context, input, out *os.File) error {
 	}
 }
 
-func (s Store) prompt(ctx context.Context, input, out *os.File) string {
-	fmt.Fprint(out, "\x1b[H\x1b[2JDiscussion\nType a message or use /plan TEXT, /approve SHA256, /accept ISSUE SHA256\n\n> ")
-	line, err := bufio.NewReader(input).ReadString('\n')
-	if err != nil {
-		return ""
+func (s Store) sendDiscussionDraft(ctx context.Context, composer *discussionComposer) (bool, error) {
+	d := &composer.draft
+	if strings.TrimSpace(d.Text) == "" {
+		return false, errors.New("Enter a message")
 	}
-	line = strings.TrimSpace(line)
-	head, rest, _ := strings.Cut(line, " ")
+	if d.MessageID == "" {
+		d.MessageID = rand.Text()
+	}
+	if err := composer.checkpoint(); err != nil {
+		return false, err
+	}
+	err := s.submitDiscussionText(ctx, d.Text, d.MessageID)
+	if err != nil {
+		state, readErr := s.read()
+		if readErr != nil || !state.receivedDiscussion(d.MessageID) {
+			return false, errors.Join(err, readErr)
+		}
+		if !errors.Is(err, errDiscussionAlreadyReceived) {
+			err = fmt.Errorf("Message saved; follow-up failed: %w", err)
+		}
+	}
+	*d = discussionDraft{}
+	return true, err
+}
+
+func (s Store) submitDiscussionText(ctx context.Context, text, id string) error {
+	var err error
+	if strings.ContainsRune(text, '\n') {
+		_, err = s.discussMessage(ctx, text, false, id)
+		return err
+	}
+	head, rest, _ := strings.Cut(strings.TrimSpace(text), " ")
 	switch head {
 	case "/approve":
-		err = s.approve(ctx, strings.TrimSpace(rest))
+		err = s.approveDiscussionCommand(ctx, strings.TrimSpace(rest), id)
 	case "/accept":
 		fields := strings.Fields(rest)
 		if len(fields) != 2 {
-			return "Use /accept ISSUE SHA256"
+			return errors.New("Use /accept ISSUE SHA256")
 		}
 		var issue int
 		issue, err = positive(fields[0])
 		if err == nil {
-			err = s.accept(issue, fields[1])
+			err = s.acceptDiscussionCommand(issue, fields[1], id)
 		}
 	case "/plan":
-		_, err = s.discuss(ctx, rest, true)
+		_, err = s.discussMessage(ctx, rest, true, id)
 	case "/comment":
 		number, parts, ok := strings.Cut(rest, " ")
 		task, message, hasMessage := strings.Cut(parts, " ")
 		if !ok || !hasMessage {
-			return "Use /comment ISSUE TASK|- MESSAGE"
+			return errors.New("Use /comment ISSUE TASK|- MESSAGE")
 		}
 		var issue int
 		issue, err = positive(number)
@@ -185,22 +249,17 @@ func (s Store) prompt(ctx context.Context, input, out *os.File) string {
 			if task == "-" {
 				task = ""
 			}
-			err = s.comment(issue, task, message)
+			err = s.commentDiscussionCommand(issue, task, message, id)
 		}
 	case "/retry":
 		task, evidence, _ := strings.Cut(rest, " ")
-		err = s.retry(task, evidence)
+		err = s.retryDiscussionCommand(task, evidence, id)
 	case "/main":
-		err = s.switchMain(strings.TrimSpace(rest))
-	case "":
-		return ""
+		err = s.switchMainDiscussionCommand(strings.TrimSpace(rest), id)
 	default:
-		_, err = s.discuss(ctx, line, false)
+		_, err = s.discussMessage(ctx, text, false, id)
 	}
-	if err != nil {
-		return err.Error()
-	}
-	return ""
+	return err
 }
 
 func (s Store) rows(st State, issue *Issue, page int) []row {

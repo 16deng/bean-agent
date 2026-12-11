@@ -1,0 +1,218 @@
+"""Exercise the Git workbench composer with a real PTY and a fixed agent."""
+
+import argparse
+from contextlib import contextmanager
+import argparse
+import errno
+import fcntl
+import json
+import os
+from pathlib import Path
+import pty
+import select
+import struct
+import subprocess
+import sys
+import tempfile
+import termios
+import time
+
+
+@contextmanager
+def terminal(argv, env, columns, cwd):
+    master, slave = pty.openpty()
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 20, columns, 0, 0))
+    original = termios.tcgetattr(slave)
+    proc = subprocess.Popen(argv, cwd=cwd, stdin=slave, stdout=slave, stderr=slave, env=env)
+    screen = bytearray()
+    offset = 0
+
+    def expect(text):
+        nonlocal offset
+        wanted = text.encode()
+        deadline = time.monotonic() + 8
+        while True:
+            found = screen.find(wanted, offset)
+            if found >= 0:
+                offset = found + len(wanted)
+                return
+            left = deadline - time.monotonic()
+            if left <= 0 or not select.select([master], [], [], left)[0]:
+                raise AssertionError(f"missing {text!r} in {screen[-2400:]!r}")
+            try:
+                chunk = os.read(master, 16384)
+            except OSError as error:
+                if error.errno == errno.EIO:
+                    chunk = b""
+                else:
+                    raise
+            assert chunk, screen[-2400:]
+            screen.extend(chunk)
+
+    def send(value):
+        buf = memoryview(value if isinstance(value, bytes) else value.encode())
+        while buf:
+            buf = buf[os.write(master, buf):]
+
+    def exit_normally():
+        send(b"\x03")
+        assert proc.wait(timeout=8) == 0
+        # A restored canonical tty must accept input in the next foreground
+        # program. This also clears Darwin's transient PENDIN flag.
+        send(b"restore-probe\r")
+        assert select.select([slave], [], [], 2)[0], "restored terminal did not accept a line"
+        assert os.read(slave, 128) == b"restore-probe\n", "terminal line processing was not restored"
+        actual = termios.tcgetattr(slave)
+        assert actual == original, f"terminal attributes differ: before={original!r}, after={actual!r}"
+        expect("\x1b[?2004l")
+
+    try:
+        expect("\x1b[?2004h")
+        yield proc, expect, send, exit_normally
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=8)
+        os.close(master)
+        os.close(slave)
+
+
+def await_json(path, match):
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        if path.exists():
+            data = json.loads(path.read_text())
+            if match(data):
+                return data
+        time.sleep(0.025)
+    raise AssertionError(f"unmatched persisted record: {path.name}")
+
+
+def run(binary, root, project_entry):
+    env = {**os.environ, "HOME": str(root / "home"), "TERM": "xterm"}
+    env.pop("OPENAI_API_KEY", None)
+    env.pop("BEAN_WORKSPACE", None)
+    Path(env["HOME"]).mkdir()
+    repository = root / "repository"
+    subprocess.run(["git", "init", "-q", repository], env=env, check=True)
+    source = repository / "README.md"
+    source.write_text("pinned original bytes\n")
+    subprocess.run(["git", "-C", repository, "add", "."], env=env, check=True)
+    subprocess.run(["git", "-C", repository, "-c", "user.name=Fixture",
+                    "-c", "user.email=fixture@example.test", "commit", "-qm", "fixture"],
+                   env=env, check=True)
+    reads = root / "received.jsonl"
+    agent = root / "agent.py"
+    agent.write_text(
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        "request = json.load(sys.stdin)\n"
+        "assert all('message_id' not in entry for entry in request['discussion'])\n"
+        "body = request['discussion'][-1]['text']\n"
+        "with Path(sys.argv[1]).open('a') as output:\n"
+        "    output.write(json.dumps(body, ensure_ascii=False) + '\\n')\n"
+        "if body == 'fixture response fails':\n"
+        "    sys.exit(7)\n"
+        "print(json.dumps({'session': 'fixed', 'text': 'fixture reply'}))\n"
+    )
+    config = root / "config.json"
+    config.write_text(json.dumps({
+        "main": "lead", "reviewer": "lead", "context": ["README.md"],
+        "checks": {"fixture": {"argv": ["true"]}},
+        "agents": {"lead": {"kind": "command", "command": sys.executable,
+                            "args": [str(agent), str(reads)]}},
+    }))
+    state = root / "state"
+    argv = [str(binary), "workspace", "--state", str(state)]
+    if project_entry:
+        initialized = subprocess.check_output(
+            [binary, "workspace", "init", ".", config], env=env, cwd=repository, text=True)
+        state = Path(json.loads(initialized)["workspace"])
+        frontend = [str(binary)]
+    else:
+        subprocess.run([*argv, "init", str(repository), str(config)], env=env, check=True,
+                       stdout=subprocess.DEVNULL)
+        frontend = [*argv, "desk"]
+    state_file = state / "workspace.json"
+    draft_file = state / "discussion-draft.json"
+    original = "  /approve literal specimen\n" + "长中文" * 120 + "\n```go\n\treturn 安好\n```\n结尾e\u0301❌"
+    draft = original.removesuffix("e\u0301❌") + "好了\n待保存"
+
+    with terminal(frontend, env, 40, repository) as (_, expect, send, leave):
+        expect("Talk to lead")
+        send(b"\r")
+        expect("Ctrl+J Newline")
+        send(b"\x1b[200~" + original.encode() + b"\x1b[201~")
+        expect("结尾e\u0301❌")
+        send(b"\x1b[D\x7f\x1b[3~" + "好了\n待保存".encode())
+        expect("> 待保存")
+        await_json(draft_file, lambda value: value["text"] == draft)
+        send(b"\x1b[200~" + b"a" * 20000 + b"\x1b[201~")
+        expect("Paste exceeds the message limit")
+        send(b"\x1b[200~\x1b[31m\x1b[201~")
+        expect("Paste contains invalid UTF-8")
+        assert not reads.exists() and not json.loads(state_file.read_text()).get("discussion")
+        backup = state / "draft-fixture-backup.json"
+        draft_file.rename(backup)
+        draft_file.mkdir()
+        send("临" + "\x07")
+        expect("> 待保存临")
+        expect("save discussion draft")
+        draft_file.rmdir()
+        backup.rename(draft_file)
+        send(b"\x7f")
+        expect("> 待保存")
+        send(b"\x07")
+        expect("Talk to lead")
+        leave()
+
+    with terminal(frontend, env, 80, repository) as (proc, expect, send, _):
+        expect("Talk to lead")
+        send(b"\r")
+        expect("> 待保存")
+        with terminal(frontend, env, 80, repository) as (_, second_expect, second_send, second_leave):
+            second_expect("Talk to lead")
+            second_send(b"\r")
+            second_expect("open discussion draft: workspace operation is already running")
+            second_leave()
+        send("后缀")
+        draft += "后缀"
+        expect("> 待保存后缀")
+        saved = await_json(draft_file, lambda value: value["text"] == draft)
+        assert saved["cursor"] == len(draft.encode())
+        send(b"\x1b[200~incomplete paste")
+        proc.kill()
+        proc.wait(timeout=8)
+
+    with terminal(frontend, env, 40, repository) as (_, expect, send, leave):
+        expect("Talk to lead")
+        send(b"\r")
+        expect("> 待保存后缀")
+        send(b"\r")
+        expect("fixture reply")
+        records = await_json(state_file, lambda x: len(x.get("discussion", [])) == 2)["discussion"]
+        assert records[0]["role"] == "user" and records[0]["text"] == draft
+        assert len(reads.read_text().splitlines()) == 1
+        assert json.loads(reads.read_text()) == draft
+        assert not json.loads(draft_file.read_text())["text"]
+        send(b"\r")
+        expect("Ctrl+J Newline")
+        send("fixture response fails\r")
+        expect("Message saved; follow-up failed")
+        assert not json.loads(draft_file.read_text())["text"]
+        leave()
+    state_records = json.loads(state_file.read_text())["discussion"]
+    assert [m["text"] for m in state_records if m["role"] == "user"] == [draft, "fixture response fails"]
+    assert source.read_text() == "pinned original bytes\n"
+    print(json.dumps({"widths": [40, 80], "draft_bytes": len(draft.encode()),
+                      "user_messages": 2, "fixed_agent_requests": 2, "terminal_restored": True,
+                      "second_editor_rejected": True, "project_entry": project_entry}))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("--project-entry", action="store_true")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="bean-discussion-composer-") as temp:
+        run(args.binary.resolve(), Path(temp), args.project_entry)

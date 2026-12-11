@@ -273,10 +273,14 @@ func resultError(record, execution error) string {
 }
 
 func (s Store) retry(task, evidence string) error {
+	return s.retryDiscussionCommand(task, evidence, "")
+}
+
+func (s Store) retryDiscussionCommand(task, evidence, id string) error {
 	if strings.TrimSpace(evidence) == "" || len(evidence) > 8192 {
 		return errors.New("record how you checked the previous attempt")
 	}
-	return s.update(func(state *State) error {
+	return s.updateDiscussionCommand(id, func(state *State) error {
 		i, err := state.current()
 		if err != nil {
 			return err

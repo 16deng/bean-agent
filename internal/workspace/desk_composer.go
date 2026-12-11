@@ -1,0 +1,229 @@
+package workspace
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"unicode"
+
+	"github.com/rivo/uniseg"
+)
+
+const maxDiscussionBytes = 8192
+
+type discussionDraft struct {
+	Text      string `json:"text"`
+	Cursor    int    `json:"cursor"`
+	MessageID string `json:"message_id,omitempty"`
+}
+
+type discussionComposer struct {
+	draft, saved discussionDraft
+	dir, path    string
+	unlock       func()
+}
+
+func (s Store) openDiscussionComposer() (result *discussionComposer, err error) {
+	unlock, err := lock(filepath.Join(s.Dir, "discussion-draft.lock"), true)
+	if err != nil {
+		return nil, fmt.Errorf("open discussion draft: %w", err)
+	}
+	defer func() {
+		if result == nil {
+			unlock()
+		}
+	}()
+	c := &discussionComposer{dir: s.Dir, path: filepath.Join(s.Dir, "discussion-draft.json"), unlock: unlock}
+	info, err := os.Lstat(c.path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return c, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 64<<10 {
+		return nil, errors.New("discussion draft must be a small private file")
+	}
+	if err := readJSON(c.path, &c.draft); err != nil {
+		return nil, err
+	}
+	d := c.draft
+	if len(d.Text) > maxDiscussionBytes || !validDiscussionText(d.Text) || d.Cursor < 0 ||
+		d.Cursor > len(d.Text) || draftBoundary(d.Text, d.Cursor) != d.Cursor ||
+		len(d.MessageID) > 128 {
+		return nil, errors.New("invalid discussion draft")
+	}
+	c.saved = c.draft
+	if d.MessageID != "" {
+		state, err := s.read()
+		if err != nil {
+			return nil, err
+		}
+		if state.receivedDiscussion(d.MessageID) {
+			c.draft = discussionDraft{}
+			if err := c.checkpoint(); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return c, nil
+}
+
+func (c *discussionComposer) checkpoint() error {
+	if c.draft == c.saved {
+		return nil
+	}
+	if err := atomicJSON(c.dir, c.path, c.draft); err != nil {
+		return fmt.Errorf("save discussion draft: %w", err)
+	}
+	c.saved = c.draft
+	return nil
+}
+
+func (c *discussionComposer) close() error {
+	defer c.unlock()
+	return c.checkpoint()
+}
+
+func draftBoundary(text string, pos int) int {
+	if pos <= 0 {
+		return 0
+	}
+	it := uniseg.NewGraphemes(text)
+	for it.Next() {
+		_, end := it.Positions()
+		if end >= pos {
+			return end
+		}
+	}
+	return len(text)
+}
+
+func previousDraftBoundary(text string, pos int) int {
+	var start int
+	it := uniseg.NewGraphemes(text)
+	for it.Next() {
+		left, right := it.Positions()
+		if right >= pos {
+			return left
+		}
+		start = right
+	}
+	return start
+}
+
+func (c *discussionComposer) edit(key deskKey) string {
+	d := &c.draft
+	var insert string
+	from, to := d.Cursor, d.Cursor
+	switch key.value {
+	case deskLeft:
+		d.Cursor = previousDraftBoundary(d.Text, d.Cursor)
+		return ""
+	case deskRight:
+		d.Cursor = draftBoundary(d.Text, d.Cursor+1)
+		return ""
+	case deskHome:
+		d.Cursor = strings.LastIndexByte(d.Text[:d.Cursor], '\n') + 1
+		return ""
+	case deskEnd:
+		lineEnd := strings.IndexByte(d.Text[d.Cursor:], '\n')
+		if lineEnd < 0 {
+			d.Cursor = len(d.Text)
+		} else {
+			d.Cursor += lineEnd
+		}
+		return ""
+	case '\x08', '\x7f':
+		from = previousDraftBoundary(d.Text, d.Cursor)
+	case deskDelete:
+		to = draftBoundary(d.Text, d.Cursor+1)
+	case '\n':
+		insert = "\n"
+	case '\t':
+		insert = "\t"
+	case deskPaste:
+		if key.notice != "" {
+			return key.notice
+		}
+		insert = key.paste
+	default:
+		if key.value > 0 && !unicode.IsControl(key.value) {
+			insert = string(key.value)
+		}
+	}
+	if insert == "" && from == to {
+		return key.notice
+	}
+	if len(d.Text)-(to-from)+len(insert) > maxDiscussionBytes {
+		return "Draft is limited to 8192 UTF-8 bytes"
+	}
+	d.Text = d.Text[:from] + insert + d.Text[to:]
+	d.Cursor = draftBoundary(d.Text, from+len(insert))
+	d.MessageID = ""
+	return ""
+}
+
+func renderDiscussionComposer(d discussionDraft, width, height int, notice string) string {
+	width, height = max(12, width), max(8, height)
+	lines, row, col := layoutDiscussionDraft(d, width-3)
+	visible := height - 4
+	start := max(0, row-visible+1)
+	screen := []string{"Discussion", detailLines("Enter Send  Ctrl+J Newline  Ctrl+G Back", width-1)[0]}
+	for _, line := range lines[start:min(len(lines), start+visible)] {
+		screen = append(screen, "> "+line)
+	}
+	if notice != "" {
+		screen = append(screen, detailLines(notice, width-1)[0])
+	}
+	return strings.Join(screen, "\n") + fmt.Sprintf("\x1b[%d;%dH", 3+row-start, 3+col)
+}
+
+func layoutDiscussionDraft(d discussionDraft, columns int) ([]string, int, int) {
+	var lines []string
+	var line strings.Builder
+	used, row, col := 0, 0, 0
+	advance := func() {
+		lines = append(lines, line.String())
+		line.Reset()
+		used = 0
+	}
+	it := uniseg.NewGraphemes(d.Text)
+	for it.Next() {
+		start, _ := it.Positions()
+		cluster := it.Str()
+		if cluster == "\n" {
+			if start == d.Cursor {
+				row, col = len(lines), used
+			}
+			advance()
+			continue
+		}
+		if cluster == "\t" {
+			cluster = strings.Repeat(" ", 4-used%4)
+		} else {
+			cluster = strings.Map(func(r rune) rune {
+				if unicode.Is(unicode.Cf, r) && r != '\u200c' && r != '\u200d' {
+					return -1
+				}
+				return r
+			}, cluster)
+		}
+		cells := uniseg.StringWidth(cluster)
+		if used+cells > columns {
+			advance()
+		}
+		if start == d.Cursor {
+			row, col = len(lines), used
+		}
+		line.WriteString(cluster)
+		used += cells
+	}
+	if d.Cursor == len(d.Text) {
+		row, col = len(lines), used
+	}
+	return append(lines, line.String()), row, col
+}
