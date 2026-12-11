@@ -21,6 +21,8 @@ import (
 
 var sections = []string{"Discussion", "Issues", "Agents", "Inbox", "Knowledge", "Terminal"}
 
+const discussionReplyPendingNotice = "Wait for the current reply before sending."
+
 type row struct {
 	label, detail  string
 	load           func() string
@@ -87,6 +89,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 	keys()
 	page, selected, offset := 0, 0, 0
 	var display deskRenderer
+	var mainHistory discussionHistoryView
 	detail, notice := "", ""
 	var mainNotice string
 	var state State
@@ -137,7 +140,8 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 			opened, _ := state.issue(composer.issue)
 			screen = composer.renderIssue(opened, columns, height, notice)
 		} else if composer != nil {
-			screen = renderDiscussionComposer(composer.draft, state.Config.Main, state.Discussion, columns, height, notice, reply)
+			history := mainHistory.recentLines(state.Discussion, max(12, columns)-1, max(8, height))
+			screen = renderDiscussionComposer(composer.draft, state.Config.Main, history, columns, height, notice, reply)
 		} else {
 			viewDetail = detail
 			viewOffset, heading, footer := offset, "", ""
@@ -186,6 +190,9 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 			keys()
 		case result := <-finished:
 			refreshState = true
+			if notice == discussionReplyPendingNotice {
+				notice = ""
+			}
 			if received != nil {
 				if result.sent {
 					result.err = errors.Join(result.err, clearSentDraft())
@@ -244,7 +251,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 						break
 					}
 					if send != nil {
-						notice = "Wait for the current reply before sending."
+						notice = discussionReplyPendingNotice
 						break
 					}
 					send, err = s.startDiscussionDraft(ctx, composer)
