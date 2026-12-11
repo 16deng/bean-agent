@@ -7,6 +7,7 @@ import runpy
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 
@@ -97,7 +98,7 @@ for line in sys.stdin:
 def run(binary, root, columns):
     first = "请打开增量"
     second = "并发草稿e\u0301\n下一行"
-    final = "完整回复\n首段e\u0301和后续正文。"
+    final = "完整回复\n首段e\u0301和后续正文。\n```go\n\treturn 42\n```\n" + "长" * 48 + "末尾"
     quit_early = "回复期间退出"
     env = {
         "HOME": str(root / "home"), "CODEX_HOME": str(root / "codex"),
@@ -148,8 +149,10 @@ def run(binary, root, columns):
         expect("Main Agent · Command running")
         expect("首段e")
         expect("\x1b[18;3H", visible=("\n> \n",))
+        extended_at = time.monotonic()
         (root / "extend-preview").touch()
         update = expect(preview) + expect("\x1b[18;3H", visible=("\n> \n", preview))
+        preview_ms = round(1000 * (time.monotonic() - extended_at), 1)
         changed_row = re.fullmatch(rb"\x1b\[(\d+);1H" + re.escape(preview.encode()) + rb"\x1b\[K\x1b\[18;3H", update)
         assert changed_row is not None and 2 < int(changed_row[1]) < 18, update
         assert transcript.count("Main Agent · Command running".encode()) <= 5
@@ -173,17 +176,29 @@ def run(binary, root, columns):
         expect(preview)
         expect("Ctrl+J Newline")
         expect("\x1b[22;3H", visible=(preview, "\n> \n"))
+        pasted_at = time.monotonic()
         send(b"\x1b[200~" + second.encode() + b"\x1b[201~")
         expect("> 下一行")
         expect("\x1b[22;9H", visible=(preview, "> 下一行"))
+        paste_ms = round(1000 * (time.monotonic() - pasted_at), 1)
         send(b"\r")
         expect("Wait for the current reply")
         saved = await_json(draft, lambda value: value["text"] == second)
         assert saved["cursor"] == len(second.encode())
         assert len((root / "requests.jsonl").read_text().splitlines()) == 1
+        final_rows = 20 if columns == 40 else 24
+        if final_rows == 20:
+            controls["resize"](columns, final_rows)
+            expect("\x1b[18;9H", visible=(preview, "> 下一行"))
+        finished_at = time.monotonic()
         (root / "finish").touch()
         await_json(history, lambda value: len(value["discussion"]) == len(initial_discussion) + 2)
         assert replies() == [first, final]
+        expect("末尾")
+        expect(f"\x1b[{final_rows - 2};9H", visible=("完整回复", "首段e\u0301和后续正文。", "```go", "    return 42", "末尾", "> 下一行"),
+               hidden=(preview, "Wait for the current reply", "Command running"))
+        completed_ms = round(1000 * (time.monotonic() - finished_at), 1)
+        assert await_json(draft, lambda value: value["text"] == second)["cursor"] == len(second.encode())
         send(b"\x07")
         expect("完整回复")
         send(b"\r")
@@ -195,7 +210,7 @@ def run(binary, root, columns):
         (root / "fail").touch()
         expect("Message saved; follow-up failed")
         leave()
-    assert transcript.count(CLEAR) == 2
+    assert transcript.count(CLEAR) == (3 if final_rows == 20 else 2)
     assert replies() == [first, final, second]
     assert [json.loads(line) for line in (root / "requests.jsonl").read_text().splitlines()] == [first, second]
     for suppressed in (b"hidden fixture command", b"unrelated text", b"\x1b[31m"):
@@ -217,7 +232,9 @@ def run(binary, root, columns):
     assert not list(root.glob("bean-agent-call-*"))
     assert replies() == [first, final, second, quit_early]
     print(json.dumps({"columns": columns, "preview_row": int(changed_row[1]), "preview_delta_bytes": len(update),
-                      "full_clears": transcript.count(CLEAR), "resident_cursor_rows": [18, 22],
+                      "preview_ms": preview_ms, "paste_ms": paste_ms, "completed_reply_ms": completed_ms,
+                      "full_clears": transcript.count(CLEAR), "completed_reply_rows": final_rows,
+                      "resident_cursor_rows": [18, 22, final_rows - 2],
                       "issue_cursor": [3, 13], "real_models": 0}))
 
 
@@ -225,4 +242,4 @@ if __name__ == "__main__":
     for columns in (40, 80):
         with tempfile.TemporaryDirectory(prefix="bean-native-stream-") as temp:
             run(Path(sys.argv[1]).resolve(), Path(temp), columns)
-    print("PASS: native delta, responsive editor, exact history, failed turn, and frontend cleanup at 40 and 80 columns")
+    print("PASS: native delta, responsive editor, multiline history, failed turn, and frontend cleanup at 40 and 80 columns")
