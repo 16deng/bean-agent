@@ -28,6 +28,9 @@ type DraftInput struct {
 }
 
 func (d DraftInput) Validate() error {
+	if d.ManifestHash != "" {
+		return Invalid
+	}
 	if err := d.Spec.Validate(); err != nil {
 		return err
 	}

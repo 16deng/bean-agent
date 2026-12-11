@@ -29,6 +29,30 @@ bean knowledge search '' "$NEXT_AFTER"
 
 For Markdown that meets the task note rules below, use a returned receipt with `draft-code --knowledge-version` to select the exact version. Search pages reflect the library as each page is read. A receipt continues to identify its immutable version after a newer version is saved.
 
+## Approve two notes for one coding Run
+
+The owner can select two distinct notes from the bound project. Use the alias, version, and SHA-256 from each save receipt, give a reason for each selection, and set the shared budget in bytes (1–8192).
+
+```sh
+bean draft-code main --knowledge-pair 2048 \
+  calendar 1 "$CALENDAR_SHA" 'Verify month boundaries' \
+  audit 2 "$AUDIT_SHA" 'Check rounding rules'
+bean show "$REV"
+bean approve "$REV" "$PLAN_SHA"
+```
+
+Use `show` to review `knowledge_manifest` before approval. The plan digest binds both exact sources, the order and reasons, and the budget. The claim and delivery also carry the manifest. Saving a new version creates another selectable version while the approved task keeps its original sources.
+
+With `bean live-code REV SHA256`, the worker requests one layer at a time using the approved alias and `title`, `summary`, or `full`. The server charges the exact UTF-8 bytes to a shared budget on that Run. The budget persists through server restart and applies across concurrent reads of either note. A layer that would exceed the remaining budget is refused in full. If a response is lost, its committed bytes still count. A fresh Run starts with the budget of its approved manifest.
+
+The bound project, active owner approval, current started Attempt, and exact source alias, version, and digest govern each read. The legacy `--knowledge-version` and inline note paths retain their existing layer tools. `knowledge search` uses the library's single-note sharing rules. Replacement of a worker through `resume-code` is covered by its own acceptance workflow.
+
+The Linux tests below use real Bean CLI and PostgreSQL, with Python 3 as fixed protocol peers. They replay the approved versions after saving new ones, run the real red/green Go fixture, and verify a race for the remaining bytes after service restart.
+
+```sh
+sh scripts/test-postgres.sh go test -race -count=1 -v -run '^TestProjectKnowledgePair' ./cmd/bean
+```
+
 ## Publish a note from a work record
 
 Use `bean work-note list ISSUE` to choose a receipt and `bean work-note open ISSUE NOTE_ID WORK_SHA256` to inspect the exact record. Prepare the Markdown to keep in the project, then publish it with the owner token. [Read work records](work-notes.md)
