@@ -19,7 +19,7 @@ func (h handler) checkpoint(_ http.ResponseWriter, r *http.Request, _ string) (a
 	if err != nil {
 		return nil, err
 	}
-	return h.store.ApprovalCheckpoint(r.Context(), seq)
+	return h.store.Checkpoint(r.Context(), seq)
 }
 
 func (h handler) retryCheckpoint(_ http.ResponseWriter, r *http.Request, actor string) (any, error) {
@@ -27,5 +27,5 @@ func (h handler) retryCheckpoint(_ http.ResponseWriter, r *http.Request, actor s
 	if err != nil {
 		return nil, err
 	}
-	return h.store.RetryApprovalCheckpoint(r.Context(), actor, seq)
+	return h.store.RetryCheckpoint(r.Context(), actor, seq)
 }

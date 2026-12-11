@@ -1,10 +1,14 @@
-# 批准方案的 Markdown 检查点
+# 讨论决策的 Markdown 检查点
 
-owner 成功批准方案时，BeanAgent 在同一数据库事务中留存批准事件与待写回的检查点。正文记录当时的讨论事件、方案版本、SHA-256、目标和指定签收人。可以在 Issue 和 Run 创建前写回。每个新批准的事件对应一个回执，重复提交相同批准会拿到原批准。
+BeanAgent 在同一个事务中留存业务事件和其待写回的检查点。每次决策对应一份回执，重复请求沿用原决定和检查点。
 
-配置了 `BEAN_PROJECT_ROOT` 的 `bean serve` 将检查点自动写入绑定项目的 `docs/aw/work/checkpoints/ledger/`。文件按补零的事件序号命名。项目写入端离线时，批准仍可生效，写回任务留在数据库中。使用同一项目根启动服务后，写入端会补写待处理的检查点。
+- `approved` 记录 owner 批准时的方案版本、摘要、目标和指定签收人。可以在 Issue 和 Run 创建前写回。
+- `review.changes_requested` 记录退回的 Issue、Run、Attempt、交付摘要及正式 Review 的理由和证据。返工后仍可追到原版本。
+- `accepted` 记录指定签收人确认的精确交付版本，并链接到项目中的签收文件。签收前仍须满足已有 Review 与必交文件要求。
 
-用 `bean events` 找到 `approved` 事件的 `seq`。owner 和当前主会话可以按事件查回执，下面以事件 7 为例。[讨论事件](discussion-events.md)
+配置了 `BEAN_PROJECT_ROOT` 的 `bean serve` 将检查点自动写入绑定项目的 `docs/aw/work/checkpoints/ledger/`。文件按补零的事件序号命名。写入端暂不可用时，已经满足条件的业务决定仍可生效，检查点留在数据库待写。使用同一项目根启动服务后，写入端会补写待处理的检查点。
+
+用 `bean events` 找到决策对应的 `seq`。owner 和当前主会话可以按事件查回执和 `kind`，下面以事件 7 为例。[讨论事件](discussion-events.md)
 
 ```sh
 bean checkpoint show 7
@@ -20,10 +24,10 @@ owner 可以将其中一份手稿移到自己的保留路径，再用原事件�
 bean checkpoint retry 7
 ```
 
-检查点回执与数据库里的批准各自记录。已写入的回执反映当时的文件；手工改动文件后，原回执仍保留。升级后首次批准的方案会进入写回队列。按 [AW 的目录与写回设计](references/aw-v1.3/aw-v1-architecture.md#74-已有目录映射与检查点写回) 移植了默认绑定目录中的批准事件。
+已写入的回执反映写回时的文件，手工改动文件后原回执仍保留。首次在新版中提交的批准、正式退回和签收会进入写回队列。[AW 的目录与写回设计](references/aw-v1.3/aw-v1-architecture.md#74-已有目录映射与检查点写回)
 
-可用独立的 PostgreSQL 库复跑离线批准、自动补写、同名保护和权限用例。
+可用独立的 PostgreSQL 库复跑离线批准、版本 A 退回、版本 B 签收、补写、同名保护和权限用例。
 
 ```sh
-sh scripts/test-postgres.sh go test -race -count=1 -v -run '^TestApprovalCheckpoint' ./cmd/bean
+sh scripts/test-postgres.sh go test -race -count=1 -v -run '^Test(ApprovalCheckpoint|DeliveryDecisionCheckpoints)' ./cmd/bean
 ```
