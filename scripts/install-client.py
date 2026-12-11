@@ -44,15 +44,20 @@ def install(prefix):
     if not re.fullmatch("[0-9a-f]{40}", rev) or (manifest["os"], manifest["arch"]) != (platform.system().lower(), arch):
         raise ValueError("package commit or host platform does not match")
     verify(source, manifest)
-    root = prefix / "lib" / "bean-agent"
+    libdir = prefix / "lib"
+    root = libdir / "bean-agent"
     versions = root / "versions"
-    versions.mkdir(mode=0o700, parents=True, exist_ok=True)
     bindir = prefix / "bin"
+    for directory in (bindir, libdir, root, versions):
+        if directory.is_symlink():
+            raise ValueError(f"existing unmanaged directory at {directory}")
+    versions.mkdir(mode=0o700, parents=True, exist_ok=True)
     bindir.mkdir(parents=True, exist_ok=True)
     entry = bindir / "bean"
     target = "../lib/bean-agent/current/bean"
     name = f"{rev}-{manifest['os']}-{arch}"
-    with (root / ".install.lock").open("a") as lock:
+    lock_fd = os.open(root / ".install.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(lock_fd, "r+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if os.path.lexists(entry) and (not entry.is_symlink() or os.readlink(entry) != target):
             raise ValueError(f"existing unmanaged executable at {entry}")

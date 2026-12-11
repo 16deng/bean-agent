@@ -123,6 +123,28 @@ def verify_upgrade(previous, candidate, work):
     install(new, unmanaged, error="existing unmanaged executable")
     assert existing.read_bytes() == b"existing file"
 
+    outside = work / "outside"
+    outside.mkdir()
+    foreign = outside / "bean"
+    foreign.write_bytes(b"existing file")
+    for index, relative in enumerate(("bin", "lib", "lib/bean-agent", "lib/bean-agent/versions")):
+        linked_prefix = work / f"linked-prefix-{index}"
+        directory = linked_prefix / relative
+        directory.parent.mkdir(parents=True)
+        directory.symlink_to(outside, target_is_directory=True)
+        install(new, linked_prefix, error="existing unmanaged directory")
+        assert directory.is_symlink() and list(outside.iterdir()) == [foreign]
+        assert foreign.read_bytes() == b"existing file"
+        assert not (linked_prefix / "lib/bean-agent/current").exists()
+
+    linked_lock_prefix = work / "linked-lock-prefix"
+    linked_lock = linked_lock_prefix / "lib/bean-agent/.install.lock"
+    linked_lock.parent.mkdir(parents=True)
+    lock_target = outside / "lock"
+    linked_lock.symlink_to(lock_target)
+    install(new, linked_lock_prefix, error="BeanAgent install:")
+    assert not lock_target.exists() and not (linked_lock_prefix / "bin/bean").exists()
+
     install(old, prefix)
     assert binary.resolve() == first_binary and second_binary.is_file()
     check_version(old_revision)
@@ -130,7 +152,7 @@ def verify_upgrade(previous, candidate, work):
     print(json.dumps({"platform": "/".join(host), "archives_checked": len(previous) + len(candidate),
                       "previous": old_revision, "candidate": new_revision, "upgrade": True, "rollback": True,
                       "history_retained": True, "corrupt_and_wrong_platform_refused": True,
-                      "unmanaged_executable_preserved": True}))
+                      "unmanaged_executable_preserved": True, "linked_paths_refused": True}))
 
 
 if __name__ == "__main__":
