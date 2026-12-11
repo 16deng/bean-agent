@@ -55,6 +55,13 @@ func address() (string, error) {
 	}
 	return a, nil
 }
+func commandClient(addr string) (client.Client, error) {
+	token := os.Getenv("BEAN_TOKEN")
+	if token == "" {
+		return client.Client{}, errors.New("set BEAN_TOKEN for this client")
+	}
+	return client.Client{Addr: addr, Token: token}, nil
+}
 func run(args []string) error {
 	if len(args) == 0 {
 		return workspace.OpenProject(os.Stdin, os.Stdout, os.Stderr)
@@ -63,7 +70,13 @@ func run(args []string) error {
 		return workspace.Command(args[1:], os.Stdin, os.Stdout, os.Stderr)
 	}
 	if args[0] == "mux" {
-		return mux.Command(args[1:], os.Stdin, os.Stdout, os.Stderr)
+		return mux.CommandWithControl(args[1:], os.Stdin, os.Stdout, os.Stderr, func() (client.Client, error) {
+			addr, err := address()
+			if err != nil {
+				return client.Client{}, err
+			}
+			return commandClient(addr)
+		})
 	}
 	if args[0] == "shell" {
 		if len(args) != 1 {
@@ -102,11 +115,10 @@ func run(args []string) error {
 	if len(args) == 1 && args[0] == "serve" {
 		return serve(a)
 	}
-	token := os.Getenv("BEAN_TOKEN")
-	if token == "" {
-		return errors.New("set BEAN_TOKEN for this client")
+	c, e := commandClient(a)
+	if e != nil {
+		return e
 	}
-	c := client.Client{Addr: a, Token: token}
 	if args[0] == "devices" {
 		return manageDevice(context.Background(), c, args[1:], os.Stdout)
 	}

@@ -3,6 +3,7 @@
 package mux
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -10,12 +11,15 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
 	"golang.org/x/term"
+
+	"github.com/16deng/bean-agent/internal/client"
 )
 
 type focusMode uint8
@@ -37,6 +41,11 @@ type workerSpec struct {
 // Command runs `bean mux [--dir PATH] [--main CMD] [--worker NAME:CMD]...`
 // or the bridge subcommands `bean mux skill`, `bean mux dispatch`, and `bean mux comment`.
 func Command(args []string, input *os.File, output, diagnostics io.Writer) error {
+	return CommandWithControl(args, input, output, diagnostics, nil)
+}
+
+// CommandWithControl also allows `bean mux --plan-revision REV` to read a control plan.
+func CommandWithControl(args []string, input *os.File, output, diagnostics io.Writer, workflowClient func() (client.Client, error)) error {
 	if len(args) > 0 {
 		switch args[0] {
 		case "skill":
@@ -50,10 +59,11 @@ func Command(args []string, input *os.File, output, diagnostics io.Writer) error
 	}
 	var mainCmd, dirOverride string
 	var workers []workerSpec
+	var planRevision int
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "-h", "--help":
-			fmt.Fprintln(output, "usage: bean mux [--dir PATH] [--main COMMAND] [--worker NAME:COMMAND]... | skill | dispatch | comment")
+			fmt.Fprintln(output, "usage: bean mux [--dir PATH] [--main COMMAND] [--worker NAME:COMMAND]... | [--dir PATH] --plan-revision REV | skill | dispatch | comment")
 			return nil
 		case "--dir":
 			if i+1 >= len(args) {
@@ -67,6 +77,16 @@ func Command(args []string, input *os.File, output, diagnostics io.Writer) error
 			}
 			i++
 			mainCmd = args[i]
+		case "--plan-revision":
+			if i+1 >= len(args) || planRevision != 0 {
+				return errors.New("--plan-revision requires one positive revision number")
+			}
+			i++
+			revision, err := strconv.Atoi(args[i])
+			if err != nil || revision < 1 {
+				return errors.New("--plan-revision requires one positive revision number")
+			}
+			planRevision = revision
 		case "--worker":
 			if i+1 >= len(args) {
 				return errors.New("--worker requires NAME:COMMAND")
@@ -82,11 +102,6 @@ func Command(args []string, input *os.File, output, diagnostics io.Writer) error
 		}
 	}
 
-	outFile, ok := output.(*os.File)
-	if input == nil || !ok || !term.IsTerminal(int(input.Fd())) || !term.IsTerminal(int(outFile.Fd())) {
-		return errors.New("bean mux requires an interactive terminal")
-	}
-
 	dir := dirOverride
 	if dir == "" {
 		var err error
@@ -94,6 +109,17 @@ func Command(args []string, input *os.File, output, diagnostics io.Writer) error
 		if err != nil {
 			return err
 		}
+	}
+	if planRevision != 0 {
+		if mainCmd != "" || len(workers) != 0 {
+			return errors.New("--plan-revision is a read-only control view")
+		}
+		return showWorkflowPlan(context.Background(), dir, planRevision, output, workflowClient)
+	}
+
+	outFile, ok := output.(*os.File)
+	if input == nil || !ok || !term.IsTerminal(int(input.Fd())) || !term.IsTerminal(int(outFile.Fd())) {
+		return errors.New("bean mux requires an interactive terminal")
 	}
 	projectName := filepath.Base(dir)
 	var projectID string
