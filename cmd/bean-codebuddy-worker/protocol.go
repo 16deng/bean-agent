@@ -94,6 +94,11 @@ func (r developmentRequest) valid() bool {
 		len(t.Write) < 1 || len(t.Write) > 24 || len(t.Read) > 48 || len(t.Knowledge) > 24 {
 		return false
 	}
+	for _, c := range r.Comments {
+		if c.Ticket != "" && c.Ticket != t.ID {
+			return false
+		}
+	}
 	allowed := make(map[string]bool)
 	for _, file := range t.Write {
 		if !projectPath(file) || allowed[file] {

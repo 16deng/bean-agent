@@ -15,7 +15,10 @@ import (
 	"time"
 )
 
-const sampleRequest = `{"role":"development","instructions":"Return the approved candidate","issue":3,"attempt":2,"goal":"success","ticket":{"id":"update-code","title":"Update","brief":"Selected changes","agent":"codebuddy","read":["docs/api.md"],"write":["source.go","new.go"],"knowledge":["rules.md"],"depends":["prepare"],"checks":["unit"]},"files":{"source.go":"selected 中文 data\n","docs/api.md":"selected docs","rules.md":"selected rules"},"comments":[{"ticket":"update-code","text":"Approved context","mentions":["codebuddy"],"at":"2026-12-11T00:00:00Z"}],"prior_feedback":"Use the new name","patch":"fixture previous patch","tests":[{"name":"unit","exit":0,"output":"fixture check"}]}`
+const sampleRequest = `{"role":"development","instructions":"Return the approved candidate","issue":3,"attempt":2,"goal":"success","ticket":{"id":"update-code","title":"Update","brief":"Selected changes","agent":"codebuddy","read":["docs/api.md"],"write":["source.go","new.go"],"knowledge":["rules.md"],"depends":["prepare"],"checks":["unit"]},"files":{"source.go":"selected 中文 data\n","docs/api.md":"selected docs","rules.md":"selected rules"},"comments":[
+  {"ticket":"update-code","text":"Approved context","mentions":["codebuddy"],"at":"2026-12-11T00:00:00Z"},
+  {"ticket":"","text":"Issue-wide context","mentions":["codebuddy"],"at":"2026-12-11T00:00:00Z"}
+],"prior_feedback":"Use the new name","patch":"fixture previous patch","tests":[{"name":"unit","exit":0,"output":"fixture check"}]}`
 const fixtureResult = `{"type":"result","subtype":"success","is_error":false,"session_id":"native-fixture-session","modelUsage":{"fixture":1},"result":"{\"changes\":[{\"path\":\"source.go\",\"content\":\"updated\"}]}"}`
 const candidateText = `{"changes":[{"path":"source.go","content":"updated"}]}`
 
@@ -179,6 +182,15 @@ func TestCodeBuddyCancellation(t *testing.T) {
 	}
 }
 
+func TestWorkerRejectsCrossTicketCommentBeforeLaunching(t *testing.T) {
+	cfg := fixtureConfig(t)
+	input := strings.Replace(sampleRequest, `"ticket":"update-code"`, `"ticket":"other-task"`, 1)
+	stdout, stderr, err := runFixtureWorker(t, cfg, input)
+	if err == nil || len(stdout) != 0 || stderr != errInvalidRequest.Error()+"\n" {
+		t.Fatalf("wanted input rejection before launch, got %v, stdout=%d bytes, stderr=%q", err, len(stdout), stderr)
+	}
+}
+
 func TestReadRequestRefusesUnapprovedInput(t *testing.T) {
 	for _, tt := range []struct{ name, from, to string }{
 		{"role", `"role":"development"`, `"role":"review"`},
@@ -189,6 +201,7 @@ func TestReadRequestRefusesUnapprovedInput(t *testing.T) {
 		{"write traversal", `"write":["source.go","new.go"]`, `"write":["../secret","new.go"]`},
 		{"duplicate write", `"write":["source.go","new.go"]`, `"write":["source.go","source.go"]`},
 		{"unselected file", `"source.go":"selected`, `"secret.go":"selected`},
+		{"cross-ticket comment", `"ticket":"update-code"`, `"ticket":"other-task"`},
 		{"blank instructions", `"instructions":"Return the approved candidate"`, `"instructions":" "`},
 		{"duplicate ticket write", `"write":["source.go","new.go"]`, `"write":["secret.go"],"write":["source.go","new.go"]`},
 		{"duplicate role", `"role":"development"`, `"ROLE":"review","role":"development"`},
