@@ -26,10 +26,16 @@ func (h *Host) RemoveWorkflowCopy(string, []byte) error         { return domain.
 func RegisterRepository(context.Context, string, string, string, Registry) (domain.Project, error) {
 	return domain.Project{}, domain.Unavailable
 }
+func WithGitWorktreeRegistration(context.Context, string, func() error) error {
+	return domain.Unavailable
+}
 func WorkflowPatchPaths(context.Context, string) ([]string, error) {
 	return nil, domain.Unavailable
 }
 func CombineWorkflowPatches(context.Context, string, string, []WorkflowPatchInput) (WorkflowCombinedPatch, error) {
+	return WorkflowCombinedPatch{}, domain.Unavailable
+}
+func WithWorkflowCombinedCheckout(context.Context, string, string, []WorkflowPatchInput, func(string) error) (WorkflowCombinedPatch, error) {
 	return WorkflowCombinedPatch{}, domain.Unavailable
 }
 func (h *Host) ReadCopy(string) ([]byte, error) { return nil, domain.Unavailable }
