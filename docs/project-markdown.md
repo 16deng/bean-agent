@@ -27,7 +27,7 @@ bean knowledge search '部署' "$NEXT_AFTER"
 bean knowledge search '' "$NEXT_AFTER"
 ```
 
-Use a returned receipt with `draft-code --knowledge-version` to select the exact version. Search pages reflect the library as each page is read. A receipt continues to identify its immutable version after a newer version is saved.
+For Markdown that meets the task note rules below, use a returned receipt with `draft-code --knowledge-version` to select the exact version. Search pages reflect the library as each page is read. A receipt continues to identify its immutable version after a newer version is saved.
 
 ## Use a saved version in a coding task
 
@@ -45,7 +45,7 @@ Use the note digest from the history entry as `NOTE_SHA`. The draft returns the 
 
 `knowledge_source` on the plan, delivery inspection, and claim identifies the project Markdown alias, version, and byte digest. The approval selects the plan revision and its existing scope digest, which includes the note's content digest. The worker sees the source reference and reads content through the running attempt's budgeted knowledge tool. Replacing the active approval retires the old attempt's read grant. Use `knowledge-open REV NOTE_SHA` as owner or main to reopen an approved historical snapshot. Existing inline notes retain their previous scope digests and have no project Markdown source.
 
-The owner can select any exact version saved in this bound project and read the full library and history. The main coordinator can discover and explicitly reuse exact sources already shared through owner-approved plans. Another alias or version requires its own selection, even if it contains the same bytes.
+The owner can read the full library and history and select any saved version that meets the task note rules. The main coordinator can discover and explicitly reuse exact sources already shared through owner-approved plans. Another alias or version requires its own selection, even if it contains the same bytes.
 
 After restarting the service, an existing authorized running attempt can read its original note. The separate `resume-code` launcher for a checked replacement attempt currently accepts plain coding plans only.
 
