@@ -145,23 +145,56 @@ func prepareCopy(dir *os.File, name string, limit int) error {
 }
 
 func (h *Host) ReadCopy(path string) ([]byte, error) {
-	return h.readCopy(path, domain.MaxReport)
-}
-
-func (h *Host) ReadWorkflowCopy(path string) ([]byte, error) {
-	return h.readCopy(path, domain.MaxWorkflowCompletionJSON)
-}
-
-func (h *Host) readCopy(path string, limit int) ([]byte, error) {
 	dir, name, err := h.parent(path, false)
 	if err != nil {
 		return nil, err
 	}
 	defer dir.Close()
-	if err = prepareCopy(dir, name, limit); err != nil {
+	if err = prepareCopy(dir, name, domain.MaxReport); err != nil {
 		return nil, err
 	}
-	return readBounded(dir, name, limit)
+	return read(dir, name)
+}
+
+func (h *Host) ReadWorkflowCopy(path, digest string) ([]byte, error) {
+	dir, name, err := h.parent(path, false)
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	const limit = domain.MaxWorkflowCompletionJSON
+	if err := prepareCopy(dir, name, limit); err != nil {
+		return nil, err
+	}
+	data, err := readBounded(dir, name, limit)
+	if !errors.Is(err, unix.ENOENT) {
+		return data, err
+	}
+	// Save may have written the full body and exited before publishing its
+	// name. Recover only the exact bytes identified by the durable digest.
+	stage := ".saving-" + name
+	file, _, err := openReport(dir, stage)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	data, err = readReport(file, limit)
+	if err != nil {
+		return nil, err
+	}
+	if domain.Hash(data) != digest {
+		return nil, domain.Pending
+	}
+	if err := file.Sync(); err != nil {
+		return nil, err
+	}
+	if err := renameExclusive(int(dir.Fd()), stage, name); err != nil {
+		return nil, err
+	}
+	if err := confirmPublication(dir, name, data, limit); err != nil {
+		return nil, err
+	}
+	return data, nil
 }
 
 // RemoveCopy is for the worker's private outbox. Capture the directory entry

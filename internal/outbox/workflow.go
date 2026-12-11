@@ -27,7 +27,7 @@ func (k WorkflowKey) dir() (string, error) {
 
 type workflowCopyStore interface {
 	SaveWorkflowCopy(path string, data []byte) error
-	ReadWorkflowCopy(path string) ([]byte, error)
+	ReadWorkflowCopy(path, digest string) ([]byte, error)
 	RemoveWorkflowCopy(path string, expected []byte) error
 }
 
@@ -75,8 +75,11 @@ func (b *Box) ResendWorkflowCompletion(ctx context.Context, worker client.Device
 	if err != nil {
 		return domain.WorkflowCompletionReceipt{}, err
 	}
+	if !domain.ValidDigest(string(digest)) {
+		return domain.WorkflowCompletionReceipt{}, domain.BadArtifact
+	}
 	path := dir + "/completion.json"
-	payload, err := copies.ReadWorkflowCopy(path)
+	payload, err := copies.ReadWorkflowCopy(path, string(digest))
 	if err != nil {
 		return domain.WorkflowCompletionReceipt{}, err
 	}

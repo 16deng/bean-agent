@@ -109,6 +109,22 @@ func TestWorkflowOutboxResendsTheDurablePayloadAfterRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	stage := filepath.Join(root, dir, ".saving-completion.json")
+	if err := os.Rename(path, stage); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stage, expected[:len(expected)/2], 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := box.ResendWorkflowCompletion(t.Context(), worker, key); !errors.Is(err, domain.Pending) || calls.Load() != 0 {
+		t.Fatalf("incomplete local body should stay pending without transmission: %v (%d calls)", err, calls.Load())
+	}
+	if partial, err := os.ReadFile(stage); err != nil || !bytes.Equal(partial, expected[:len(expected)/2]) {
+		t.Fatalf("incomplete stage changed: %d bytes (%v)", len(partial), err)
+	}
+	if err := os.WriteFile(stage, expected, 0600); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := box.ResendWorkflowCompletion(t.Context(), worker, key); !errors.Is(err, client.ErrNoReply) {
 		t.Fatalf("lost reply: %v", err)
 	}
