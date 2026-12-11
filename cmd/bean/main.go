@@ -18,16 +18,22 @@ import (
 	"github.com/16deng/bean-agent/internal/control"
 	"github.com/16deng/bean-agent/internal/domain"
 	fixed "github.com/16deng/bean-agent/internal/fixture"
+	"github.com/16deng/bean-agent/internal/mcp"
 	"github.com/16deng/bean-agent/internal/outbox"
 	"github.com/16deng/bean-agent/internal/project"
 	"github.com/16deng/bean-agent/internal/store/postgres"
 	"github.com/16deng/bean-agent/internal/terminal"
+	"github.com/16deng/bean-agent/internal/workbench"
 )
 
-const usage = "bean shell | serve | draft TITLE main|owner [version] | draft-code main|owner [--knowledge-stdin|--review-owner] | show REV | approve REV SHA256 | live-code REV SHA256 [--scripted] | main | handoff EPOCH NAME < NEW_TOKEN | comment TEXT | delegate REV SHA256 [--key KEY] | review-input RUN ATTEMPT SHA | review RUN ATTEMPT SHA VERDICT REASON EVIDENCE | review-status RUN | rework RUN ATTEMPT SHA | review-versions RUN | status | desk | comments | native-sessions [LAUNCH_ID] | inbox | delivery RUN | conflicts RUN | conflict RUN ATTEMPT SHA256 | open RUN | knowledge-open REV SHA256 | export RUN ISSUE ATTEMPT REV SHA256 OUTDIR | accept RUN SHA256 | publish RUN | fixture-main REV SHA256 | fixture-worker RUN"
+const usage = "bean shell | tui | serve | draft TITLE main|owner [version] | draft-code main|owner [--knowledge-stdin|--review-owner] | show REV | approve REV SHA256 | live-code REV SHA256 [--scripted] | main | handoff EPOCH NAME < NEW_TOKEN | comment TEXT | delegate REV SHA256 [--key KEY] | review-input RUN ATTEMPT SHA | review RUN ATTEMPT SHA VERDICT REASON EVIDENCE | review-status RUN | rework RUN ATTEMPT SHA | review-versions RUN | status | events [AFTER] | desk | comments | native-sessions [LAUNCH_ID] | native-run --cli LABEL -- /absolute/program [args...] | native-handshake | inbox | delivery RUN | conflicts RUN | conflict RUN ATTEMPT SHA256 | open RUN | knowledge-open REV SHA256 | export RUN ISSUE ATTEMPT REV SHA256 OUTDIR | accept RUN SHA256 | publish RUN | fixture-main REV SHA256 | fixture-worker RUN"
 
 func main() {
 	if e := run(os.Args[1:]); e != nil {
+		var status nativeExit
+		if errors.As(e, &status) {
+			os.Exit(int(status))
+		}
 		if e.Error() == clientUsage {
 			e = errors.New(clientUsage + " | lost RUN ATTEMPT")
 		}
@@ -56,6 +62,15 @@ func run(args []string) error {
 		}
 		return terminal.Shell()
 	}
+	switch args[0] {
+	case "native-handshake":
+		if len(args) != 1 {
+			return errors.New("usage: bean native-handshake")
+		}
+		return terminal.NativeHandshake()
+	case "native-run":
+		return nativeRun(args[1:])
+	}
 	a, e := address()
 	if e != nil {
 		return e
@@ -68,6 +83,12 @@ func run(args []string) error {
 		return errors.New("set BEAN_TOKEN for this client")
 	}
 	c := client.Client{Addr: a, Token: token}
+	if args[0] == "tui" {
+		if len(args) != 1 {
+			return errors.New("usage: bean tui")
+		}
+		return workbench.TUI(c)
+	}
 	if args[0] == "retry-result" && len(args) == 3 {
 		id, err := postgres.Revision(args[1])
 		if err != nil {
@@ -89,8 +110,28 @@ func run(args []string) error {
 	if args[0] == "live-code" {
 		return liveCode(args, c)
 	}
+	if args[0] == "mcp" && len(args) == 1 {
+		return mcp.Serve(context.Background(), c, os.Stdin, os.Stdout)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
+	if args[0] == "events" {
+		if len(args) > 2 {
+			return errors.New(usage)
+		}
+		var after int64
+		if len(args) == 2 {
+			after, e = domain.ParseEventCursor(args[1])
+			if e != nil {
+				return e
+			}
+		}
+		page, err := c.Events(ctx, after)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(page)
+	}
 	if args[0] == "send-inputs" || args[0] == "receive-inputs" {
 		return codingInputs(ctx, c, args, os.Stdin, os.Stdout)
 	}
@@ -412,4 +453,4 @@ func serve(a string) error {
 	return e
 }
 
-const clientUsage = usage + " | retry-result RUN ATTEMPT | send-inputs RUN ATTEMPT | receive-inputs RUN ATTEMPT | " + projectMarkdownUsage
+const clientUsage = usage + " | mcp | retry-result RUN ATTEMPT | send-inputs RUN ATTEMPT | receive-inputs RUN ATTEMPT | " + projectMarkdownUsage

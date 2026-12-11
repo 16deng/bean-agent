@@ -132,6 +132,7 @@ func Run(parent context.Context, o Options) (report Report, err error) {
 	defer func() {
 		cancel()
 		wg.Wait()
+		err = worker.exitError(err)
 		report.Worker = worker.native
 		report.Events = j.snapshot()
 	}()
@@ -287,10 +288,9 @@ func Run(parent context.Context, o Options) (report Report, err error) {
 	err = o.Main.Value(ctx, "GET", fmt.Sprintf("/v1/threads/ledger/deliveries/%d", run), nil, &report.Delivery)
 	return report, err
 }
-func execute(ctx context.Context, o Options, id int, j *journal, started chan<- struct{}, release <-chan struct{}) (Native, error) {
+func execute(ctx context.Context, o Options, id int, j *journal, started chan<- struct{}, release <-chan struct{}) (_ Native, runErr error) {
 	base := fmt.Sprintf("/v1/runs/%d/", id)
 	var work domain.Work
-	var d domain.Delivery
 	if e := o.Worker.Value(ctx, "POST", base+"claim", nil, &work); e != nil {
 		return Native{}, e
 	}
@@ -303,7 +303,18 @@ func execute(ctx context.Context, o Options, id int, j *journal, started chan<- 
 	}
 	defer box.Close()
 	key := outbox.Key{Run: id, Attempt: work.Attempt}
-	if e := o.Worker.Value(ctx, "POST", base+"start", map[string]string{"sha256": work.InputHash}, &d); e != nil {
+	saved := false
+	refused, e := o.Worker.StartWork(ctx, id, work.Attempt, work.InputHash)
+	if !refused {
+		// The control service may have granted the attempt permission to write.
+		// An interrupted session cannot establish whether it used that permission.
+		defer func() {
+			if runErr != nil && !saved {
+				runErr = observeLost(ctx, o.Main, key, work.InputHash, runErr)
+			}
+		}()
+	}
+	if e != nil {
 		return Native{}, e
 	}
 	tools := workerTools()
@@ -440,6 +451,7 @@ func execute(ctx context.Context, o Options, id int, j *journal, started chan<- 
 			if _, e = box.Save(key, b); e != nil {
 				return nil, e
 			}
+			saved = true // A later reporting failure is recoverable from the outbox.
 			j.record("worker", "saved_tested_code", coding.Path, green)
 			result, e := box.Resend(c, o.Worker, key)
 			if errors.Is(e, client.ErrNoReply) && c.Err() == nil {

@@ -165,8 +165,14 @@ func (s *Store) Claim(ctx context.Context, id int) (domain.Work, error) {
 	})
 	return domain.Work{Run: v.Run, Attempt: v.Attempt, Spec: v.Spec, Input: v.Input, InputHash: v.InputHash}, e
 }
-func (s *Store) Start(ctx context.Context, id int, hash string) (domain.Delivery, error) {
+func (s *Store) Start(ctx context.Context, id int, hash, attempt string) (domain.Delivery, error) {
+	if attempt != "" && !domain.ValidRequestKey(attempt) {
+		return domain.Delivery{}, domain.Invalid
+	}
 	v, e := s.change(ctx, id, func(tx pgx.Tx, v record) error {
+		if attempt != "" && v.Attempt != attempt {
+			return domain.WrongAttempt
+		}
 		if !v.active {
 			return domain.Unapproved
 		}
