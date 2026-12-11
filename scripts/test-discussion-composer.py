@@ -213,9 +213,14 @@ def run(binary, root, project_entry):
         send(b"\x10")
         expect("Go to")
         send(b"\x1b")
+        split_at = time.monotonic()
         time.sleep(0.08)
+        menu_split_ms = round(1000 * (time.monotonic() - split_at), 1)
         send(b"[B")
-        expect("› Issues", visible=("Go to",), hidden=("[B",))
+        try:
+            expect("› Issues", visible=("Go to",), hidden=("[B",))
+        except AssertionError as error:
+            raise AssertionError(f"split arrow after {menu_split_ms} ms: {error}") from error
         send(b"\x1b[")
         time.sleep(0.08)
         send(b"\x1b[B")
@@ -307,7 +312,7 @@ def run(binary, root, project_entry):
                       "user_messages": 2, "fixed_agent_requests": 2, "terminal_restored": True,
                       "second_editor_rejected": True, "project_entry": project_entry,
                       "input_initially_focused": True, "tab_restored_draft": True, "menu_cancel_ms": menu_cancel_ms,
-                      "menu_escape_with_queued_keys": True,
+                      "menu_split_ms": menu_split_ms, "menu_escape_with_queued_keys": True,
                       "resize": [[40, 20], [80, 24], [40, 20]]}))
 
 
