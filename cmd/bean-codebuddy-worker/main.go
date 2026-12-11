@@ -110,7 +110,7 @@ func (cfg options) nativeArgs() []string {
 		"--tools", "",
 		"--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`,
 		"--no-session-persistence",
-		"--setting-sources", "",
+		"--setting-sources", "none", // An empty value loads CodeBuddy's default sources.
 		"--settings", `{"disableAllHooks":true,"allowUntrustedFrontmatterHooks":false}`,
 		"--permission-mode", "dontAsk",
 		"--max-turns", "1",

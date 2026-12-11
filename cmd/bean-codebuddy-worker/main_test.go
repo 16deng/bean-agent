@@ -41,7 +41,7 @@ func fixtureCLI(args []string) int {
 		args = args[1:]
 	}
 	want := []string{"--print", "--input-format", "text", "--output-format", "json", "--tools", "",
-		"--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`, "--no-session-persistence", "--setting-sources", "",
+		"--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`, "--no-session-persistence", "--setting-sources", "none",
 		"--settings", `{"disableAllHooks":true,"allowUntrustedFrontmatterHooks":false}`, "--permission-mode", "dontAsk", "--max-turns", "1",
 		"--system-prompt", workerPrompt, "--model", "Fixture model", "--effort", "high"}
 	if !reflect.DeepEqual(args, want) {
