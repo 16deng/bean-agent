@@ -39,6 +39,10 @@ func New(s *postgres.Store, owner, main, worker string, host *project.Host) (htt
 	mux.HandleFunc("POST /v1/plans/ledger/revisions/{rev}/approve", h.auth(200, h.approve))
 	mux.HandleFunc("POST /v1/threads/ledger/comments", h.auth(201, h.comment))
 	mux.HandleFunc("GET /v1/threads/ledger", h.auth(200, h.status))
+	mux.HandleFunc("GET /v1/threads/ledger/comments", h.auth(200, h.comments))
+	mux.HandleFunc("GET /v1/threads/ledger/native-sessions", h.auth(200, h.nativeSessions))
+	mux.HandleFunc("GET /v1/threads/ledger/native-sessions/{launch_id}", h.auth(200, h.nativeSession))
+	mux.HandleFunc("PUT /v1/threads/ledger/native-sessions/{launch_id}", h.auth(200, h.observeNative))
 	mux.HandleFunc("POST /v1/runs", h.auth(201, h.run))
 	mux.HandleFunc("PUT /v1/threads/ledger/run-requests/{key}", h.auth(200, h.run))
 	mux.HandleFunc("GET /v1/threads/ledger/deliveries", h.auth(200, h.inbox))
@@ -47,6 +51,8 @@ func New(s *postgres.Store, owner, main, worker string, host *project.Host) (htt
 	mux.HandleFunc("GET /v1/threads/ledger/deliveries/{run}/conflicts/{attempt}/{sha}", h.auth(200, h.conflict))
 	mux.HandleFunc("POST /v1/runs/{run}/accept", h.auth(200, h.accept))
 	mux.HandleFunc("POST /v1/runs/{run}/claim", h.route(200, true, h.claim))
+	mux.HandleFunc("GET /v1/runs/{run}/attempts/{attempt}/knowledge/{hash}", h.route(200, true, h.knowledge))
+	mux.HandleFunc("GET /v1/runs/{run}/attempts/{attempt}/knowledge/{hash}/layers/{level}", h.route(200, true, h.knowledgeLayer))
 	mux.HandleFunc("POST /v1/runs/{run}/start", h.route(200, true, h.start))
 	mux.HandleFunc("POST /v1/runs/{run}/complete", h.route(200, true, h.complete))
 	mux.HandleFunc("PUT /v1/runs/{run}/attempts/{attempt}/complete", h.route(200, true, h.result))
@@ -96,7 +102,7 @@ func (h handler) route(success int, worker bool, fn action) http.HandlerFunc {
 					code = 403
 				case domain.Missing:
 					code = 404
-				case domain.Unapproved, domain.Stale, domain.Pending, domain.Changed, domain.WrongState, domain.BadArtifact, domain.KeyConflict, domain.WrongAttempt:
+				case domain.Unapproved, domain.Stale, domain.Pending, domain.Changed, domain.WrongState, domain.BadArtifact, domain.KeyConflict, domain.WrongAttempt, domain.KnowledgeBudget:
 					code = 409
 				case domain.Unavailable:
 					code = 501

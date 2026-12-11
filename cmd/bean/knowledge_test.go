@@ -34,6 +34,48 @@ func draftNote(t *testing.T, f *fixture, body []byte) domain.Plan {
 	return p
 }
 
+func TestOnlyRunningAttemptReadsPinnedKnowledge(t *testing.T) {
+	f := codingProject(t)
+	text := []byte("# March\r\n\r\n月初计入当月。\r\n")
+	sel, p := codePlan(t, f, text)
+	f.call(f.main, "", "delegate", "1", sel.Digest)
+	f.call(f.main, "", "delegate", "1", sel.Digest)
+	ctx := t.Context()
+	w := client.Client{Addr: f.addr, Token: f.worker}
+	claim := func(id string) (work domain.Work) {
+		t.Helper()
+		if err := w.Value(ctx, "POST", "/v1/runs/"+id+"/claim", nil, &work); err != nil || work.Spec.KnowledgeHash != p.Spec.KnowledgeHash {
+			t.Fatal(work, err)
+		}
+		return
+	}
+	one, two := claim("1"), claim("2")
+	hash := p.Spec.KnowledgeHash
+	deny := func(c client.Client, run int, attempt, hash string, want error) {
+		t.Helper()
+		if note, err := c.Knowledge(ctx, run, attempt, hash); note.Text != "" || err != want {
+			t.Fatal("unexpected disclosure", err)
+		}
+	}
+	deny(w, 1, one.Attempt, hash, domain.Missing)
+	if _, err := w.Call(ctx, "POST", "/v1/runs/1/start", map[string]string{"sha256": one.InputHash}); err != nil {
+		t.Fatal(err)
+	}
+	newPlan := draftNote(t, f, []byte("# April\nprivate to another revision\n"))
+	deny(w, 1, two.Attempt, hash, domain.Missing)
+	deny(w, 2, one.Attempt, hash, domain.Missing)
+	deny(w, 1, one.Attempt, newPlan.Spec.KnowledgeHash, domain.Missing)
+	deny(client.Client{Addr: f.addr, Token: f.main}, 1, one.Attempt, hash, domain.Denied)
+	f.stop()
+	f.start()
+	w.Addr = f.addr
+	if note, err := w.Knowledge(ctx, 1, one.Attempt, hash); err != nil || note.Text != string(text) {
+		t.Fatal(note, err)
+	}
+	f.call(f.owner, "", "approve", "2", newPlan.Digest)
+	deny(w, 1, one.Attempt, hash, domain.Missing)
+}
+
 func TestApprovedKnowledgeIsAnExactSnapshot(t *testing.T) {
 	f := codingProject(t)
 	v1 := []byte("# 三月规则\r\n月初包含，次月月初排除。\r\n")
