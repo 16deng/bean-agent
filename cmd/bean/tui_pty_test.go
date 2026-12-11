@@ -62,7 +62,7 @@ func TestTUIForegroundPTY(t *testing.T) {
 	binary := filepath.Join(t.TempDir(), "bean")
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
-	build := exec.CommandContext(ctx, "go", "build", "-o", binary, "./cmd/bean")
+	build := exec.CommandContext(ctx, "go", "build", "-race", "-o", binary, "./cmd/bean")
 	build.Dir = repo
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build bean: %v\n%s", err, out)

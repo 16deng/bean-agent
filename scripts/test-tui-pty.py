@@ -2,6 +2,8 @@
 import argparse
 import errno
 import fcntl
+import http.client
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ipaddress
 import json
 import os
@@ -12,6 +14,7 @@ import select
 import signal
 import struct
 import termios
+import threading
 import time
 import unicodedata
 
@@ -117,7 +120,7 @@ class Terminal:
             self.eof = not data
             self.pending.extend(data)
 
-    def frame(self, title):
+    def frame(self, title, *, loading=False):
         deadline = time.monotonic() + TIMEOUT
         footer = wrapped("\n".join(FOOTER), self.width)
         end = f"\x1b[{ROWS};1H{footer[-1]}".encode("ascii")
@@ -151,7 +154,12 @@ class Terminal:
                 first_footer = ROWS - len(footer) + 1
                 check([rows.get(i) for i in range(first_footer, ROWS + 1)] == footer,
                       "wrong keyboard footer")
-                return [rows[i] for i in range(len(header) + 1, first_footer) if i in rows]
+                body = [rows[i] for i in range(len(header) + 1, first_footer) if i in rows]
+                pending_label = wrapped("Loading...", self.width)
+                is_loading = body in (pending_label, ["Verified file preview", *pending_label])
+                if is_loading == loading:
+                    return body
+                continue
             if self.eof:
                 break
             self.read(deadline)
@@ -161,8 +169,8 @@ class Terminal:
         os.write(self.fd, key)
         return self.frame(title)
 
-    def finish(self, code):
-        deadline = time.monotonic() + TIMEOUT
+    def finish(self, code, timeout=TIMEOUT):
+        deadline = time.monotonic() + timeout
         while time.monotonic() < deadline and (self.pid is not None or not self.eof):
             self.read(deadline)
             if self.pid is not None:
@@ -244,6 +252,73 @@ def check_preview(rows, path, digest, input_digest, escaped_file):
         check(contains(rows, text), "missing verified file data or digest")
 
 
+def blocked_request_cases(binary, env):
+    ledger = "/v1/threads/ledger"
+    target = ledger + "/native-sessions"
+    host, _, port = env["BEAN_ADDR"].rpartition(":")
+    allowed = {ledger, ledger + "/comments", target}
+
+    for key in (b"q", b"\x03"):
+        authorized = threading.Event()
+        release = threading.Event()
+
+        class Proxy(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path not in allowed:
+                    self.send_error(404)
+                    return
+                upstream = http.client.HTTPConnection(host.strip("[]"), int(port), timeout=TIMEOUT)
+                try:
+                    headers = {}
+                    if self.headers.get("Authorization") is not None:
+                        headers["Authorization"] = self.headers["Authorization"]
+                    upstream.request("GET", self.path, headers=headers)
+                    with upstream.getresponse() as response:
+                        status = response.status
+                        content_type = response.getheader("Content-Type", "application/json")
+                        body = response.read()
+                finally:
+                    upstream.close()
+
+                if self.path == target and status == 200:
+                    # The real service authorized the GET. Do not send even
+                    # the response headers until after the exit assertion.
+                    authorized.set()
+                    release.wait()
+                    return
+
+                self.send_response(status)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), Proxy) as proxy:
+            server = threading.Thread(target=proxy.serve_forever, daemon=True)
+            server.start()
+            try:
+                proxy_env = dict(env, BEAN_ADDR=f"127.0.0.1:{proxy.server_port}")
+                with Terminal(binary, proxy_env, 40) as tty:
+                    check(contains(tty.frame("Project/Main discussion"), "Thread status"),
+                          "proxied startup did not load the discussion")
+                    os.write(tty.fd, b"4")
+                    tty.frame("Sessions/terminal", loading=True)
+                    check(authorized.wait(TIMEOUT), "proxy did not hold an authorized view response")
+                    check(not termios.tcgetattr(tty.fd)[3] &
+                          (termios.ICANON | termios.ECHO | termios.ISIG),
+                          "blocked request was not running in raw mode")
+                    os.write(tty.fd, key)
+                    check(tty.finish(0, timeout=3) == LEAVE_ALT,
+                          f"{key!r} did not cleanly leave the alternate screen while blocked")
+            finally:
+                release.set()
+                proxy.shutdown()
+                server.join()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--bean", type=Path, required=True)
@@ -254,6 +329,7 @@ def main():
           "expected a local fixture address")
     expected = json.loads(os.environ["BEAN_TUI_TEST_EXPECT"])
     env = {k: os.environ[k] for k in ("PATH", "HOME", "TERM", "LC_ALL", "BEAN_ADDR")}
+    env["GORACE"] = "atexit_sleep_ms=0"
     owner = os.environ["BEAN_TUI_TEST_OWNER"]
     worker = os.environ["BEAN_TUI_TEST_WORKER"]
     for width in (32, 40, 96):
@@ -265,6 +341,7 @@ def main():
                          expected["main_comment"], expected["path"], expected["digest"]):
                 check(text.encode("utf-8") not in output, "worker saw project data")
         owner_case(binary, dict(env, BEAN_TOKEN=owner), width, expected)
+    blocked_request_cases(binary, dict(env, BEAN_TOKEN=owner))
 
 
 if __name__ == "__main__":

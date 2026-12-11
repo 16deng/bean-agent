@@ -40,6 +40,7 @@ type screen struct {
 	text                   string
 	rows                   []domain.Delivery
 	preview                bool
+	loading                bool
 	problem                string
 }
 
@@ -102,12 +103,36 @@ func TUI(c client.Client) (err error) {
 		}
 	}()
 	var history []screen
-	change := func(view int) {
-		next, e := load(ctx, c, view)
-		if e != nil {
-			next.problem = "Could not load this view. Press r to retry."
+	var current <-chan screen
+	var cancelCurrent context.CancelFunc
+	abandon := func() {
+		if cancelCurrent != nil {
+			cancelCurrent()
 		}
+		cancelCurrent, current = nil, nil
+	}
+	defer abandon()
+	start := func(next screen, fetch func(context.Context, screen) screen) {
+		abandon()
+		requestCtx, cancel := context.WithCancel(ctx)
+		done := make(chan screen, 1)
+		cancelCurrent, current = cancel, done
 		s = next
+		s.loading = true
+		// Only the loop owns s and history. A private, buffered result
+		// channel lets an abandoned worker finish without a receiver.
+		go func() {
+			done <- fetch(requestCtx, next)
+		}()
+	}
+	change := func(view int) {
+		start(screen{view: view}, func(ctx context.Context, _ screen) screen {
+			next, e := load(ctx, c, view)
+			if e != nil {
+				next.problem = "Could not load this view. Press r to retry."
+			}
+			return next
+		})
 	}
 	open := func(parent screen) {
 		if len(parent.rows) == 0 {
@@ -119,16 +144,18 @@ func TUI(c client.Client) (err error) {
 		if !isIssueView {
 			next.view, next.preview = parent.view, true
 		}
-		v, e := inspect(ctx, c, d.Run)
-		switch {
-		case e != nil || v.Issue != d.Issue || v.Revision != d.Revision:
-			next.problem = "The selected delivery could not be confirmed."
-		case isIssueView:
-			next.text = issueText(v)
-		default:
-			next.text, next.problem = fileText(d, v)
-		}
-		s = next
+		start(next, func(ctx context.Context, next screen) screen {
+			v, e := inspect(ctx, c, d.Run)
+			switch {
+			case e != nil || v.Issue != d.Issue || v.Revision != d.Revision:
+				next.problem = "The selected delivery could not be confirmed."
+			case isIssueView:
+				next.text = issueText(v)
+			default:
+				next.text, next.problem = fileText(d, v)
+			}
+			return next
+		})
 	}
 	escape := byte(0)
 	for ctx.Err() == nil {
@@ -140,6 +167,9 @@ func TUI(c client.Client) (err error) {
 			return nil
 		case <-resize:
 			continue
+		case next := <-current:
+			abandon()
+			s = next
 		case in := <-keys:
 			if in.err != nil {
 				if errors.Is(in.err, io.EOF) {
@@ -172,6 +202,7 @@ func TUI(c client.Client) (err error) {
 				return nil
 			case 'b', 127, 8:
 				if len(history) != 0 {
+					abandon()
 					s = history[len(history)-1]
 					history = history[:len(history)-1]
 				} else if s.view != discussion {
@@ -396,7 +427,9 @@ func draw(s *screen) error {
 	footer = footer[:min(len(footer), max(0, h-len(header)-1))]
 	room := h - len(header) - len(footer)
 	var body []string
-	if len(s.rows) != 0 {
+	if s.loading {
+		body = wrap("Loading...", w)
+	} else if len(s.rows) != 0 {
 		// Keep the selected index visible, even with wrapped IDs or paths.
 		for i := s.selected; i < len(s.rows) && len(body) < room; i++ {
 			d := s.rows[i]
