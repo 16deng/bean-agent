@@ -61,6 +61,13 @@ func (s *Store) RequestRun(ctx context.Context, sel domain.Selection, actor stri
 		if e = p.Authorizes(sel); e != nil {
 			return e
 		}
+		var uncertain bool
+		if e = tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM bean_runs WHERE revision=$1 AND state IN ('needs_check','retry_ready','retry_preparing','retry_running'))", sel.Revision).Scan(&uncertain); e != nil {
+			return e
+		}
+		if uncertain {
+			return domain.WrongState
+		}
 		if host == nil {
 			return domain.Unavailable
 		}
@@ -102,7 +109,15 @@ func (s *Store) RequestRun(ctx context.Context, sel domain.Selection, actor stri
 
 type record struct {
 	domain.Inspection
-	active bool
+	active  bool
+	retried bool
+}
+
+func (v record) dbState(state string) string {
+	if v.retried {
+		return "retry_" + state
+	}
+	return state
 }
 
 func lookup(ctx context.Context, q queryer, id int) (record, error) {
@@ -114,6 +129,13 @@ func lookup(ctx context.Context, q queryer, id int) (record, error) {
   FROM bean_runs r JOIN bean_issues i ON i.run_id=r.id JOIN bean_task_specs p ON p.revision=r.revision CROSS JOIN bean_thread t WHERE r.id=$1`, id).Scan(&v.Run, &v.Issue, &v.Revision, &v.RunState, &v.IssueState, &v.InputHash, &v.OutputHash, &v.CandidatePath, &v.ActualPath, &v.WriteState, &v.AcceptedBy, &v.AcceptedHash, &v.Input, &v.Candidate, &v.Spec.Title, &v.Spec.Acceptor, &v.Spec.Output, &v.active, &v.Spec.Path, &v.Spec.Operation, &v.Spec.Goal, &v.Spec.Suite, &v.Spec.KnowledgeHash, &grade, &v.Attempt)
 	if err == nil && len(grade) > 0 {
 		err = json.Unmarshal(grade, &v.Tests)
+	}
+	switch v.RunState {
+	case "retry_ready":
+		v.retried = true
+	case "retry_preparing", "retry_running", "retry_succeeded":
+		v.retried = true
+		v.RunState = v.RunState[len("retry_"):]
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = domain.Missing
@@ -141,10 +163,26 @@ func (s *Store) change(ctx context.Context, id int, fn func(pgx.Tx, record) erro
 	})
 	return out, e
 }
-func (s *Store) Claim(ctx context.Context, id int) (domain.Work, error) {
+func (s *Store) Claim(ctx context.Context, id int, reserved string, host *project.Host) (domain.Work, error) {
+	if reserved != "" && !domain.ValidRequestKey(reserved) {
+		return domain.Work{}, domain.Invalid
+	}
 	v, e := s.change(ctx, id, func(tx pgx.Tx, v record) error {
 		if !v.active {
 			return domain.Unapproved
+		}
+		if v.RunState == "retry_ready" {
+			if reserved == "" || reserved != v.Attempt {
+				return domain.WrongAttempt
+			}
+			if err := retryFiles(host, v); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, "UPDATE bean_runs SET state='retry_preparing' WHERE id=$1", id)
+			return err
+		}
+		if reserved != "" {
+			return domain.WrongState
 		}
 		if v.RunState != "queued" {
 			return domain.WrongState
@@ -154,8 +192,14 @@ func (s *Store) Claim(ctx context.Context, id int) (domain.Work, error) {
 	})
 	return domain.Work{Run: v.Run, Attempt: v.Attempt, Spec: v.Spec, Input: v.Input, InputHash: v.InputHash}, e
 }
-func (s *Store) Start(ctx context.Context, id int, hash string) (domain.Delivery, error) {
+func (s *Store) Start(ctx context.Context, id int, hash, attempt string, host *project.Host) (domain.Delivery, error) {
+	if attempt != "" && !domain.ValidRequestKey(attempt) {
+		return domain.Delivery{}, domain.Invalid
+	}
 	v, e := s.change(ctx, id, func(tx pgx.Tx, v record) error {
+		if (attempt == "" && v.retried) || (attempt != "" && v.Attempt != attempt) {
+			return domain.WrongAttempt
+		}
 		if !v.active {
 			return domain.Unapproved
 		}
@@ -165,7 +209,12 @@ func (s *Store) Start(ctx context.Context, id int, hash string) (domain.Delivery
 		if hash != v.InputHash {
 			return domain.BadArtifact
 		}
-		if _, e := tx.Exec(ctx, "UPDATE bean_runs SET state='running' WHERE id=$1", id); e != nil {
+		if v.retried {
+			if e := retryFiles(host, v); e != nil {
+				return e
+			}
+		}
+		if _, e := tx.Exec(ctx, "UPDATE bean_runs SET state=$2 WHERE id=$1", id, v.dbState("running")); e != nil {
 			return e
 		}
 		return event(ctx, tx, v.Revision, id, "started", "worker")
@@ -181,7 +230,7 @@ func (s *Store) complete(ctx context.Context, id int, candidate []byte, attempt 
 	if err != nil {
 		return domain.Delivery{}, err
 	}
-	if attempt != "" && original.Attempt != attempt {
+	if (attempt == "" && original.retried) || (attempt != "" && original.Attempt != attempt) {
 		return domain.Delivery{}, domain.WrongAttempt
 	}
 	if original.RunState != "running" {
@@ -209,7 +258,7 @@ func (s *Store) complete(ctx context.Context, id int, candidate []byte, attempt 
 		grade, _ = json.Marshal(coding.Checks{Before: red, After: green, Suite: original.Spec.Suite})
 	}
 	v, e := s.change(ctx, id, func(tx pgx.Tx, v record) error {
-		if attempt != "" && v.Attempt != attempt {
+		if (attempt == "" && v.retried) || (attempt != "" && v.Attempt != attempt) {
 			return domain.WrongAttempt
 		}
 		if v.RunState != "running" {
@@ -221,7 +270,7 @@ func (s *Store) complete(ctx context.Context, id int, candidate []byte, attempt 
 				return domain.BadArtifact
 			}
 		}
-		if _, e := tx.Exec(ctx, "UPDATE bean_runs SET candidate=$1,candidate_digest=$2,state='succeeded',test_result=$4 WHERE id=$3", candidate, domain.Hash(candidate), id, grade); e != nil {
+		if _, e := tx.Exec(ctx, "UPDATE bean_runs SET candidate=$1,candidate_digest=$2,state=$5,test_result=$4 WHERE id=$3", candidate, domain.Hash(candidate), id, grade, v.dbState("succeeded")); e != nil {
 			return e
 		}
 		if _, e := tx.Exec(ctx, "UPDATE bean_issues SET state='awaiting_acceptance' WHERE run_id=$1", id); e != nil {
@@ -232,7 +281,12 @@ func (s *Store) complete(ctx context.Context, id int, candidate []byte, attempt 
 	return v.Delivery, e
 }
 func (s *Store) Inspect(ctx context.Context, id int, host *project.Host) (domain.Inspection, error) {
-	v, e := lookup(ctx, s.Pool, id)
+	tx, e := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if e != nil {
+		return domain.Inspection{}, e
+	}
+	defer tx.Rollback(ctx)
+	v, e := lookup(ctx, tx, id)
 	if e != nil {
 		return v.Inspection, e
 	}
@@ -241,7 +295,22 @@ func (s *Store) Inspect(ctx context.Context, id int, host *project.Host) (domain
 			v.File = b
 		}
 	}
-	return v.Inspection, nil
+	rows, e := tx.Query(ctx, "SELECT "+checkColumns+" FROM bean_retry_checks WHERE run_id=$1 ORDER BY id", id)
+	if e != nil {
+		return v.Inspection, e
+	}
+	defer rows.Close()
+	for rows.Next() {
+		c, err := readCheck(rows)
+		if err != nil {
+			return v.Inspection, err
+		}
+		v.RetryChecks = append(v.RetryChecks, c)
+	}
+	if e = rows.Err(); e != nil {
+		return v.Inspection, e
+	}
+	return v.Inspection, tx.Commit(ctx)
 }
 func (s *Store) Inbox(ctx context.Context) ([]int, error) {
 	rows, e := s.Pool.Query(ctx, "SELECT id FROM bean_runs ORDER BY id")
@@ -266,6 +335,9 @@ func (s *Store) Publish(ctx context.Context, id int, host *project.Host) (domain
 func (s *Store) publish(ctx context.Context, id int, host *project.Host, attempt, hash string) (domain.Delivery, error) {
 	var result error
 	v, e := s.change(ctx, id, func(tx pgx.Tx, v record) error {
+		if attempt == "" && v.retried {
+			return domain.WrongAttempt
+		}
 		if attempt != "" {
 			if v.Attempt != attempt {
 				return domain.WrongAttempt

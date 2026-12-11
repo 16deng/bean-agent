@@ -18,6 +18,27 @@ func (h handler) knowledge(_ http.ResponseWriter, r *http.Request, _ string) (an
 	}
 	return v.Wire(), nil
 }
+func (h handler) retry(w http.ResponseWriter, r *http.Request, actor string) (any, error) {
+	id, e := runNumber(r)
+	if e != nil {
+		return nil, e
+	}
+	var b struct {
+		Hash     string `json:"sha256"`
+		Evidence string `json:"stopped_evidence"`
+	}
+	if e = input(w, r, &b); e != nil {
+		return nil, e
+	}
+	return h.store.CheckRetry(r.Context(), id, r.PathValue("attempt"), b.Hash, b.Evidence, actor, h.host)
+}
+func (h handler) lost(_ http.ResponseWriter, r *http.Request, actor string) (any, error) {
+	id, e := runNumber(r)
+	if e != nil {
+		return nil, e
+	}
+	return h.store.Lost(r.Context(), id, r.PathValue("attempt"), actor)
+}
 func (h handler) inbox(_ http.ResponseWriter, r *http.Request, _ string) (any, error) {
 	ids, e := h.store.Inbox(r.Context())
 	return map[string]any{"thread_id": domain.Thread, "run_ids": ids}, e
@@ -34,7 +55,7 @@ func (h handler) claim(_ http.ResponseWriter, r *http.Request, _ string) (any, e
 	if e != nil {
 		return nil, e
 	}
-	return h.store.Claim(r.Context(), id)
+	return h.store.Claim(r.Context(), id, r.PathValue("attempt"), h.host)
 }
 func hashBody(w http.ResponseWriter, r *http.Request) (string, error) {
 	var b struct {
@@ -54,7 +75,7 @@ func (h handler) start(w http.ResponseWriter, r *http.Request, _ string) (any, e
 	if e != nil {
 		return nil, e
 	}
-	return h.store.Start(r.Context(), id, hash)
+	return h.store.Start(r.Context(), id, hash, r.PathValue("attempt"), h.host)
 }
 func (h handler) complete(w http.ResponseWriter, r *http.Request, _ string) (any, error) {
 	id, e := runNumber(r)

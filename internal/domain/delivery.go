@@ -70,8 +70,9 @@ type WriteReceipt struct {
 }
 type Inspection struct {
 	Delivery
-	Spec      Spec   `json:"spec"`
-	Input     []byte `json:"input"`
-	Candidate []byte `json:"candidate,omitempty"`
-	File      []byte `json:"actual_file,omitempty"`
+	RetryChecks []RetryCheck `json:"retry_checks,omitempty"`
+	Spec        Spec         `json:"spec"`
+	Input       []byte       `json:"input"`
+	Candidate   []byte       `json:"candidate,omitempty"`
+	File        []byte       `json:"actual_file,omitempty"`
 }
