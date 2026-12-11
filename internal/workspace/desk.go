@@ -146,7 +146,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 				requireDeliveryReview()
 			}
 		}
-		var recordRead *Issue
+		freshIssueReads := false
 		if composer == nil || refreshState {
 			latest, readErr := s.read()
 			if readErr == nil {
@@ -160,12 +160,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 			if page == 1 || composer != nil && composer.issue != 0 {
 				reads, readStatusErr = s.readIssueReads()
 			}
-			if readErr == nil && readStatusErr == nil && composer != nil && composer.issue != 0 {
-				opened, err := state.issue(composer.issue)
-				if err == nil && reads.unread(opened) > 0 {
-					recordRead = opened
-				}
-			}
+			freshIssueReads = readErr == nil && readStatusErr == nil
 			refreshState = false
 		}
 		issue, _ := state.current()
@@ -193,6 +188,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 		if displayNotice == "" && composer != nil && composer.issue != 0 && saveReadStatusErr != nil {
 			displayNotice = saveReadStatusErr.Error()
 		}
+		var recordRead *Issue
 		var screen, viewDetail string
 		var confirmationAction rune
 		if menuSelection >= 0 {
@@ -205,6 +201,9 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 		} else if composer != nil && composer.issue != 0 {
 			opened, _ := state.issue(composer.issue)
 			screen = composer.renderIssue(opened, columns, height, displayNotice)
+			if freshIssueReads && opened != nil && columns >= 12 && height >= 8 && reads.unread(opened) > 0 {
+				recordRead = opened
+			}
 		} else if composer != nil {
 			history := mainHistory.recentLines(state.Discussion, max(12, columns)-1, max(8, height))
 			screen = renderDiscussionComposer(composer.draft, state.Config.Main, history, columns, height, notice, reply)
@@ -607,7 +606,11 @@ func (s Store) rows(st State, issue *Issue, page int, reads issueReads) []row {
 	case 1:
 		for n := len(st.Issues) - 1; n >= 0; n-- {
 			i := &st.Issues[n]
-			label := fmt.Sprintf("#%d  %s", i.Number, i.Phase)
+			phase := i.Phase
+			if phase == "awaiting_acceptance" {
+				phase = "to accept"
+			}
+			label := fmt.Sprintf("#%d  %s", i.Number, phase)
 			if unread := reads.unread(i); unread > 0 {
 				label += fmt.Sprintf("  [%d unread]", unread)
 			}

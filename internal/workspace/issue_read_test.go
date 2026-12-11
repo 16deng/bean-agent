@@ -1,6 +1,9 @@
 package workspace
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestIssueReadCursorsMergeAndCheckHistoryBoundary(t *testing.T) {
 	s := Store{Dir: t.TempDir()}
@@ -34,5 +37,18 @@ func TestIssueReadCursorsMergeAndCheckHistoryBoundary(t *testing.T) {
 	first.Comments = []Comment{{Text: "restored unrelated comment"}}
 	if got := reads.unread(&first); got != 1 {
 		t.Fatalf("replaced comment inherited read status, got %d unread", got)
+	}
+}
+
+func TestIssueUnreadKeepsTaskTitleVisibleInNarrowList(t *testing.T) {
+	issue := Issue{
+		Number: 9876, Phase: "awaiting_acceptance", Comments: make([]Comment, 11),
+		Plan: Plan{Proposal: Proposal{Goal: "Fix the report"}},
+	}
+	st := State{Issues: []Issue{issue}}
+	rows := (Store{}).rows(st, &issue, 1, nil)
+	screen := renderDesk(st, &issue, rows, 40, 20, 1, 0, 0, "", "", nil)
+	if !strings.Contains(screen, "#9876  to accept  [11 unread]  Fix") {
+		t.Fatalf("missing Issue title or status at 40 columns:\n%s", screen)
 	}
 }

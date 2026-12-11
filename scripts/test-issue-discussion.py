@@ -30,7 +30,8 @@ def check_unread(frontend, env, repo, state, bean):
     bean("comment", "2", "-", "Offline note for the second issue")
     before = ledger.read_bytes()
 
-    with terminal(frontend, env, 40, repo) as (_, expect, send, leave):
+    controls = {}
+    with terminal(frontend, env, 40, repo, controls=controls) as (_, expect, send, leave):
         expect("Talk to lead")
         send(b"\t")
         expect("#1  draft  [1 unread]", visible=("#2  draft  [1 unread]",))
@@ -40,6 +41,29 @@ def check_unread(frontend, env, repo, state, bean):
         after = await_json(reads, lambda value: value["2"]["count"] == previous["2"]["count"] + 1)
         assert after["1"] == previous["1"]
         assert ledger.read_bytes() == before
+
+        send(b"\x10")
+        expect("Esc Back", visible=("Go to",))
+        bean("comment", "2", "-", "Note under the menu")
+        # Let the normal refresh run while the menu occupies the viewport.
+        time.sleep(1.1)
+        assert json.loads(reads.read_text()) == after
+        send(b"\x1b[B\r")
+        expect("#2  draft  [1 unread]")
+        send(b"\r")
+        expect("Note under the menu", visible=("#2 Issue message",))
+        after = await_json(reads, lambda value: value["2"]["count"] == previous["2"]["count"] + 2)
+
+        controls["resize"](40, 2)
+        expect("\x1b[2J")
+        bean("comment", "2", "-", "Note while the editor is clipped")
+        before = ledger.read_bytes()
+        time.sleep(1.1)
+        assert json.loads(reads.read_text()) == after
+        controls["resize"](40, 20)
+        expect("Note while the editor is clipped", visible=("#2 Issue message",))
+        after = await_json(reads, lambda value: value["2"]["count"] == previous["2"]["count"] + 3)
+        assert after["1"] == previous["1"]
         leave()
 
     with terminal(frontend, env, 40, repo) as (_, expect, send, leave):
@@ -53,7 +77,8 @@ def check_unread(frontend, env, repo, state, bean):
         leave()
 
     print(json.dumps({"unread_survives_restart": True, "read_cursor_per_issue": True,
-                      "pending_plan_preserved": True, "ledger_unchanged_by_reading": True}))
+                      "pending_plan_preserved": True, "ledger_unchanged_by_reading": True,
+                      "menu_preserved_unread": True, "clipped_editor_preserved_unread": True}))
 
 
 def check_messages(frontend, env, repo, state, second_digest):
