@@ -36,3 +36,7 @@ func (h handler) claimFollow(w http.ResponseWriter, r *http.Request, actor strin
 	}
 	return domain.FollowResult{FollowReceipt: receipt, Replayed: replayed}, nil
 }
+
+func (h handler) followPresence(_ http.ResponseWriter, r *http.Request, _ string) (any, error) {
+	return h.store.FollowPresence(r.Context(), h.bootstrapDigest(), h.observer)
+}

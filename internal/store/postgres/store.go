@@ -43,10 +43,16 @@ type queryer interface {
 func readPlan(ctx context.Context, q queryer, rev int) (domain.Plan, error) {
 	var p domain.Plan
 	err := q.QueryRow(ctx, `SELECT r.revision,r.digest,r.title,r.acceptor,r.output_path,r.approved_by,r.approved_at,
-  COALESCE(t.active=r.revision,false),r.source_path,r.operation,r.goal,r.suite_digest,r.knowledge_digest,r.knowledge_text,r.reviewer,r.follow,n.receipt
-  FROM bean_review_specs r LEFT JOIN bean_plan_note_receipts n USING (revision) CROSS JOIN bean_thread t WHERE r.revision=$1`, rev).Scan(&p.Revision, &p.Digest, &p.Spec.Title, &p.Spec.Acceptor, &p.Spec.Output, &p.ApprovedBy, &p.ApprovedAt, &p.Active, &p.Spec.Path, &p.Spec.Operation, &p.Spec.Goal, &p.Spec.Suite, &p.Spec.KnowledgeHash, &p.KnowledgeText, &p.Spec.Reviewer, &p.Spec.Follow, &p.KnowledgeSource)
+  COALESCE(t.active=r.revision,false),r.source_path,r.operation,r.goal,r.suite_digest,r.knowledge_digest,r.knowledge_text,r.reviewer,r.follow,n.receipt,r.knowledge_manifest
+  FROM bean_context_specs r LEFT JOIN bean_plan_note_receipts n USING (revision) CROSS JOIN bean_thread t WHERE r.revision=$1`, rev).Scan(
+		&p.Revision, &p.Digest, &p.Spec.Title, &p.Spec.Acceptor, &p.Spec.Output, &p.ApprovedBy, &p.ApprovedAt, &p.Active,
+		&p.Spec.Path, &p.Spec.Operation, &p.Spec.Goal, &p.Spec.Suite, &p.Spec.KnowledgeHash, &p.KnowledgeText,
+		&p.Spec.Reviewer, &p.Spec.Follow, &p.KnowledgeSource, &p.KnowledgeManifest)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = domain.Missing
+	}
+	if err == nil {
+		err = bindManifest(&p.Spec, p.KnowledgeManifest, p.Digest)
 	}
 	return p, err
 }
@@ -63,20 +69,23 @@ func (s *Store) Draft(ctx context.Context, actor string, draft domain.DraftInput
 			return err
 		}
 		var e error
-		p, e = insertDraft(ctx, tx, actor, draft, nil)
+		p, e = insertDraft(ctx, tx, actor, draft, nil, nil)
 		return e
 	})
 	return p, err
 }
 
 // insertDraft is called with a validated draft and the discussion lock held.
-func insertDraft(ctx context.Context, tx pgx.Tx, actor string, draft domain.DraftInput, source *domain.ProjectMarkdownReceipt) (domain.Plan, error) {
+func insertDraft(ctx context.Context, tx pgx.Tx, actor string, draft domain.DraftInput, source *domain.ProjectMarkdownReceipt, manifest *domain.KnowledgeManifest) (domain.Plan, error) {
 	var rev int
 	if e := tx.QueryRow(ctx, "UPDATE bean_thread SET latest=latest+1 RETURNING latest").Scan(&rev); e != nil {
 		return domain.Plan{}, e
 	}
 	spec := draft.Spec
-	if _, e := tx.Exec(ctx, "INSERT INTO bean_review_specs(revision,title,acceptor,digest,output_path,source_path,operation,goal,suite_digest,knowledge_digest,knowledge_text,reviewer,follow) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)", rev, spec.Title, spec.Acceptor, spec.Digest(), spec.Output, spec.Path, spec.Operation, spec.Goal, spec.Suite, spec.KnowledgeHash, string(draft.KnowledgeBytes), spec.Reviewer, spec.Follow); e != nil {
+	if _, e := tx.Exec(ctx, `INSERT INTO bean_context_specs(revision,title,acceptor,digest,output_path,source_path,operation,goal,
+        suite_digest,knowledge_digest,knowledge_text,reviewer,follow,knowledge_manifest)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`, rev, spec.Title, spec.Acceptor, spec.Digest(),
+		spec.Output, spec.Path, spec.Operation, spec.Goal, spec.Suite, spec.KnowledgeHash, string(draft.KnowledgeBytes), spec.Reviewer, spec.Follow, manifest); e != nil {
 		return domain.Plan{}, e
 	}
 	if source != nil {
@@ -113,7 +122,7 @@ func (s *Store) Approve(ctx context.Context, actor string, sel domain.Selection)
 		if p.Revision != latest || p.ApprovedBy != nil {
 			return domain.Stale
 		}
-		if _, e = tx.Exec(ctx, "UPDATE bean_review_specs SET approved_by=$1,approved_at=now() WHERE revision=$2", actor, p.Revision); e != nil {
+		if _, e = tx.Exec(ctx, "UPDATE bean_context_specs SET approved_by=$1,approved_at=now() WHERE revision=$2", actor, p.Revision); e != nil {
 			return e
 		}
 		if _, e = tx.Exec(ctx, "UPDATE bean_thread SET active=$1", p.Revision); e != nil {

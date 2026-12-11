@@ -19,7 +19,7 @@ import (
 	"github.com/16deng/bean-agent/internal/control"
 	"github.com/16deng/bean-agent/internal/domain"
 	fixed "github.com/16deng/bean-agent/internal/fixture"
-	"github.com/16deng/bean-agent/internal/mcp"
+	"github.com/16deng/bean-agent/internal/followlocal"
 	"github.com/16deng/bean-agent/internal/project"
 	"github.com/16deng/bean-agent/internal/store/postgres"
 	"github.com/16deng/bean-agent/internal/terminal"
@@ -108,7 +108,7 @@ func run(args []string) error {
 		return liveCode(args, c)
 	}
 	if args[0] == "mcp" && len(args) == 1 {
-		return mcp.Serve(context.Background(), c, os.Stdin, os.Stdout)
+		return serveMCPBridge(c)
 	}
 	if args[0] == "follow-watch" {
 		return followWatch(c, args[1:], os.Stdout)
@@ -282,6 +282,10 @@ func request(args []string) (string, string, any, error) {
 			return "PUT", fmt.Sprintf("/v1/runs/%d/attempts/%s/lost", id, args[2]), nil, nil
 		}
 	case "draft-code":
+		if len(args) >= 3 && args[2] == "--knowledge-pair" {
+			req, err := knowledgePairDraft(args)
+			return "POST", "/v1/plans/ledger/knowledge-pair", req, err
+		}
 		if (len(args) == 6 || len(args) == 7) && args[2] == "--knowledge-version" {
 			version, err := postgres.Revision(args[4])
 			source := domain.ProjectMarkdownReceipt{Alias: args[3], Version: version, Digest: args[5]}
@@ -416,6 +420,10 @@ func request(args []string) (string, string, any, error) {
 		if len(args) == 1 {
 			return "GET", "/v1/threads/ledger/main", nil, nil
 		}
+	case "follow-presence":
+		if len(args) == 1 {
+			return "GET", "/v1/threads/ledger/follow-presence", nil, nil
+		}
 	case "handoff":
 		if len(args) == 3 {
 			epoch, err := postgres.Revision(args[1])
@@ -499,7 +507,16 @@ func serve(a string) error {
 		}
 		defer host.Close()
 	}
-	h, e := control.New(s, os.Getenv("BEAN_OWNER_TOKEN"), os.Getenv("BEAN_MAIN_TOKEN"), os.Getenv("BEAN_WORKER_TOKEN"), host)
+	var observer *postgres.FollowObserver
+	socket := os.Getenv("BEAN_FOLLOW_SOCKET")
+	if socket != "" {
+		observer, e = postgres.NewFollowObserver("local-runtime-socket")
+		if e != nil {
+			return e
+		}
+	}
+	mainToken := os.Getenv("BEAN_MAIN_TOKEN")
+	h, e := control.NewWithFollowObserver(s, os.Getenv("BEAN_OWNER_TOKEN"), mainToken, os.Getenv("BEAN_WORKER_TOKEN"), host, observer)
 	if e != nil {
 		return e
 	}
@@ -507,6 +524,13 @@ func serve(a string) error {
 		if e = s.Bind(initCtx, host); e != nil {
 			return errors.New("database belongs to a different project or is unavailable")
 		}
+	}
+	if observer != nil {
+		closeObserver, err := followlocal.Listen(ctx, socket, s, observer, domain.Hash([]byte(mainToken)))
+		if err != nil {
+			return fmt.Errorf("start local follow observation: %w", err)
+		}
+		defer closeObserver()
 	}
 	normal := http.TimeoutHandler(h, 10*time.Second, "timeout")
 	grade := http.TimeoutHandler(h, 160*time.Second, "timeout")
@@ -550,4 +574,5 @@ func serve(a string) error {
 	return e
 }
 
-const clientUsage = usage + " | terminal start|attach|status | mcp | resume-code RUN NEXT_ATTEMPT | open-late RUN OLD_ATTEMPT SHA256 | list-late RUN OLD_ATTEMPT [AFTER_SHA256] | retry-result RUN ATTEMPT [--wait] | retry-checked RUN ATTEMPT INPUT_SHA --stopped EVIDENCE | send-inputs RUN ATTEMPT | receive-inputs RUN ATTEMPT | checkpoint show|retry SEQ | " + projectMarkdownUsage + " | " + deviceUsage + " | " + workNoteUsage
+const clientUsage = usage + " | mcp | follow-presence | resume-code RUN NEXT_ATTEMPT | open-late RUN OLD_ATTEMPT SHA256 | list-late RUN OLD_ATTEMPT [AFTER_SHA256] | retry-result RUN ATTEMPT [--wait] | retry-checked RUN ATTEMPT INPUT_SHA --stopped EVIDENCE | send-inputs RUN ATTEMPT | receive-inputs RUN ATTEMPT | checkpoint show|retry SEQ | " + projectMarkdownUsage + " | " + knowledgePairUsage + " | " + deviceUsage + " | " + workNoteUsage +
+	" | terminal start | terminal attach SESSION_ID | terminal status [SESSION_ID]"

@@ -45,6 +45,15 @@ type FollowResult struct {
 	Replayed bool `json:"replayed"`
 }
 
+type MainPresence struct {
+	Main       Coordinator `json:"main"`
+	Connection string      `json:"connection"`
+	Activity   string      `json:"activity"`
+	Source     string      `json:"source,omitempty"`
+	PID        int         `json:"pid,omitempty"`
+	ObservedAt *time.Time  `json:"observed_at,omitempty"`
+}
+
 // FollowTruth deliberately makes a zero-value observation incomplete.
 type FollowTruth uint8
 
