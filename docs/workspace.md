@@ -76,7 +76,15 @@ bean workspace accept 1 DELIVERY_SHA256
 
 状态显示 `needs_check` 时，先核对上次执行现场，再用 `bean workspace retry TASK "核对记录"` 预约。若结果已完整写入、只有登记中断，重开调度器会从原尝试的收据继续。`bean workspace use-main AGENT` 可为后续前台讨论选择已配置的主 Agent，已批准的任务沿用其批准时的配置。
 
-当前的文件交付支持 UTF-8 文本文件的修改、新增和删除。任务按明确路径授权，模型拿到所选内容，该次 Markdown 规则固定在方案提交。工作树包含获批提交的项目文件，供隔离检查使用。源工作树的未提交编辑保留原样。
+文件交付支持 UTF-8 文本文件的修改、新增、删除和显式改名。任务按明确路径授权，模型拿到所选内容，该次 Markdown 规则固定在方案提交。工作树包含获批提交的项目文件，供隔离检查使用。源工作树的暂存与未暂存编辑保留原样。
+
+改名时，同一项获批任务的 `write` 列表须包含原路径和新路径。工作 Agent 在 `changes` 中返回一项。
+
+```json
+{"path":"scripts/new.sh","rename_from":"old.sh"}
+```
+
+改名保留原文件字节与可执行位。原路径须指向现有普通文本文件，新路径须空缺，两条路径均须经过真实目录。每个端点只可在本次候选中使用一次。修改与新增继续提交 `content` 字符串，删除提交 `content: null`，改名只提交上面的两个字段。`bean workspace receipt ISSUE` 的 `changes` 保留两个路径。`bean workspace patch ISSUE` 中该改动以删除原路径和新增目标路径呈现，可用 `git apply --check` 校验。
 
 ## 工程复验
 

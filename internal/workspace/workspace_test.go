@@ -1,17 +1,27 @@
 package workspace
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/16deng/bean-agent/internal/domain"
+)
+
+const (
+	renameSource = "legacy.sh"
+	renameTarget = "scripts/maintain.sh"
+	renameText   = "#!/bin/sh\n# 保留原字节\nprintf 'ok\\n'"
 )
 
 func TestPlanRejectsScopeOverlapAndCycles(t *testing.T) {
@@ -29,6 +39,136 @@ func TestPlanRejectsScopeOverlapAndCycles(t *testing.T) {
 	output := "bad"
 	if err := validateChanges([]Change{{Path: "../secret", Content: &output}}, one.Write); err == nil {
 		t.Fatal("out-of-scope edit accepted")
+	}
+}
+
+func TestWorkspaceChangeJSON(t *testing.T) {
+	const legacy = `{"plan":"old","ticket":"files","attempt":1,"changes":[{"path":"gone.txt","content":null},{"path":"empty.txt","content":""}],"patch":null,"tests":null}`
+	var candidate Candidate
+	if err := decode([]byte(legacy), &candidate); err != nil || digest(candidate) != domain.Hash([]byte(legacy)) {
+		t.Fatalf("legacy candidate digest changed: %+v %v", candidate, err)
+	}
+	const renamed = `{"path":"new.txt","rename_from":"old.txt"}`
+	var change Change
+	if err := decode([]byte(renamed), &change); err != nil || change.Path != "new.txt" || change.RenameFrom != "old.txt" || change.Content != nil {
+		t.Fatalf("rename did not decode: %+v %v", change, err)
+	}
+	got, err := json.Marshal(change)
+	if err != nil || string(got) != renamed {
+		t.Fatalf("rename encoded as %s: %v", got, err)
+	}
+	for _, data := range []string{
+		`{"path":"new.txt"}`,
+		`{"path":"new.txt","rename_from":null}`,
+		`{"path":"new.txt","rename_from":""}`,
+		`{"path":"new.txt","rename_from":1}`,
+		`{"path":"new.txt","rename_from":"old.txt","content":null}`,
+		`{"path":"new.txt","rename_from":"old.txt","content":""}`,
+	} {
+		if err := decode([]byte(data), &change); err == nil {
+			t.Errorf("accepted invalid change %s", data)
+		}
+	}
+}
+
+func TestWorkspaceRenameScope(t *testing.T) {
+	move := Change{Path: "target.txt", RenameFrom: "source.txt"}
+	otherTarget := Change{Path: "other.txt", RenameFrom: "source.txt"}
+	otherSource := Change{Path: "target.txt", RenameFrom: "other.txt"}
+	edit := "updated"
+	for _, tt := range []struct {
+		name    string
+		changes []Change
+		write   []string
+	}{
+		{"source not granted", []Change{move}, []string{"target.txt"}},
+		{"destination not granted", []Change{move}, []string{"source.txt"}},
+		{"self rename", []Change{{Path: "source.txt", RenameFrom: "source.txt"}}, []string{"source.txt"}},
+		{"duplicate source", []Change{move, otherTarget}, []string{"source.txt", "target.txt", "other.txt"}},
+		{"duplicate destination", []Change{move, otherSource}, []string{"source.txt", "target.txt", "other.txt"}},
+		{"modify source and rename", []Change{{Path: "source.txt", Content: &edit}, move}, []string{"source.txt", "target.txt"}},
+		{"rename and delete destination", []Change{move, {Path: "target.txt"}}, []string{"source.txt", "target.txt"}},
+		{"mixed approved and unapproved changes", []Change{{Path: "other.txt", Content: &edit}, move}, []string{"other.txt", "target.txt"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := validateChanges(tt.changes, tt.write); err == nil {
+				t.Fatal("candidate used the same path twice or a path outside the ticket")
+			}
+		})
+	}
+}
+
+func TestWorkspaceRenameRejectsInvalidFiles(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("workspace rename isolation uses Linux and Bubblewrap")
+	}
+	ctx := t.Context()
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := root.Mkdir("folder", 0700); err != nil {
+		t.Fatal(err)
+	}
+	for path, text := range map[string]string{
+		"source.txt": "unchanged\n", "occupied.txt": "keep\n", "folder/inside.txt": "untouched\n", "binary.txt": "\xff\x00",
+	} {
+		if err := root.WriteFile(path, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for path, target := range map[string]string{"link.txt": "source.txt", "dangling.txt": "missing.txt", "alias": "folder"} {
+		if err := root.Symlink(target, path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, args := range [][]string{{"init", "-q"}, {"add", "."}} {
+		if _, err := git(ctx, dir, nil, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	status := func() []byte {
+		t.Helper()
+		data, err := git(ctx, dir, nil, "diff", "--no-ext-diff", "--binary")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	index, err := git(ctx, dir, nil, "ls-files", "--stage", "-z")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree := &workspaceTree{dir: dir, root: root}
+	for _, tt := range []struct{ from, to, want string }{
+		{"missing.txt", "new.txt", "rename source"},
+		{"folder", "new.txt", "rename source"},
+		{"binary.txt", "new.txt", "text input limits"},
+		{"link.txt", "new.txt", "rename source"},
+		{"alias/inside.txt", "new.txt", "rename source"},
+		{"occupied.txt/inside.txt", "new.txt", "rename source"},
+		{"source.txt", "occupied.txt", "already exists"},
+		{"source.txt", "folder", "rename destination"},
+		{"source.txt", "link.txt", "rename destination"},
+		{"source.txt", "dangling.txt", "rename destination"},
+		{"source.txt", "alias/new.txt", "rename destination"},
+		{"source.txt", "occupied.txt/new.txt", "rename destination"},
+	} {
+		t.Run(tt.from+" -> "+tt.to, func(t *testing.T) {
+			err := tree.apply(ctx, []Change{{Path: tt.to, RenameFrom: tt.from}})
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("wanted %s refusal, got %v", tt.want, err)
+			}
+			current, err := git(ctx, dir, nil, "ls-files", "--stage", "-z")
+			if err != nil || !bytes.Equal(index, current) || len(status()) != 0 {
+				t.Fatalf("rejected rename changed checkout or index: %v", err)
+			}
+			if files, err := git(ctx, dir, nil, "ls-files", "--others", "--exclude-standard", "-z"); err != nil || len(files) != 0 {
+				t.Fatalf("rejected rename created untracked paths %q: %v", files, err)
+			}
+		})
 	}
 }
 
@@ -92,22 +232,33 @@ func TestWorkspaceWorkflow(t *testing.T) {
 	if err := os.Mkdir(repo, 0700); err != nil {
 		t.Fatal(err)
 	}
-	runGit := func(args ...string) {
+	runGit := func(args ...string) []byte {
 		t.Helper()
-		if _, err := git(ctx, repo, nil, args...); err != nil {
+		out, err := git(ctx, repo, nil, args...)
+		if err != nil {
 			t.Fatal(err)
 		}
+		return out
 	}
 	runGit("init", "-q")
 	testFile(repo, "alpha.txt", "alpha before\n")
 	testFile(repo, "beta.txt", "beta before\n")
 	testFile(repo, "old.txt", "deprecated\n")
+	testFile(repo, renameSource, renameText)
+	if err := os.Chmod(filepath.Join(repo, renameSource), 0700); err != nil {
+		t.Fatal(err)
+	}
 	testFile(repo, "README.md", "Official project description\n")
 	testFile(repo, "rules.md", "Alpha acceptance rules\n")
 	testFile(repo, "private.txt", "PRIVATE_FIXTURE_NEVER_SENT\n")
 	runGit("add", ".")
 	runGit("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Initial commit")
 	testFile(repo, "beta.txt", "owner uncommitted edit\n")
+	testFile(repo, renameSource, "owner staged source edit\n")
+	runGit("add", "--", renameSource)
+	testFile(repo, renameSource, "owner unstaged source edit\n")
+	sourceStatus := runGit("status", "--porcelain=v1", "-z")
+	sourceIndex := runGit("ls-files", "--stage", "-z")
 	program, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -119,7 +270,8 @@ func TestWorkspaceWorkflow(t *testing.T) {
 		Agents: map[string]Agent{"main": fixture, "reviewer": fixture, "dev-one": fixture, "dev-two": fixture},
 		Checks: map[string]Check{
 			"alpha": {Argv: []string{"/bin/sh", "-c", "test \"$(cat alpha.txt)\" = 'alpha after' && test \"$(cat new.txt)\" = 'new artifact'"}},
-			"beta":  {Argv: []string{"/bin/sh", "-c", "test \"$(cat beta.txt)\" = 'beta after' && test ! -e old.txt"}},
+			"beta": {Argv: []string{"/bin/sh", "-c", `test "$(cat beta.txt)" = 'beta after' &&
+				test ! -e old.txt && test ! -e legacy.sh && test "$(scripts/maintain.sh)" = 'ok'`}},
 		},
 		Context: []string{"README.md"}, Knowledge: []string{"rules.md"},
 	}
@@ -165,9 +317,25 @@ func TestWorkspaceWorkflow(t *testing.T) {
 		alpha.Attempts[1].Review.Verdict != "approve" || alpha.Attempts[0].Candidate == alpha.Attempts[1].Candidate {
 		t.Fatalf("unexpected final issue: %+v alpha=%+v beta=%+v", i, alpha, beta)
 	}
-	c, err := store.openCandidate(i.Number, "integration", 1)
-	if err != nil || len(c.Changes) != 4 || len(c.Tests) != 2 || !allPassed(c.Tests) || digest(c) != i.Final {
+	workspace := func(args ...string) []byte {
+		t.Helper()
+		var stdout bytes.Buffer
+		if err := Command(append([]string{"--state", store.Dir}, args...), nil, &stdout, io.Discard); err != nil {
+			t.Fatalf("workspace %s: %v", args[0], err)
+		}
+		return stdout.Bytes()
+	}
+	issueID := strconv.Itoa(i.Number)
+	var c Candidate
+	if err := decode(workspace("receipt", issueID), &c); err != nil || len(c.Changes) != 5 || len(c.Tests) != 2 || !allPassed(c.Tests) || digest(c) != i.Final {
 		t.Fatalf("incorrect final receipt %+v %v", c, err)
+	}
+	if got := c.Changes[4]; got != (Change{Path: renameTarget, RenameFrom: renameSource}) {
+		t.Fatalf("rename endpoints missing in receipt: %+v", got)
+	}
+	patch := workspace("patch", issueID)
+	if !bytes.Equal(patch, c.Patch) {
+		t.Fatal("workspace patch does not match the final receipt")
 	}
 	if err = store.accept(i.Number, alpha.Attempts[0].Candidate); err == nil {
 		t.Fatal("old version accepted as final")
@@ -185,19 +353,46 @@ func TestWorkspaceWorkflow(t *testing.T) {
 	if err != nil || !state.Issues[0].Accepted || len(state.Issues[0].Runs["alpha"].Attempts) != 2 {
 		t.Fatal("reopening repeated the run", err)
 	}
-	got, err := os.ReadFile(filepath.Join(repo, "beta.txt"))
-	if err != nil || string(got) != "owner uncommitted edit\n" {
-		t.Fatal("owner working copy changed", err)
+	checkFile := func(dir, path, expected string) {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(dir, path))
+		if err != nil || string(b) != expected {
+			t.Fatalf("%s: expected %q, got %q (%v)", path, expected, b, err)
+		}
 	}
-	checkout, err := makeTree(ctx, repo, parent, i.Plan.Base)
-	if err != nil {
-		t.Fatal(err)
+
+	checkFile(repo, "beta.txt", "owner uncommitted edit\n")
+	checkFile(repo, renameSource, "owner unstaged source edit\n")
+	if string(runGit("show", ":"+renameSource)) != "owner staged source edit\n" ||
+		!bytes.Equal(sourceStatus, runGit("status", "--porcelain=v1", "-z")) ||
+		!bytes.Equal(sourceIndex, runGit("ls-files", "--stage", "-z")) {
+		t.Fatal("owner's source status or staged bytes changed")
 	}
-	defer checkout.close()
-	if _, err = git(ctx, checkout.dir, c.Patch, "apply", "--check", "-"); err != nil {
+
+	clone := filepath.Join(parent, "independent-clone")
+	runGit("clone", "--no-local", "-q", "--", repo, clone)
+	if base, err := head(ctx, clone); err != nil || base != i.Plan.Base {
+		t.Fatalf("clean clone has base %s: %v", base, err)
+	}
+	if _, err = git(ctx, clone, patch, "apply", "--check", "-"); err != nil {
 		t.Fatal("candidate patch cannot replay on its recorded Git base", err)
 	}
-	t.Logf("one plan, two concurrent initial workers, three candidates, independent A/B review and exact final receipt %s", i.Final)
+	if _, err = git(ctx, clone, patch, "apply", "--index", "-"); err != nil {
+		t.Fatal(err)
+	}
+	for path, body := range map[string]string{"alpha.txt": "alpha after\n", "beta.txt": "beta after\n", "new.txt": "new artifact\n\n", renameTarget: renameText} {
+		checkFile(clone, path, body)
+	}
+	for _, path := range []string{"old.txt", renameSource} {
+		if _, err = os.Lstat(filepath.Join(clone, path)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("deleted %s is still present in replay: %v", path, err)
+		}
+	}
+	info, err := os.Stat(filepath.Join(clone, renameTarget))
+	if err != nil || info.Mode().Perm()&0100 == 0 {
+		t.Fatalf("renamed file lost executable mode: %v", err)
+	}
+	t.Logf("two concurrent workers, three reviewed candidates, and final receipt %s replayed in a clean clone: %s -> %s, original staged and working bytes preserved", i.Final, renameSource, renameTarget)
 }
 
 func TestWorkspaceAgentProcess(t *testing.T) {
@@ -226,7 +421,7 @@ func TestWorkspaceAgentProcess(t *testing.T) {
 		}
 		send(Proposal{"Update the two modules", []Ticket{
 			{ID: "alpha", Title: "Alpha", Brief: "Update alpha", Agent: "dev-one", Write: []string{"alpha.txt", "new.txt"}, Knowledge: []string{"rules.md"}, Checks: []string{"alpha"}},
-			{ID: "beta", Title: "Beta", Brief: "Update beta", Agent: "dev-two", Write: []string{"beta.txt", "old.txt"}, Checks: []string{"beta"}},
+			{ID: "beta", Title: "Beta", Brief: "Update beta and move the maintenance script", Agent: "dev-two", Write: []string{"beta.txt", "old.txt", renameSource, renameTarget}, Checks: []string{"beta"}},
 		}})
 	case "development":
 		if len(req.Discussion) != 0 || req.Files["private.txt"] != "" {
@@ -264,12 +459,15 @@ func TestWorkspaceAgentProcess(t *testing.T) {
 				}
 				added += "\n"
 			}
-			send(map[string][]Change{"changes": {{"alpha.txt", &alpha}, {"new.txt", &added}}})
+			send(map[string][]Change{"changes": {{Path: "alpha.txt", Content: &alpha}, {Path: "new.txt", Content: &added}}})
 		} else {
 			if req.Files["beta.txt"] != "beta before\n" || req.Files["rules.md"] != "" || len(req.Comments) != 0 {
 				t.Fatal("beta did not receive the approved committed inputs")
 			}
-			send(map[string][]Change{"changes": {{"beta.txt", &beta}, {"old.txt", nil}}})
+			if req.Files[renameSource] != renameText || !strings.Contains(req.Instructions, "rename_from") {
+				t.Fatal("worker did not receive the approved rename input and format")
+			}
+			send(map[string][]Change{"changes": {{Path: "beta.txt", Content: &beta}, {Path: "old.txt"}, {Path: renameTarget, RenameFrom: renameSource}}})
 		}
 	case "review":
 		if !domain.ValidDigest(req.Digest) || !allPassed(req.Tests) || req.Patch == "" || len(req.Discussion) > 0 {
