@@ -18,6 +18,15 @@ import (
 
 const projectBindingFile = "bean-project.json"
 
+type pendingProjectInit struct {
+	Binding       domain.ProjectBinding `json:"binding"`
+	GitRemoteHash string                `json:"git_remote_sha256"`
+}
+
+type projectInitMarker struct {
+	Pending *pendingProjectInit `json:"pending"`
+}
+
 func initProject(ctx context.Context, c client.Client, args []string, out io.Writer) error {
 	var nameOverride, dir string
 	for i := 0; i < len(args); i++ {
@@ -57,56 +66,126 @@ func initProject(ctx context.Context, c client.Client, args []string, out io.Wri
 	if !filepath.IsAbs(commonDir) {
 		commonDir = filepath.Clean(filepath.Join(absDir, commonDir))
 	}
-	bindingPath := filepath.Join(commonDir, projectBindingFile)
-	if _, err := os.Stat(bindingPath); err == nil {
-		return fmt.Errorf("project already initialized (%s exists)", bindingPath)
-	} else if !errors.Is(err, os.ErrNotExist) {
+	gitDir, unlock, err := lockProjectInit(commonDir)
+	if err != nil {
 		return err
 	}
+	defer unlock()
 
-	name := strings.TrimSpace(nameOverride)
-	if name == "" {
-		name = filepath.Base(toplevel)
+	bindingPath := filepath.Join(commonDir, projectBindingFile)
+	pending, err := readProjectInit(bindingPath)
+	if err != nil {
+		return err
 	}
 	remote, _ := gitOutput(ctx, absDir, "config", "--get", "remote.origin.url")
+	remote = strings.TrimSpace(remote)
+	name := strings.TrimSpace(nameOverride)
+	fresh := pending == nil
+	if fresh {
+		if name == "" {
+			name = filepath.Base(toplevel)
+		}
+		pending = &pendingProjectInit{
+			Binding: domain.ProjectBinding{
+				ProjectID:     domain.NewProjectID(),
+				Name:          name,
+				ControlAddr:   c.Addr,
+				InitialCommit: commit,
+			},
+			GitRemoteHash: domain.Hash([]byte(remote)),
+		}
+	} else if pending.Binding.ControlAddr != c.Addr || pending.GitRemoteHash != domain.Hash([]byte(remote)) ||
+		(name != "" && pending.Binding.Name != name) {
+		return errors.New("resume project initialization with its original control address, Git remote and name")
+	}
 
 	reg := domain.ProjectRegistration{
-		Name:          name,
-		GitRemote:     strings.TrimSpace(remote),
-		InitialCommit: commit,
+		ProjectID:     pending.Binding.ProjectID,
+		Name:          pending.Binding.Name,
+		GitRemote:     remote,
+		InitialCommit: pending.Binding.InitialCommit,
 	}
-	if err := reg.Validate(); err != nil {
-		return err
+	if reg.ProjectID == "" || reg.Validate() != nil {
+		return domain.Invalid
+	}
+	if fresh {
+		// Record the identity before any request can commit on the server.
+		// Only the digest of the Git remote is saved in the pending marker.
+		if err := writeProjectMarker(gitDir, bindingPath, projectInitMarker{Pending: pending}, true); err != nil {
+			return fmt.Errorf("save pending project registration: %w", err)
+		}
 	}
 
 	proj, err := c.RegisterProject(ctx, reg)
 	if err != nil {
-		return err
+		switch {
+		case errors.Is(err, domain.Denied), errors.Is(err, domain.Invalid), errors.Is(err, domain.Fault("unauthenticated")):
+			if fresh {
+				if cleanupErr := os.Remove(bindingPath); cleanupErr != nil {
+					return errors.Join(err, cleanupErr)
+				}
+				if cleanupErr := gitDir.Sync(); cleanupErr != nil {
+					return errors.Join(err, cleanupErr)
+				}
+			}
+			return err
+		case errors.Is(err, domain.KeyConflict):
+			return err
+		default:
+			return fmt.Errorf("project registration pending, rerun bean init to recover it: %w", err)
+		}
 	}
-	binding := domain.ProjectBinding{
-		ProjectID:     proj.ID,
-		Name:          proj.Name,
-		ControlAddr:   c.Addr,
-		InitialCommit: proj.InitialCommit,
-	}
-	raw, err := json.MarshalIndent(binding, "", "  ")
-	if err != nil {
-		return err
-	}
-	raw = append(raw, '\n')
-	f, err := os.OpenFile(bindingPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if err != nil {
-		return fmt.Errorf("write project binding %s: %w", bindingPath, err)
-	}
-	_, writeErr := f.Write(raw)
-	closeErr := f.Close()
-	if writeErr != nil {
-		return writeErr
-	}
-	if closeErr != nil {
-		return closeErr
+	if err := writeProjectMarker(gitDir, bindingPath, pending.Binding, false); err != nil {
+		return fmt.Errorf("save project binding, check it or rerun bean init: %w", err)
 	}
 	return json.NewEncoder(out).Encode(proj)
+}
+
+func readProjectInit(path string) (*pendingProjectInit, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("project binding %s is not a regular file", path)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var marker projectInitMarker
+	if err := json.Unmarshal(raw, &marker); err != nil {
+		return nil, fmt.Errorf("invalid project binding %s: %w", path, err)
+	}
+	if marker.Pending == nil {
+		return nil, fmt.Errorf("project already initialized (%s exists)", path)
+	}
+	return marker.Pending, nil
+}
+
+func writeProjectMarker(dir *os.File, path string, value any, create bool) error {
+	f, err := os.CreateTemp(dir.Name(), ".bean-project-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	enc := json.NewEncoder(f)
+	enc.SetIndent("", "  ")
+	if err := errors.Join(enc.Encode(value), f.Sync(), f.Close()); err != nil {
+		return err
+	}
+	if create {
+		err = os.Link(f.Name(), path)
+	} else {
+		err = os.Rename(f.Name(), path)
+	}
+	if err != nil {
+		return err
+	}
+	return dir.Sync()
 }
 
 func listOrGetProjects(ctx context.Context, c client.Client, args []string, out io.Writer) error {

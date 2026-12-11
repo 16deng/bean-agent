@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/16deng/bean-agent/internal/domain"
 )
@@ -16,6 +17,10 @@ func (c Client) RegisterProject(ctx context.Context, reg domain.ProjectRegistrat
 		return out, err
 	}
 	if err := json.Unmarshal(raw, &out); err != nil || !domain.ValidProjectID(out.ID) {
+		return domain.Project{}, invalidReply
+	}
+	if reg.ProjectID != "" && (out.ID != reg.ProjectID || out.CreatedBy != "owner" ||
+		out.Name != strings.TrimSpace(reg.Name) || out.InitialCommit != reg.InitialCommit || out.GitRemote != reg.GitRemote) {
 		return domain.Project{}, invalidReply
 	}
 	return out, nil

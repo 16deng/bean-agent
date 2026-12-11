@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"crypto/rand"
 	"encoding/hex"
 	"strings"
 	"time"
@@ -18,9 +19,14 @@ type Project struct {
 }
 
 type ProjectRegistration struct {
+	ProjectID     string `json:"project_id,omitempty"`
 	Name          string `json:"name"`
 	GitRemote     string `json:"git_remote,omitempty"`
 	InitialCommit string `json:"initial_commit"`
+}
+
+func NewProjectID() string {
+	return "proj_" + strings.ToLower(rand.Text())
 }
 
 type ProjectBinding struct {
@@ -57,6 +63,9 @@ func ValidGitCommit(s string) bool {
 }
 
 func (r ProjectRegistration) Validate() error {
+	if r.ProjectID != "" && !ValidProjectID(r.ProjectID) {
+		return Invalid
+	}
 	if !utf8.ValidString(r.Name) || len(r.Name) > 128 || strings.TrimSpace(r.Name) == "" || strings.IndexFunc(r.Name, unicode.IsControl) >= 0 {
 		return Invalid
 	}
