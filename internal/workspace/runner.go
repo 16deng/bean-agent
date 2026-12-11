@@ -12,6 +12,7 @@ import (
 )
 
 var errIdle = errors.New("no state change")
+var errWorkspaceLocked = errors.New("workspace operation is already running")
 
 type completion struct {
 	job job
@@ -24,10 +25,14 @@ func (s Store) run(parent context.Context, once bool) error {
 		return err
 	}
 	defer unlock()
+	return s.runLocked(parent, once)
+}
+
+func (s Store) runLocked(parent context.Context, once bool) error {
 	if err := s.verifyExecutionProject(parent); err != nil {
 		return err
 	}
-	if err = s.recover(); err != nil {
+	if err := s.recover(); err != nil {
 		return err
 	}
 	ctx, stop := context.WithCancel(parent)
@@ -93,17 +98,7 @@ func (s Store) claim(ctx context.Context, running int) ([]job, error) {
 			for _, task := range i.Plan.Tickets {
 				run := i.Runs[task.ID]
 				allReady = allReady && run.Status == "ready"
-				if (run.Status != "queued" && run.Status != "review") || len(jobs) == slots {
-					continue
-				}
-				waits := false
-				for _, dep := range task.Depends {
-					if i.Runs[dep].Status != "ready" {
-						waits = true
-						break
-					}
-				}
-				if waits {
+				if len(jobs) == slots || !i.canClaim(task) {
 					continue
 				}
 				if run.Status == "queued" {
@@ -139,6 +134,41 @@ func (s Store) claim(ctx context.Context, running int) ([]job, error) {
 		return nil, err
 	}
 	return jobs, err
+}
+
+func (i *Issue) canClaim(task Ticket) bool {
+	run := i.Runs[task.ID]
+	if run.Status != "queued" && run.Status != "review" {
+		return false
+	}
+	for _, dep := range task.Depends {
+		if i.Runs[dep].Status != "ready" {
+			return false
+		}
+	}
+	return true
+}
+
+func (i *Issue) needsRunner() bool {
+	if i == nil || !i.Approved {
+		return false
+	}
+	switch i.Phase {
+	case "integrating", "summary_pending", "summarizing":
+		return true
+	case "working":
+		allReady := true
+		for _, task := range i.Plan.Tickets {
+			run := i.Runs[task.ID]
+			if run.Status == "running" || run.Status == "reviewing" || i.canClaim(task) {
+				return true
+			}
+			allReady = allReady && run.Status == "ready"
+		}
+		return allReady
+	default:
+		return false
+	}
 }
 
 func (s Store) finish(result completion) error {

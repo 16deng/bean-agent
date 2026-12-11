@@ -3,13 +3,20 @@
 package workspace
 
 import (
-	"fmt"
 	"os"
 
 	"golang.org/x/sys/unix"
 )
 
 func lock(path string, nonblocking bool) (func(), error) {
+	file, err := lockFile(path, nonblocking)
+	if err != nil {
+		return nil, err
+	}
+	return func() { _ = file.Close() }, nil
+}
+
+func lockFile(path string, nonblocking bool) (*os.File, error) {
 	fd, err := unix.Open(path, unix.O_CREAT|unix.O_RDWR|unix.O_CLOEXEC|unix.O_NOFOLLOW, fileMode)
 	if err != nil {
 		return nil, err
@@ -22,9 +29,9 @@ func lock(path string, nonblocking bool) (func(), error) {
 	if err = unix.Flock(fd, how); err != nil {
 		_ = file.Close()
 		if err == unix.EWOULDBLOCK {
-			return nil, fmt.Errorf("workspace operation is already running")
+			return nil, errWorkspaceLocked
 		}
 		return nil, err
 	}
-	return func() { _ = file.Close() }, nil
+	return file, nil
 }

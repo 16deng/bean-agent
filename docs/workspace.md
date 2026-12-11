@@ -77,7 +77,9 @@ bean
 
 已登记的工作台会在读取项目上下文或启动任务前核对配置的执行工作树。执行目录换成另一个仓库时，可以用显式状态目录回看历史、回执和补丁。恢复原执行工作树后可继续派工。
 
-`bean workspace attach` 从电脑终端或 SSH 进入工作台，自带调度器。SSH 断开后，在同一账号下再次执行该命令可接回已有 tmux 会话。使用 `bean workspace desk` 可以直接打开前台工作台。`Tab` 切换讨论、任务、Agent、收件箱、知识和终端，方向键选择，`Enter` 打开，`q` 返回。由操作者在 Terminal 中打开的 shell 进入项目原目录。
+从电脑终端或 SSH 运行 `bean` 进入项目。获批工作由项目的独立后台进程领取。关闭最后一个工作台后，进程会继续处理任务、依赖、审查和汇总，直到当前工作无法再推进。重新运行 `bean` 可查看保存的状态和交付。关停工作机或后台进程会中断执行，重开时系统核对原尝试及已有回执，缺少回执的尝试标记为待核对。前台讨论中的当前模型回复随工作台退出。
+
+需要接回原界面时，可用 `bean workspace attach` 接入同一账号的 tmux 会话。`bean workspace desk` 直接打开前台工作台。`Tab` 切换讨论、任务、Agent、收件箱、知识和终端，方向键选择，`Enter` 打开，`q` 返回。由操作者在 Terminal 中打开的 shell 进入项目原目录。
 
 查看详情时，方向键按终端行滚动。Markdown、代码和 Diff 以文本显示，长行按实际列宽在完整字素之间换行。制表符按每四列展开，终端控制字符和方向控制符以空格显示。用 `bean workspace patch ISSUE` 导出原始补丁。
 
@@ -142,7 +144,7 @@ bean workspace receipt 1
 bean workspace accept 1 DELIVERY_SHA256
 ```
 
-其中 `run` 适合没有打开工作台的终端。`run --watch` 会持续等待获批任务，`attach` 开启的工作台已有调度器。`patch ISSUE TASK ATTEMPT` 和 `receipt ISSUE TASK ATTEMPT` 可打开较早的候选。用 `git apply --check /tmp/bean-change.patch` 在准备接收补丁的工作树检查适用性。签收记录对应测试过的补丁、检查输出与摘要，实际应用由操作者决定。
+其中 `run` 适合没有打开工作台的终端，`run --watch` 会持续等待获批任务。前台与手动调度命令共用同一个项目调度锁。`patch ISSUE TASK ATTEMPT` 和 `receipt ISSUE TASK ATTEMPT` 可打开较早的候选。用 `git apply --check /tmp/bean-change.patch` 在准备接收补丁的工作树检查适用性。签收记录对应测试过的补丁、检查输出与摘要，实际应用由操作者决定。
 
 状态显示 `needs_check` 时，先核对上次执行现场，再用 `bean workspace retry TASK "核对记录"` 预约。若结果已完整写入、只有登记中断，重开调度器会从原尝试的收据继续。`bean workspace use-main AGENT` 可为后续前台讨论选择已配置的主 Agent，已批准的任务沿用其批准时的配置。
 

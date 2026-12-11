@@ -99,6 +99,9 @@ func command(args []string, input *os.File, output, diagnostics io.Writer, curre
 			return encode(state)
 		}
 	case "run":
+		if len(args) == 2 && args[1] == "--managed" {
+			return s.runManaged(ctx)
+		}
 		if len(args) == 1 || (len(args) == 2 && args[1] == "--watch") {
 			return s.run(ctx, len(args) == 1)
 		}

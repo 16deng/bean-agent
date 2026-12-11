@@ -39,8 +39,8 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 	}
 	ctx, cancel := context.WithCancel(parent)
 	var send *discussionSend
-	runner := make(chan error, 1)
-	go func() { runner <- s.run(ctx, false) }()
+	var runner <-chan error
+	var runnerFailed bool
 	defer func() {
 		cancel()
 		if send != nil {
@@ -129,6 +129,14 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 			latest, readErr := s.read()
 			if readErr == nil {
 				state = latest
+				issue, _ := state.current()
+				if runner == nil && !runnerFailed && issue.needsRunner() {
+					runner, err = s.startManagedRunner()
+					if err != nil {
+						runnerFailed = true
+						notice = err.Error()
+					}
+				}
 			} else if composer == nil || composer.issue == 0 {
 				return readErr
 			} else if notice == "" {
@@ -196,8 +204,11 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 		case <-confirmationResize:
 			requireDeliveryReview()
 		case err := <-runner:
+			runner = nil
+			refreshState = true
 			if err != nil {
-				notice = err.Error()
+				runnerFailed = true
+				notice = "Background runner stopped. Reopen this project to check its attempts."
 			}
 		case <-refresh:
 		case <-received:
