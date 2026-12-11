@@ -38,18 +38,22 @@ type Spec struct {
 	Goal          string `json:"goal,omitempty"`
 	Suite         string `json:"test_suite_sha256,omitempty"`
 	KnowledgeHash string `json:"knowledge_sha256,omitempty"`
+	Reviewer      string `json:"reviewer,omitempty"`
 }
 
 func (s Spec) Validate() error {
 	if s.Operation == coding.Operation {
 		base := CodingSpec(s.Acceptor)
 		base.KnowledgeHash = s.KnowledgeHash
+		if s.Reviewer == "owner" && s.Acceptor == "main" {
+			base.Reviewer = s.Reviewer
+		}
 		if s == base && (s.Acceptor == "main" || s.Acceptor == "owner") && (s.KnowledgeHash == "" || ValidDigest(s.KnowledgeHash)) {
 			return nil
 		}
 		return Invalid
 	}
-	if s.Goal != "" || s.Suite != "" || s.KnowledgeHash != "" {
+	if s.Goal != "" || s.Suite != "" || s.KnowledgeHash != "" || s.Reviewer != "" {
 		return Invalid
 	}
 	if s.Output != "" && s.Output != VersionPath {

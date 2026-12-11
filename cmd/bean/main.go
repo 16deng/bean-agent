@@ -24,10 +24,13 @@ import (
 	"github.com/16deng/bean-agent/internal/terminal"
 )
 
-const usage = "bean shell | serve | draft TITLE main|owner [version] | draft-code main|owner [--knowledge-stdin] | show REV | approve REV SHA256 | live-code REV SHA256 [--scripted] | main | handoff EPOCH NAME < NEW_TOKEN | comment TEXT | delegate REV SHA256 [--key KEY] | status | comments | native-sessions [LAUNCH_ID] | inbox | delivery RUN | open RUN | knowledge-open REV SHA256 | accept RUN SHA256 | publish RUN | fixture-main REV SHA256 | fixture-worker RUN"
+const usage = "bean shell | serve | draft TITLE main|owner [version] | draft-code main|owner [--knowledge-stdin|--review-owner] | show REV | approve REV SHA256 | live-code REV SHA256 [--scripted] | main | handoff EPOCH NAME < NEW_TOKEN | comment TEXT | delegate REV SHA256 [--key KEY] | review-input RUN ATTEMPT SHA | review RUN ATTEMPT SHA VERDICT REASON EVIDENCE | review-status RUN | rework RUN ATTEMPT SHA | review-versions RUN | status | desk | comments | native-sessions [LAUNCH_ID] | inbox | delivery RUN | conflicts RUN | conflict RUN ATTEMPT SHA256 | open RUN | knowledge-open REV SHA256 | export RUN ISSUE ATTEMPT REV SHA256 OUTDIR | accept RUN SHA256 | publish RUN | fixture-main REV SHA256 | fixture-worker RUN"
 
 func main() {
 	if e := run(os.Args[1:]); e != nil {
+		if e.Error() == clientUsage {
+			e = errors.New(clientUsage + " | lost RUN ATTEMPT")
+		}
 		fmt.Fprintln(os.Stderr, e)
 		os.Exit(1)
 	}
@@ -88,6 +91,9 @@ func run(args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
+	if args[0] == "send-inputs" || args[0] == "receive-inputs" {
+		return codingInputs(ctx, c, args, os.Stdin, os.Stdout)
+	}
 	if args[0] == "delegate" && len(args) == 5 && args[3] == "--key" {
 		n, err := postgres.Revision(args[1])
 		if err != nil {
@@ -103,6 +109,9 @@ func run(args []string) error {
 		}
 		return json.NewEncoder(os.Stdout).Encode(d)
 	}
+	if args[0] == "export" {
+		return exportIssue(ctx, c, args[1:], os.Stdout)
+	}
 	if args[0] == "knowledge-open" {
 		return openPinnedNote(ctx, c, args[1:], os.Stdout)
 	}
@@ -111,12 +120,9 @@ func run(args []string) error {
 		if e != nil {
 			return e
 		}
-		var v domain.Inspection
-		if e = c.Value(ctx, "GET", fmt.Sprintf("/v1/threads/ledger/deliveries/%d", id), nil, &v); e != nil {
+		v, e := openDelivery(ctx, c, id)
+		if e != nil {
 			return e
-		}
-		if len(v.File) == 0 || domain.Hash(v.File) != v.OutputHash {
-			return domain.Pending
 		}
 		_, e = os.Stdout.Write(v.File)
 		return e
@@ -162,7 +168,23 @@ func run(args []string) error {
 func request(args []string) (string, string, any, error) {
 	base := "/v1/plans/ledger/revisions"
 	switch args[0] {
+	case "lost":
+		if len(args) == 3 && domain.ValidRequestKey(args[2]) {
+			id, err := postgres.Revision(args[1])
+			if err != nil {
+				return "", "", nil, err
+			}
+			return "PUT", fmt.Sprintf("/v1/runs/%d/attempts/%s/lost", id, args[2]), nil, nil
+		}
 	case "draft-code":
+		if len(args) == 3 && args[2] == "--review-owner" {
+			spec := domain.CodingSpec(args[1])
+			spec.Reviewer = "owner"
+			if err := spec.Validate(); err != nil {
+				return "", "", nil, err
+			}
+			return "POST", base, spec, nil
+		}
 		if len(args) == 3 && args[2] == "--knowledge-stdin" {
 			b, err := io.ReadAll(io.LimitReader(os.Stdin, domain.MaxKnowledgeBytes+1))
 			if err != nil {
@@ -185,6 +207,25 @@ func request(args []string) (string, string, any, error) {
 				s.Output = domain.VersionPath
 			}
 			return "POST", base, s, nil
+		}
+	case "desk":
+		if len(args) == 1 {
+			return "GET", "/v1/threads/ledger/pending-deliveries", nil, nil
+		}
+	case "conflicts", "conflict":
+		if len(args) < 2 {
+			break
+		}
+		id, err := postgres.Revision(args[1])
+		if err != nil {
+			return "", "", nil, err
+		}
+		path := fmt.Sprintf("/v1/threads/ledger/deliveries/%d/conflicts", id)
+		if args[0] == "conflicts" && len(args) == 2 {
+			return "GET", path, nil, nil
+		}
+		if args[0] == "conflict" && len(args) == 4 {
+			return "GET", path + "/" + url.PathEscape(args[2]) + "/" + url.PathEscape(args[3]), nil, nil
 		}
 	case "inbox":
 		if len(args) == 1 {
@@ -224,6 +265,27 @@ func request(args []string) (string, string, any, error) {
 		}
 		if args[0] == "delegate" && len(args) == 3 {
 			return "POST", "/v1/runs", domain.Selection{Revision: n, Digest: args[2]}, nil
+		}
+	case "rework", "review-versions", "review-status", "review-input", "review":
+		if len(args) < 2 {
+			break
+		}
+		n, err := postgres.Revision(args[1])
+		if err != nil {
+			return "", "", nil, err
+		}
+		p := fmt.Sprintf("/v1/threads/ledger/deliveries/%d", n)
+		switch {
+		case args[0] == "rework" && len(args) == 4:
+			return "POST", p + "/rework", map[string]string{"attempt_id": args[2], "candidate_sha256": args[3]}, nil
+		case args[0] == "review-versions" && len(args) == 2:
+			return "GET", p + "/versions", nil, nil
+		case args[0] == "review-status" && len(args) == 2:
+			return "GET", p + "/review", nil, nil
+		case args[0] == "review-input" && len(args) == 4:
+			return "GET", p + "/review-input/" + url.PathEscape(args[2]) + "/" + url.PathEscape(args[3]), nil, nil
+		case args[0] == "review" && len(args) == 7:
+			return "POST", p + "/review", map[string]string{"attempt_id": args[2], "candidate_sha256": args[3], "verdict": args[4], "reason": args[5], "evidence": args[6]}, nil
 		}
 	case "comment":
 		if len(args) == 2 {
@@ -343,4 +405,4 @@ func serve(a string) error {
 	return e
 }
 
-const clientUsage = usage + " | retry-result RUN ATTEMPT"
+const clientUsage = usage + " | retry-result RUN ATTEMPT | send-inputs RUN ATTEMPT | receive-inputs RUN ATTEMPT"

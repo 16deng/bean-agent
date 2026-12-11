@@ -138,3 +138,10 @@ func (h handler) accept(w http.ResponseWriter, r *http.Request, a string) (any, 
 	}
 	return h.store.Accept(r.Context(), id, hash, a, h.host)
 }
+func (h handler) lost(_ http.ResponseWriter, r *http.Request, actor string) (any, error) {
+	id, e := runNumber(r)
+	if e != nil {
+		return nil, e
+	}
+	return h.store.Lost(r.Context(), id, r.PathValue("attempt"), actor)
+}
