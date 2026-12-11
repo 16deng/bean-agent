@@ -23,4 +23,7 @@ func (h *Host) SaveCopy(string, []byte) error          { return domain.Unavailab
 func RegisterRepository(context.Context, string, string, string, Registry) (domain.Project, error) {
 	return domain.Project{}, domain.Unavailable
 }
+func WorkflowPatchPaths(context.Context, string) ([]string, error) {
+	return nil, domain.Unavailable
+}
 func (h *Host) ReadCopy(string) ([]byte, error) { return nil, domain.Unavailable }

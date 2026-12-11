@@ -52,6 +52,7 @@ func NewWithFollowObserver(s *postgres.Store, owner, main, worker string, host *
 	h.registerProjects(mux)
 	h.registerWorkflowPlans(mux)
 	h.registerWorkflowRuns(mux)
+	mux.HandleFunc("PUT /v2/projects/{project_id}/runs/{run_id}/attempts/{attempt}/completion-requests/{key}", h.route(http.StatusOK, true, h.completeWorkflowExecute))
 	mux.HandleFunc("GET /v2/projects/{project_id}/deliveries/{delivery_id}", h.auth(http.StatusOK, h.workflowDelivery))
 	mux.HandleFunc("POST /v2/projects/{project_id}/deliveries/{delivery_id}/accept", h.auth(http.StatusOK, h.acceptWorkflowDelivery))
 	mux.HandleFunc("POST /v1/pairings", h.auth(201, h.pairDevice))
@@ -157,6 +158,8 @@ func (h handler) route(success int, worker bool, fn action) http.HandlerFunc {
 			if errors.As(err, &f) {
 				msg = string(f)
 				switch f {
+				case domain.InvalidDeviceTicket:
+					code = 401
 				case domain.Invalid:
 					code = 400
 				case domain.Denied:
@@ -178,7 +181,11 @@ func (h handler) route(success int, worker bool, fn action) http.HandlerFunc {
 	}
 }
 func input(w http.ResponseWriter, r *http.Request, out any) error {
-	b, e := io.ReadAll(http.MaxBytesReader(w, r.Body, 16384))
+	return limitedInput(w, r, out, 16384)
+}
+
+func limitedInput(w http.ResponseWriter, r *http.Request, out any, limit int64) error {
+	b, e := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	if e != nil || !utf8.Valid(b) || strings.TrimSpace(string(b)) == "null" {
 		return domain.Invalid
 	}

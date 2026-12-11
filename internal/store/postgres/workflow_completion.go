@@ -25,10 +25,11 @@ func (s *Store) CompleteWorkflowExecute(ctx context.Context, ticket string, comp
 		return domain.WorkflowCompletionReceipt{}, err
 	}
 	c := completion
+	deliveryID, workNoteID := c.EvidenceIDs()
 	receipt := domain.WorkflowCompletionReceipt{
 		ProjectID: c.ProjectID, PlanRevision: c.PlanRevision, PlanDigest: c.PlanDigest,
 		IssueID: c.IssueID, RunID: c.RunID, Attempt: c.Attempt, CompletionKey: c.CompletionKey,
-		PayloadSHA: payload, DeliveryDigest: delivery,
+		PayloadSHA: payload, DeliveryDigest: delivery, DeliveryID: deliveryID, WorkNoteID: workNoteID,
 	}
 	err = pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		if err := lockDeviceLedger(ctx, tx); err != nil {
@@ -77,19 +78,15 @@ func (s *Store) CompleteWorkflowExecute(ctx context.Context, ticket string, comp
 			return domain.Denied
 		}
 
-		runDigest := domain.Hash([]byte(c.RunID))
-		if c.WorkNote != "" {
-			receipt.WorkNoteID = "work_note_" + runDigest
-		}
-		var key, storedPayload, storedDelivery string
+		var storedID, key, storedPayload, storedDelivery string
 		err = tx.QueryRow(ctx, `SELECT delivery_id,completion_key,payload_sha256,delivery_digest
 			FROM bean_v2_deliveries WHERE run_id=$1 AND attempt=$2`, c.RunID, c.Attempt).
-			Scan(&receipt.DeliveryID, &key, &storedPayload, &storedDelivery)
+			Scan(&storedID, &key, &storedPayload, &storedDelivery)
 		if err == nil {
 			if key != c.CompletionKey || storedPayload != payload {
 				return domain.KeyConflict
 			}
-			if storedDelivery != delivery {
+			if storedID != deliveryID || storedDelivery != delivery {
 				return domain.BadArtifact
 			}
 			return nil
@@ -133,7 +130,6 @@ func (s *Store) CompleteWorkflowExecute(ctx context.Context, ticket string, comp
 		if err := validatePatch(plan.Spec.BaseCommit, frozenIssue.WritePaths, c.PatchText); err != nil {
 			return err
 		}
-		receipt.DeliveryID = "delivery_" + runDigest
 		if _, err := tx.Exec(ctx, `INSERT INTO bean_v2_deliveries
 			(delivery_id,issue_id,run_id,attempt,completion_key,payload_sha256,patch_text,patch_sha256,checks_json,summary,delivery_digest)
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, receipt.DeliveryID, c.IssueID, c.RunID, c.Attempt,
