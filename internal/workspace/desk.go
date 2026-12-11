@@ -112,10 +112,11 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 			if composer != nil {
 				switch event.key.value {
 				case '\x07':
-					err := composer.close()
-					composer, notice = nil, ""
-					if err != nil {
-						return err
+					if err := composer.checkpoint(); err != nil {
+						notice = err.Error()
+					} else {
+						composer.unlock()
+						composer, notice = nil, ""
 					}
 				case '\r':
 					sent, err := s.sendDiscussionDraft(ctx, composer)
