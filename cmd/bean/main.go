@@ -126,6 +126,12 @@ func run(args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
+	if args[0] == "init" {
+		return initProject(ctx, c, args[1:], os.Stdout)
+	}
+	if args[0] == "projects" {
+		return listOrGetProjects(ctx, c, args[1:], os.Stdout)
+	}
 	if args[0] == "list-late" && (len(args) == 3 || len(args) == 4) {
 		id, err := postgres.Revision(args[1])
 		if err != nil {
