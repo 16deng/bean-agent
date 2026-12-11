@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/16deng/bean-agent/internal/client"
 	"github.com/16deng/bean-agent/internal/control"
@@ -69,12 +70,6 @@ func TestRD02WorkflowReviewClaimHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	execSQL := func(sql string, args ...any) {
-		t.Helper()
-		if _, err := pool.Exec(ctx, sql, args...); err != nil {
-			t.Fatal(err)
-		}
-	}
 	legacyWorker := strings.Repeat("w", 40)
 	handler, err := control.NewWithWorkflowAdmission(&postgres.Store{Pool: pool}, f.owner, f.main, legacyWorker, nil, nil,
 		func(scope domain.WorkflowClaimScope) bool {
@@ -116,9 +111,12 @@ func TestRD02WorkflowReviewClaimHTTP(t *testing.T) {
 		if err != nil || claim.RunID != run.RunID || claim.Kind != "execute" {
 			t.Fatalf("execute claim fixture failed: %+v (%v)", claim, err)
 		}
-		// Start is outside this HTTP slice. The remainder uses real control routes.
-		execSQL(`UPDATE bean_v2_runs SET status='running' WHERE run_id=$1`, run.RunID)
-		execSQL(`UPDATE bean_v2_issues SET status='running' WHERE issue_id=$1`, run.IssueID)
+		if _, err := executionDevice.StartWorkflowExecute(ctx, projectID, domain.WorkflowStartRequest{
+			RunID: claim.RunID, Attempt: claim.Attempt, Revision: claim.PlanRevision, Digest: claim.PlanDigest,
+			Harness: claim.Harness, BaseCommit: claim.BaseCommit,
+		}); err != nil {
+			t.Fatal(err)
+		}
 		delivery, err := executionDevice.CompleteWorkflowExecute(ctx, domain.WorkflowExecuteCompletion{
 			ProjectID: projectID, PlanRevision: plan.Revision, PlanDigest: plan.Digest, RunID: run.RunID,
 			IssueID: run.IssueID, Attempt: run.Attempt, CompletionKey: "execute-delivery",
@@ -143,7 +141,9 @@ func TestRD02WorkflowReviewClaimHTTP(t *testing.T) {
 	if _, err := reviewDevice.ClaimWorkflowReview(ctx, projectID, upstream); err != nil {
 		t.Fatal(err)
 	}
-	execSQL(`UPDATE bean_v2_runs SET status='running' WHERE run_id=$1`, upstream.RunID)
+	if _, err := reviewDevice.StartWorkflowReview(ctx, projectID, domain.WorkflowReviewStartRequest{Claim: upstream, BaseCommit: base}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := reviewDevice.CompleteWorkflowReview(ctx, domain.WorkflowReviewCompletion{
 		ProjectID: projectID, PlanRevision: plan.Revision, PlanDigest: plan.Digest, IssueID: upstreamReview.IssueID,
 		RunID: upstream.RunID, Attempt: upstream.Attempt, DeliveryID: upstream.DeliveryID, DeliveryDigest: upstream.DeliveryDigest,
@@ -162,6 +162,16 @@ func TestRD02WorkflowReviewClaimHTTP(t *testing.T) {
 			t.Fatalf("claim returned %+v and %v, want an empty receipt and %v", got, err, want)
 		}
 	}
+	startRequest := domain.WorkflowReviewStartRequest{Claim: request, BaseCommit: base}
+	expectStart := func(d client.DeviceClient, r domain.WorkflowReviewStartRequest, want error) {
+		t.Helper()
+		got, err := d.StartWorkflowReview(ctx, projectID, r)
+		if !errors.Is(err, want) || !reflect.DeepEqual(got, domain.WorkflowReviewStartReceipt{}) {
+			t.Fatalf("review start returned %+v and %v, want an empty receipt and %v", got, err, want)
+		}
+	}
+	expectStart(device(origin, reviewer), startRequest, domain.Denied)
+	expectStart(reviewDevice, startRequest, domain.Denied)
 	expect(device(origin, reviewer), request, domain.Denied)
 	expect(device(server.URL, other), request, domain.Denied)
 	expect(executionDevice, request, domain.Denied)
@@ -263,10 +273,78 @@ func TestRD02WorkflowReviewClaimHTTP(t *testing.T) {
 		reviewer.Device+":"+reviewer.Generation, harness, request.DeliveryID).Scan(&untouched); err != nil || !untouched {
 		t.Fatalf("review claim changed its issue or start state: %v (%v)", untouched, err)
 	}
+	expectStart(device(server.URL, other), startRequest, domain.Denied)
+	for _, tc := range []struct {
+		mutate func(*domain.WorkflowReviewStartRequest)
+		want   error
+	}{
+		{func(r *domain.WorkflowReviewStartRequest) { r.BaseCommit = strings.Repeat("b", 40) }, domain.Stale},
+		{func(r *domain.WorkflowReviewStartRequest) { r.Claim.DeliveryDigest = strings.Repeat("c", 64) }, domain.Stale},
+		{func(r *domain.WorkflowReviewStartRequest) { r.Claim.Attempt++ }, domain.Missing},
+		{func(r *domain.WorkflowReviewStartRequest) { r.Claim.Harness = "unverified" }, domain.Denied},
+	} {
+		changed := startRequest
+		tc.mutate(&changed)
+		expectStart(reviewDevice, changed, tc.want)
+	}
+	startPath := pathPrefix + fmt.Sprint(request.Attempt) + "/review-start"
+	startBody, err := json.Marshal(startRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectHTTP(startPath, startBody, http.StatusForbidden, "Bearer "+f.owner)
+	expectHTTP(pathPrefix+"%32/review-start", startBody, http.StatusBadRequest, authorization)
+	expectHTTP(startPath, body, http.StatusBadRequest, authorization)
+	duplicateBase := string(startBody[:len(startBody)-1]) + `,"base_commit":"` + base + `"}`
+	expectHTTP(startPath, []byte(duplicateBase), http.StatusBadRequest, authorization)
+	if err := pool.QueryRow(ctx, `SELECT status='claimed' AND last_heartbeat_at IS NULL FROM bean_v2_runs WHERE run_id=$1`, request.RunID).
+		Scan(&untouched); err != nil || !untouched {
+		t.Fatalf("refused starts changed the claim: %v (%v)", untouched, err)
+	}
+
+	var before time.Time
+	if err := pool.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	started, err := reviewDevice.StartWorkflowReview(ctx, projectID, startRequest)
+	if err != nil || started.IssueID != claimed.IssueID || started.RunID != claimed.RunID || started.Attempt != claimed.Attempt ||
+		started.Status != "running" || started.BaseCommit != base || started.TargetDeliveryID != claimed.TargetDeliveryID ||
+		started.TargetDeliveryDigest != claimed.TargetDeliveryDigest || started.TargetRunID != claimed.TargetRunID ||
+		started.TargetAttempt != claimed.TargetAttempt || !reflect.DeepEqual(started.WritePaths, []string{}) ||
+		!reflect.DeepEqual(started.UpstreamDeliveries, wantPins) {
+		t.Fatalf("real HTTP review start returned %+v (%v)", started, err)
+	}
+	var heartbeat, replayHeartbeat time.Time
+	if err := pool.QueryRow(ctx, `SELECT r.last_heartbeat_at FROM bean_v2_runs r JOIN bean_v2_issues i USING(issue_id)
+		WHERE r.run_id=$1 AND r.status='running' AND i.status='in_review' AND i.current_delivery_id=$2`,
+		started.RunID, started.TargetDeliveryID).Scan(&heartbeat); err != nil || heartbeat.Before(before) {
+		t.Fatalf("start failed to record an initial heartbeat and preserve the Issue state: %v (%v)", heartbeat, err)
+	}
+	if replay, err := reviewDevice.StartWorkflowReview(ctx, projectID, startRequest); err != nil || !reflect.DeepEqual(replay, started) {
+		t.Fatalf("review start replay returned %+v (%v)", replay, err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT last_heartbeat_at FROM bean_v2_runs WHERE run_id=$1`, started.RunID).
+		Scan(&replayHeartbeat); err != nil || !replayHeartbeat.Equal(heartbeat) {
+		t.Fatalf("review start replay changed the heartbeat: %v -> %v (%v)", heartbeat, replayHeartbeat, err)
+	}
+	decision, err := reviewDevice.CompleteWorkflowReview(ctx, domain.WorkflowReviewCompletion{
+		ProjectID: projectID, PlanRevision: started.PlanRevision, PlanDigest: started.PlanDigest, IssueID: started.IssueID,
+		RunID: started.RunID, Attempt: started.Attempt, DeliveryID: started.TargetDeliveryID, DeliveryDigest: started.TargetDeliveryDigest,
+		CompletionKey: "started-review-finish", Verdict: "approved", Reason: "Reviewed the exact downstream candidate.",
+	})
+	if err != nil || decision.Archived || decision.DeliveryID != started.TargetDeliveryID || decision.DeliveryDigest != started.TargetDeliveryDigest {
+		t.Fatalf("started review did not complete its target: %+v (%v)", decision, err)
+	}
+	expectStart(reviewDevice, startRequest, domain.WrongState)
+	if _, err := owner.AcceptWorkflowDelivery(ctx, projectID, started.TargetDeliveryID, started.TargetDeliveryDigest); err != nil {
+		t.Fatal(err)
+	}
 	approve()
 	expect(reviewDevice, request, domain.Stale)
+	expectStart(reviewDevice, startRequest, domain.Stale)
 	if err := owner.RevokeDevice(ctx, reviewer.Device, reviewer.Generation); err != nil {
 		t.Fatal(err)
 	}
 	expect(reviewDevice, request, domain.InvalidDeviceTicket)
+	expectStart(reviewDevice, startRequest, domain.InvalidDeviceTicket)
 }
