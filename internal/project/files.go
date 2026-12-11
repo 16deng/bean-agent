@@ -48,7 +48,13 @@ func (h *Host) parent(path string, create bool) (*os.File, string, error) {
 	dir := h.root
 	for _, part := range parts[:len(parts)-1] {
 		if create {
-			if e := unix.Mkdirat(int(dir.Fd()), part, 0700); e != nil && !errors.Is(e, unix.EEXIST) {
+			e := unix.Mkdirat(int(dir.Fd()), part, 0700)
+			if e == nil || errors.Is(e, unix.EEXIST) {
+				// The caller will sync the final parent. Sync each ancestor
+				// too, including any directories left by an interrupted publish.
+				e = dir.Sync()
+			}
+			if e != nil {
 				if dir != h.root {
 					dir.Close()
 				}
@@ -198,7 +204,7 @@ func (h *Host) RemoveCopy(path string, expected []byte) error {
 	return dir.Sync()
 }
 
-// Publish never replaces an existing directory entry. Link a complete file and
+// Publish never replaces an existing directory entry. Rename a complete file and
 // verify the bytes under the requested name, including after a lost receipt.
 func (h *Host) Publish(path string, b []byte) error {
 	return h.publish(path, b, false)
@@ -284,20 +290,16 @@ func (h *Host) publish(path string, b []byte, private bool) error {
 	if ce != nil {
 		return ce
 	}
-	if private {
-		e = renameExclusive(fd, tmp, name)
-		if e == nil {
+	e = renameExclusive(fd, tmp, name)
+	if e == nil {
+		cleanup = false
+	} else if private && errors.Is(e, unix.EEXIST) {
+		got, err := read(dir, name)
+		if err != nil || !bytes.Equal(got, b) {
+			// A new external entry won the name. Preserve both versions.
 			cleanup = false
-		} else if errors.Is(e, unix.EEXIST) {
-			got, err := read(dir, name)
-			if err != nil || !bytes.Equal(got, b) {
-				// A new external entry won the name. Preserve both versions.
-				cleanup = false
-				return domain.Changed
-			}
+			return domain.Changed
 		}
-	} else {
-		e = unix.Linkat(fd, tmp, fd, name, 0)
 	}
 	if e != nil && !errors.Is(e, unix.EEXIST) {
 		return e

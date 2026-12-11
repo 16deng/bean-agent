@@ -16,6 +16,7 @@ import (
 
 	"github.com/16deng/bean-agent/internal/client"
 	"github.com/16deng/bean-agent/internal/domain"
+	"github.com/16deng/bean-agent/internal/project"
 	"github.com/16deng/bean-agent/internal/store/postgres"
 )
 
@@ -101,7 +102,15 @@ func TestApprovalCheckpointWriteback(t *testing.T) {
 	bPath := fmt.Sprintf("%s/%019d.md", checkpointDir, b.Seq)
 	put(t, f.root, aBase+".md", "manually written checkpoint\n")
 	// Recover a file published before its database acknowledgement.
-	put(t, f.root, bPath, string(secondContent))
+	host, err := project.Open(f.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = host.Publish(bPath, secondContent)
+	_ = host.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
 	f.worker = rand.Text() + rand.Text()
 	f.start()
 	aw := waitCheckpoint(t, f, aSeq, "written", "")
