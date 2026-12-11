@@ -107,6 +107,7 @@ def run(binary, root, project_entry):
         "import json, sys\n"
         "from pathlib import Path\n"
         "request = json.load(sys.stdin)\n"
+        "assert all('message_id' not in entry for entry in request['discussion'])\n"
         "body = request['discussion'][-1]['text']\n"
         "with Path(sys.argv[1]).open('a') as output:\n"
         "    output.write(json.dumps(body, ensure_ascii=False) + '\\n')\n"
@@ -178,6 +179,7 @@ def run(binary, root, project_entry):
         draft += "后缀"
         saved = await_json(draft_file, lambda value: value["text"] == draft)
         assert saved["cursor"] == len(draft.encode())
+        send(b"\x1b[200~incomplete paste")
         proc.kill()
         proc.wait(timeout=8)
 

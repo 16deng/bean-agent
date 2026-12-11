@@ -219,7 +219,7 @@ func (s Store) submitDiscussionText(ctx context.Context, text, id string) error 
 	head, rest, _ := strings.Cut(strings.TrimSpace(text), " ")
 	switch head {
 	case "/approve":
-		err = s.approve(ctx, strings.TrimSpace(rest))
+		err = s.approveDiscussionCommand(ctx, strings.TrimSpace(rest), id)
 	case "/accept":
 		fields := strings.Fields(rest)
 		if len(fields) != 2 {
@@ -228,7 +228,7 @@ func (s Store) submitDiscussionText(ctx context.Context, text, id string) error 
 		var issue int
 		issue, err = positive(fields[0])
 		if err == nil {
-			err = s.accept(issue, fields[1])
+			err = s.acceptDiscussionCommand(issue, fields[1], id)
 		}
 	case "/plan":
 		_, err = s.discussMessage(ctx, rest, true, id)
@@ -244,13 +244,13 @@ func (s Store) submitDiscussionText(ctx context.Context, text, id string) error 
 			if task == "-" {
 				task = ""
 			}
-			err = s.comment(issue, task, message)
+			err = s.commentDiscussionCommand(issue, task, message, id)
 		}
 	case "/retry":
 		task, evidence, _ := strings.Cut(rest, " ")
-		err = s.retry(task, evidence)
+		err = s.retryDiscussionCommand(task, evidence, id)
 	case "/main":
-		err = s.switchMain(strings.TrimSpace(rest))
+		err = s.switchMainDiscussionCommand(strings.TrimSpace(rest), id)
 	default:
 		_, err = s.discussMessage(ctx, text, false, id)
 	}

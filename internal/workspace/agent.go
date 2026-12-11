@@ -61,7 +61,11 @@ func recentDiscussion(entries []Discussion) []Discussion {
 		start--
 		size += len(entries[start].Text)
 	}
-	return entries[start:]
+	recent := append([]Discussion(nil), entries[start:]...)
+	for n := range recent {
+		recent[n].MessageID = ""
+	}
+	return recent
 }
 
 func (s Store) discuss(ctx context.Context, message string, plan bool) (any, error) {
