@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"testing"
 
@@ -225,4 +226,76 @@ func TestOccupiedOutputAndWrongWorkerResult(t *testing.T) {
 	f.call(f.main, "artifact_pending", "accept", "1", expectedHash)
 	fileIs(t, f.root, domain.VersionFile(1), "已有文件\n")
 	fileIs(t, f.root, domain.CandidateFile(1), after)
+}
+
+func rejectDeliveryDiff(t *testing.T, f *fixture, token, run, want string) {
+	t.Helper()
+	stdout, stderr, err := deliveryDiffCommand(t, f.addr, token, run)
+	if err == nil || len(stdout) != 0 || stderr != want+"\n" {
+		t.Fatalf("want %q and empty output, got err=%v stderr=%q and %d bytes", want, err, stderr, len(stdout))
+	}
+}
+
+func TestDeliveryDiffPublishedReportCLI(t *testing.T) {
+	f := titleProject(t)
+	const oldTitle = "# 账本导出\t\x1b\n"
+	const newTitle = "# 三月账本导出\n"
+	const body = "\n重复行\n重复行\n无末尾换行"
+	const original, published = oldTitle + body, newTitle + body
+	put(t, f.root, domain.Report, original)
+	h := plan(t, f, true)
+	f.call(f.main, "", "delegate", "1", h)
+	rejectDeliveryDiff(t, f, f.main, "1", "artifact_pending")
+	rejectDeliveryDiff(t, f, f.main, "999", "not_found")
+	rejectDeliveryDiff(t, f, f.main, "0", "invalid_request")
+	f.call(f.worker, "", "fixture-worker", "1")
+	unsigned := f.call(f.main, "", "delivery", "1")
+	want := deliveryDiff{Run: 1, Path: domain.VersionFile(1), InputHash: domain.Hash([]byte(original)),
+		OutputHash: domain.Hash([]byte(published)), Changed: true, Removed: []lineChange{{1, oldTitle}}, Added: []lineChange{{1, newTitle}}}
+	// The original can change after publication. Diff still compares the bytes saved at dispatch.
+	const edited = "# 当前工作区\n"
+	put(t, f.root, domain.Report, edited)
+	owner := expectDeliveryDiff(t, f, f.owner, want)
+	main := expectDeliveryDiff(t, f, f.main, want)
+	if !bytes.Equal(owner, main) || !bytes.Contains(main, []byte(`\t\u001b\n`)) {
+		t.Fatal("diff output is inconsistent or contains unescaped controls")
+	}
+	rejectDeliveryDiff(t, f, f.worker, "1", "scope_denied")
+	rejectDeliveryDiff(t, f, "unknown", "1", "unauthenticated")
+	fileIs(t, f.root, domain.Report, edited)
+	fileIs(t, f.root, want.Path, published)
+	put(t, f.root, want.Path, "# 文件已改动\n")
+	rejectDeliveryDiff(t, f, f.main, "1", "artifact_pending")
+	if err := os.Remove(filepath.Join(f.root, want.Path)); err != nil {
+		t.Fatal(err)
+	}
+	rejectDeliveryDiff(t, f, f.main, "1", "artifact_pending")
+	put(t, f.root, want.Path, published)
+	if unsigned["issue_state"] != "awaiting_acceptance" || !reflect.DeepEqual(unsigned, f.call(f.main, "", "delivery", "1")) {
+		t.Fatal("diff changed the unsigned delivery")
+	}
+	put(t, f.root, domain.Report, original)
+	f.call(f.main, "", "accept", "1", want.OutputHash)
+	signed := f.call(f.main, "", "delivery", "1")
+	expectDeliveryDiff(t, f, f.owner, want)
+	if signed["issue_state"] != "accepted" || !reflect.DeepEqual(signed, f.call(f.main, "", "delivery", "1")) {
+		t.Fatal("diff changed the signed delivery")
+	}
+}
+
+func TestDeliveryDiffLegacyReportCLI(t *testing.T) {
+	f := titleProject(t)
+	h := plan(t, f, false)
+	f.call(f.main, "", "delegate", "1", h)
+	f.call(f.worker, "artifact_pending", "fixture-worker", "1")
+	fileIs(t, f.root, domain.CandidateFile(1), after)
+	rejectDeliveryDiff(t, f, f.main, "1", "artifact_pending")
+	put(t, f.root, domain.Report, after)
+	f.call(f.worker, "", "publish", "1")
+	expectDeliveryDiff(t, f, f.main, deliveryDiff{Run: 1, Path: domain.Report, InputHash: domain.Hash([]byte(before)),
+		OutputHash: expectedHash, Changed: true, Removed: []lineChange{{1, "# 账本导出\n"}}, Added: []lineChange{{1, "# 三月账本导出\n"}}})
+	f.call(f.main, "", "delegate", "1", h)
+	f.call(f.worker, "", "fixture-worker", "2")
+	expectDeliveryDiff(t, f, f.main, deliveryDiff{Run: 2, Path: domain.Report, InputHash: expectedHash,
+		OutputHash: expectedHash, Removed: []lineChange{}, Added: []lineChange{}})
 }
