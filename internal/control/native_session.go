@@ -7,9 +7,23 @@ import (
 	"github.com/16deng/bean-agent/internal/domain"
 )
 
-func (h handler) observeNative(w http.ResponseWriter, r *http.Request, actor string) (any, error) {
+func requireNativeObserver(actor string) error {
 	if actor != "owner" {
-		return nil, domain.Denied
+		return domain.Denied
+	}
+	return nil
+}
+
+func (h handler) nativeObservationAuthority(_ http.ResponseWriter, _ *http.Request, actor string) (any, error) {
+	if err := requireNativeObserver(actor); err != nil {
+		return nil, err
+	}
+	return map[string]bool{"allowed": true}, nil
+}
+
+func (h handler) observeNative(w http.ResponseWriter, r *http.Request, actor string) (any, error) {
+	if err := requireNativeObserver(actor); err != nil {
+		return nil, err
 	}
 	var body struct {
 		Kind     string          `json:"kind"`
