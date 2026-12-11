@@ -23,7 +23,7 @@ func initStore(ctx context.Context, repo, dir string, c Config) (Store, error) {
 	if err := c.validate(); err != nil {
 		return Store{}, err
 	}
-	root, err := repository(ctx, repo)
+	root, err := Repository(ctx, repo)
 	if err != nil {
 		return Store{}, err
 	}

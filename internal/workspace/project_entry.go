@@ -99,7 +99,7 @@ func defaultProjectDir(root, id string, create bool) (string, error) {
 }
 
 func currentProjectStore(ctx context.Context, dir string) (Store, error) {
-	root, err := repository(ctx, ".")
+	root, err := Repository(ctx, ".")
 	if err != nil {
 		return Store{}, fmt.Errorf("open bean in a Git working tree: %w", err)
 	}
@@ -138,7 +138,7 @@ func currentProjectStore(ctx context.Context, dir string) (Store, error) {
 	if state.Repository != root {
 		// The discussion is shared. Jobs keep using the configured worktree,
 		// so also check that it still belongs to this repository.
-		boundRoot, err := repository(ctx, state.Repository)
+		boundRoot, err := Repository(ctx, state.Repository)
 		if err != nil || boundRoot != state.Repository {
 			return Store{}, errors.New("the project's configured execution worktree is unavailable")
 		}
@@ -163,7 +163,7 @@ func (s State) verifyExecutionProject(ctx context.Context) error {
 	if s.ProjectID == "" {
 		return nil
 	}
-	root, err := repository(ctx, s.Repository)
+	root, err := Repository(ctx, s.Repository)
 	if err != nil || root != s.Repository {
 		return errors.New("the project's configured execution worktree is unavailable")
 	}
@@ -189,7 +189,7 @@ func (s Store) verifyExecutionProject(ctx context.Context) error {
 // Old stores recorded only an execution path. Selecting the original checkout
 // here explicitly authorizes the one-time binding; navigation never makes it.
 func (s Store) bindProject(ctx context.Context) error {
-	root, err := repository(ctx, ".")
+	root, err := Repository(ctx, ".")
 	if err != nil {
 		return err
 	}

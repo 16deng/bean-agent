@@ -14,7 +14,7 @@ func TestIssueDeliverySerializesTaskClaim(t *testing.T) {
 			if _, err := git(ctx, repo, nil, "init", "-q"); err != nil {
 				t.Fatal(err)
 			}
-			root, err := repository(ctx, repo)
+			root, err := Repository(ctx, repo)
 			if err != nil {
 				t.Fatal(err)
 			}
