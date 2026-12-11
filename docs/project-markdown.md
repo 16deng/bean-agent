@@ -106,7 +106,7 @@ bean knowledge origin date-bounds 1 "$IMPORTED_SHA256"
 bean knowledge read date-bounds 1 "$IMPORTED_SHA256" > imported.md
 ```
 
-The import receipt's `sha256` identifies the selected bytes saved in the destination. `origin` returns the same receipt and `export_sha256` after restart or edits to the source. Use it with the intended version and digest to confirm a commit after a lost reply. Import into the same project is refused, including a restored ledger with the same project ID. The transfer file contains project material and can be handled through the owner's existing private file exchange.
+The import receipt's `sha256` identifies the selected bytes saved in the destination. `origin` returns the same receipt and `export_sha256` after restart or edits to the source. After a lost reply, compute the SHA-256 of the decoded `content`, use `origin` with the intended version and that SHA-256, then compare the returned `export_sha256` with the value recorded during export. This checks the selected origin even if a concurrent import used the same bytes. Import into the same project is refused, including a restored ledger with the same project ID. The transfer file contains project material and can be handled through the owner's existing private file exchange.
 
 An imported version can be selected and approved like any other project note. The current main can read its origin after the exact version is shared in an approved single-note plan or pair. Readers use the destination's copy under its existing project permissions. Source credentials, later source versions, and other source bytes stay with the source project.
 

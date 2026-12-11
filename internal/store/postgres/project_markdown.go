@@ -204,10 +204,6 @@ func (s *Store) ProjectMarkdownHistory(ctx context.Context, actor string, host *
 // Saving the same bytes under a new alias or version does not share that source.
 const approvedMarkdownSources = `SELECT s.alias,s.version,p.knowledge_digest AS digest
 	FROM bean_plan_note_sources s JOIN bean_review_specs p USING (revision)
-	WHERE p.approved_by='owner'
-	UNION ALL
-	SELECT entry.alias,entry.version,entry.sha256 FROM bean_context_specs p
-	CROSS JOIN LATERAL jsonb_to_recordset(p.knowledge_manifest->'entries') AS entry(alias text,version integer,sha256 text)
 	WHERE p.approved_by='owner'`
 
 func checkSharedProjectMarkdown(ctx context.Context, q queryer, selected domain.ProjectMarkdownReceipt) error {

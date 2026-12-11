@@ -88,7 +88,7 @@ func (s *Store) ProjectMarkdownImportOrigin(ctx context.Context, actor string, h
 			return err
 		}
 		if actor == "main" {
-			if err := checkSharedProjectMarkdown(ctx, tx, selected); err != nil {
+			if err := checkSharedProjectMarkdownOrigin(ctx, tx, selected); err != nil {
 				return err
 			}
 		}
@@ -106,4 +106,22 @@ func (s *Store) ProjectMarkdownImportOrigin(ctx context.Context, actor string, h
 		return domain.ImportedProjectMarkdown{}, domain.BadArtifact
 	}
 	return result, nil
+}
+
+func checkSharedProjectMarkdownOrigin(ctx context.Context, tx pgx.Tx, selected domain.ProjectMarkdownReceipt) error {
+	if err := checkSharedProjectMarkdown(ctx, tx, selected); !errors.Is(err, domain.Denied) {
+		return err
+	}
+	// A pair shares this receipt's provenance. The library and single-note
+	// draft continue to use the single-note share predicate.
+	var shared bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM bean_context_specs WHERE approved_by='owner'
+		AND knowledge_manifest->'entries' @> jsonb_build_array(jsonb_build_object('alias',$1::text,'version',$2::integer,'sha256',$3::text)))`,
+		selected.Alias, selected.Version, selected.Digest).Scan(&shared); err != nil {
+		return err
+	}
+	if !shared {
+		return domain.Denied
+	}
+	return nil
 }

@@ -105,17 +105,27 @@ func TestProjectMarkdownTransfer(t *testing.T) {
 	_, err = dstOwner.ProjectMarkdownImportOrigin(ctx, sourceNote)
 	checkDenied("foreign version lookup", err, domain.Missing)
 
-	// Race the same owner-approved export at the same expected destination version.
+	// Race two origins with identical selected bytes at the same destination version.
+	var duplicateNote domain.ProjectMarkdownReceipt
+	if err := json.Unmarshal(ok(source, excerpt, "save", "duplicate", "0"), &duplicateNote); err != nil {
+		t.Fatal(err)
+	}
+	duplicate, err := srcOwner.ExportProjectMarkdown(ctx, duplicateNote, nil)
+	if err != nil || duplicate.Digest == bundle.Digest || !bytes.Equal(duplicate.Content, bundle.Content) {
+		t.Fatal("expected identical transfer bytes from distinct origins", err)
+	}
+	duplicateReq := domain.ProjectMarkdownImport{Expected: &zero, Export: duplicate}
 	type attempt struct {
 		receipt domain.ImportedProjectMarkdown
+		export  string
 		err     error
 	}
 	start, attempts := make(chan struct{}), make(chan attempt, 2)
-	for range 2 {
+	for _, req := range []domain.ProjectMarkdownImport{importReq, duplicateReq} {
 		go func() {
 			<-start
-			saved, err := dstOwner.ImportProjectMarkdown(ctx, "raced", importReq)
-			attempts <- attempt{saved, err}
+			saved, err := dstOwner.ImportProjectMarkdown(ctx, "raced", req)
+			attempts <- attempt{saved, req.Export.Digest, err}
 		}()
 	}
 	close(start)
@@ -125,6 +135,9 @@ func TestProjectMarkdownTransfer(t *testing.T) {
 	}
 	if one.err != nil || one.receipt.Version != 1 || !errors.Is(two.err, domain.Stale) {
 		t.Fatalf("expected one import and one stale attempt, got %v %v", one.err, two.err)
+	}
+	if got, err := dstOwner.ProjectMarkdownImportOrigin(ctx, one.receipt.ProjectMarkdownReceipt); err != nil || got != one.receipt || got.ExportDigest != one.export {
+		t.Fatal("destination origin could not identify the winning export", err)
 	}
 
 	want := domain.ImportedProjectMarkdown{
@@ -158,6 +171,11 @@ func TestProjectMarkdownTransfer(t *testing.T) {
 	if got, err := dstMain.ProjectMarkdownImportOrigin(ctx, one.receipt.ProjectMarkdownReceipt); err != nil || got != one.receipt {
 		t.Fatal("approved pair did not share the second exact import origin", err)
 	}
+	if got, err := dstMain.SearchProjectMarkdown(ctx, domain.ProjectMarkdownSearch{Query: "raced"}); err != nil || len(got.Entries) != 0 {
+		t.Fatal("pair approval changed single-note search visibility", err)
+	}
+	_, err = dstMain.Call(ctx, http.MethodPost, "/v1/threads/ledger/project-markdown/raced/1/"+want.Digest+"/draft", map[string]string{"acceptor": "main"})
+	checkDenied("pair-only note in a main single-note draft", err, domain.Denied)
 	_, err = makeClient(target, target.worker).ProjectMarkdownImportOrigin(ctx, want.ProjectMarkdownReceipt)
 	checkDenied("worker import origin", err, domain.Denied)
 	ok(source, []byte("# New private version"), "save", "bounds", "1")
