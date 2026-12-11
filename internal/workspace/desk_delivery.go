@@ -3,6 +3,7 @@ package workspace
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -11,17 +12,22 @@ import (
 	"golang.org/x/term"
 )
 
-type deliveryAcceptance struct {
+type deskConfirmation struct {
 	issue          int
 	digest         string
 	command        string
 	reviewRequired bool
+	approvePlan    bool
 }
 
-func (a deliveryAcceptance) confirmationScreen(columns, height int, notice string) (string, rune) {
+func (a deskConfirmation) confirmationScreen(columns, height int, notice string) (string, rune) {
 	const reviewActions = "a Review  n Cancel"
 	width := max(1, columns-1)
-	heading := detailLines(fmt.Sprintf("Accept delivery #%d?", a.issue), width)
+	prompt := "Accept delivery"
+	if a.approvePlan {
+		prompt = "Approve plan"
+	}
+	heading := detailLines(fmt.Sprintf("%s #%d?", prompt, a.issue), width)
 	lines := append(heading, detailLines(a.digest, width)...)
 	actions, action := detailLines("y Confirm  n Cancel", width), 'y'
 	if a.reviewRequired {
@@ -43,7 +49,7 @@ func (a deliveryAcceptance) confirmationScreen(columns, height int, notice strin
 	return strings.Join(append(lines, actions...), "\n"), action
 }
 
-func deliveryViewportChanged(resize <-chan os.Signal, fd, columns, height int) bool {
+func confirmationViewportChanged(resize <-chan os.Signal, fd, columns, height int) bool {
 	currentColumns, currentHeight, err := term.GetSize(fd)
 	select {
 	case <-resize:
@@ -53,8 +59,8 @@ func deliveryViewportChanged(resize <-chan os.Signal, fd, columns, height int) b
 	}
 }
 
-func stableDeliveryViewport(ctx context.Context, resize <-chan os.Signal, fd, columns, height int) bool {
-	if deliveryViewportChanged(resize, fd, columns, height) {
+func stableConfirmationViewport(ctx context.Context, resize <-chan os.Signal, fd, columns, height int) bool {
+	if confirmationViewportChanged(resize, fd, columns, height) {
 		return false
 	}
 	// TTY input can become ready before the asynchronous SIGWINCH notification.
@@ -66,22 +72,55 @@ func stableDeliveryViewport(ctx context.Context, resize <-chan os.Signal, fd, co
 	case <-resize:
 		return false
 	case <-settle.C:
-		return ctx.Err() == nil && !deliveryViewportChanged(resize, fd, columns, height)
+		return ctx.Err() == nil && !confirmationViewportChanged(resize, fd, columns, height)
 	}
 }
 
-func (s Store) openDeskDetail(item row) (string, *deliveryAcceptance) {
+func (s Store) openDeskDetail(item row) (string, *deskConfirmation) {
+	if i := item.reviewPlan; i != nil {
+		if i.Number < 1 || i.Digest != digest(i.Plan) {
+			return "Plan changed. Reopen Inbox.", nil
+		}
+		return item.load(), &deskConfirmation{issue: i.Number, digest: i.Digest, approvePlan: true}
+	}
 	if i := item.acceptDelivery; i != nil {
 		detail, err := s.deliveryDetail(*i, "integration", 1, i.Final)
 		if err != nil {
 			return err.Error(), nil
 		}
-		return detail, &deliveryAcceptance{issue: i.Number, digest: i.Final}
+		return detail, &deskConfirmation{issue: i.Number, digest: i.Final}
 	}
 	if item.load != nil {
 		return item.load(), nil
 	}
 	return item.detail, nil
+}
+
+func (s Store) recordDeskConfirmation(ctx context.Context, action deskConfirmation) (string, bool) {
+	if action.approvePlan {
+		err := s.recordPlanApproval(ctx, &action.issue, action.digest, action.command)
+		switch {
+		case err == nil || errors.Is(err, errDiscussionAlreadyReceived):
+			return fmt.Sprintf("Approved plan #%d", action.issue), true
+		case errors.Is(err, errApprovalRecorded):
+			return fmt.Sprintf("Plan #%d already approved", action.issue), true
+		case errors.Is(err, errApprovalDigest):
+			return "Plan changed. Reopen Inbox.", true
+		default:
+			return err.Error(), false
+		}
+	}
+	err := s.recordDeliveryAcceptance(action.issue, action.digest, action.command, true)
+	switch {
+	case err == nil || errors.Is(err, errDiscussionAlreadyReceived):
+		return fmt.Sprintf("Accepted delivery #%d", action.issue), true
+	case errors.Is(err, errAcceptanceRecorded):
+		return fmt.Sprintf("Delivery #%d already accepted", action.issue), true
+	case errors.Is(err, errAcceptanceDigest):
+		return "Delivery changed. Reopen Inbox.", true
+	default:
+		return err.Error(), false
+	}
 }
 
 func (s Store) deliveryDetail(i Issue, task string, attempt int, sha string) (string, error) {
