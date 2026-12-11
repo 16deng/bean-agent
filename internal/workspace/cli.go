@@ -18,7 +18,7 @@ import (
 )
 
 const usage = `bean workspace [--state DIR] COMMAND
-  init REPOSITORY CONFIG.json | --state DIR bind-project
+  init REPOSITORY [CONFIG.json] | --state DIR bind-project
   attach | desk | status | run [--watch]
   set-agent AGENT PROFILE.json
   models AGENT | use-model AGENT (MODEL | --default)
@@ -58,8 +58,11 @@ func command(args []string, input *os.File, output, diagnostics io.Writer, curre
 		return e.Encode(value)
 	}
 	if args[0] == "init" {
+		if len(args) == 2 {
+			return bootstrapProject(ctx, args[1], *dir, input, output)
+		}
 		if len(args) != 3 {
-			return errors.New("usage: bean workspace [--state DIR] init REPOSITORY CONFIG.json")
+			return errors.New("usage: bean workspace [--state DIR] init REPOSITORY [CONFIG.json]")
 		}
 		b, err := os.ReadFile(args[2])
 		if err != nil {
@@ -81,6 +84,9 @@ func command(args []string, input *os.File, output, diagnostics io.Writer, curre
 		s, err = currentProjectStore(ctx, *dir)
 	} else {
 		s, err = openStore(*dir)
+	}
+	if currentProject && errors.Is(err, errProjectNotInitialized) {
+		return bootstrapProject(ctx, ".", *dir, input, output)
 	}
 	if err != nil {
 		return err

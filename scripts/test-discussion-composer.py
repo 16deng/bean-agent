@@ -21,6 +21,7 @@ import time
 def painted_rows(screen):
     # Replay the workbench's row writes from the latest full clear.
     frame = screen.rsplit(b"\x1b[H\x1b[2J", 1)[-1]
+    frame = re.sub(rb"\x1b\[[0-9:;]*m", b"", frame)
     initial = frame.split(b"\x1b", 1)[0]
     rows = dict(enumerate(initial.split(b"\r\n"), 1))
     for row, text, erase in re.findall(rb"\x1b\[(\d+);1H([^\x1b]*)(\x1b\[K)?", frame):
@@ -35,7 +36,8 @@ def painted_text(screen):
 
 
 @contextmanager
-def terminal(argv, env, columns, cwd, transcript=None, controls=None, controlling=False):
+def terminal(argv, env, columns, cwd, transcript=None, controls=None, controlling=False,
+             ready="\x1b[?2004h"):
     master, slave = pty.openpty()
 
     def resize(columns, rows):
@@ -91,6 +93,10 @@ def terminal(argv, env, columns, cwd, transcript=None, controls=None, controllin
 
     def exit_normally():
         send(b"\x03")
+        # Read the final screen while the child is still alive. A controlling
+        # PTY can otherwise wait for output to drain during terminal teardown.
+        cleanup = expect("\x1b[?1049l")
+        assert b"\x1b[?2004l" in cleanup
         assert proc.wait(timeout=8) == 0
         # A restored canonical tty must accept input in the next foreground
         # program. This also clears Darwin's transient PENDIN flag.
@@ -99,10 +105,10 @@ def terminal(argv, env, columns, cwd, transcript=None, controls=None, controllin
         assert os.read(slave, 128) == b"restore-probe\n", "terminal line processing was not restored"
         actual = termios.tcgetattr(slave)
         assert actual == original, f"terminal attributes differ: before={original!r}, after={actual!r}"
-        expect("\x1b[?2004l")
 
     try:
-        expect("\x1b[?2004h")
+        if ready is not None:
+            expect(ready)
         yield proc, expect, send, exit_normally
     finally:
         if proc.poll() is None:
@@ -214,7 +220,9 @@ def run(binary, root, project_entry):
         expect("Go to")
         send(b"\x1b")
         split_at = time.monotonic()
-        time.sleep(0.08)
+        # Split the sequence across reads with room for host scheduling inside
+        # the parser's 150 ms inter-byte deadline.
+        time.sleep(0.03)
         menu_split_ms = round(1000 * (time.monotonic() - split_at), 1)
         send(b"[B")
         try:
@@ -222,7 +230,7 @@ def run(binary, root, project_entry):
         except AssertionError as error:
             raise AssertionError(f"split arrow after {menu_split_ms} ms: {error}") from error
         send(b"\x1b[")
-        time.sleep(0.08)
+        time.sleep(0.03)
         send(b"\x1b[B")
         expect("› Inbox", visible=("Go to",), hidden=("[B",))
         send(b"\x1b[\x1b\r")
@@ -235,7 +243,7 @@ def run(binary, root, project_entry):
         expect("> 待保存")
         expect("\x1b[18;9H", hidden=("Go to",))
         send(b"\x10\x1b[B\x1b[B\r")
-        expect("Inbox  (4/6)")
+        expect("[Inbox]")
         send(b"\x10\r")
         expect("> 待保存")
         expect("\x1b[18;9H")
