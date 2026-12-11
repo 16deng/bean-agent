@@ -426,7 +426,7 @@ func (p *managedSession) bridge(reader io.Reader, a *managedAttachment) {
 					// that the frontend left. Keep the output and its final
 					// exit frame available to the same connection.
 					writeOpen = false
-					if !errors.Is(writeErr, os.ErrClosed) && !errors.Is(writeErr, unix.EIO) {
+					if errors.Is(writeErr, os.ErrDeadlineExceeded) {
 						select {
 						case <-p.exiting:
 						default:
