@@ -23,6 +23,98 @@ def browse_issue(expect, send, number):
     expect(f"#{number} Issue discussion")
 
 
+def check_unread(frontend, env, repo, state, bean):
+    ledger = state / "workspace.json"
+    reads = state / "issue-reads.json"
+    previous = json.loads(reads.read_text())
+    bean("comment", "1", "-", "Offline note for the first issue")
+    bean("comment", "2", "-", "Offline note for the second issue")
+    before = ledger.read_bytes()
+
+    controls = {}
+    with terminal(frontend, env, 40, repo, controls=controls) as (_, expect, send, leave):
+        expect("Talk to lead")
+        send(b"\t")
+        expect("#1  draft  [1 unread]", visible=("#2  draft  [1 unread]",))
+        assert json.loads(reads.read_text()) == previous
+        send(b"\r")
+        expect("Offline note for the second issue", visible=("#2 Issue message",))
+        after = await_json(reads, lambda value: value["2"]["count"] == previous["2"]["count"] + 1)
+        assert after["1"] == previous["1"]
+        assert ledger.read_bytes() == before
+
+        send(b"\x10")
+        expect("Esc Back", visible=("Go to",))
+        bean("comment", "2", "-", "Note under the menu")
+        # Let the normal refresh run while the menu occupies the viewport.
+        time.sleep(1.1)
+        assert json.loads(reads.read_text()) == after
+        send(b"\x1b[B\r")
+        expect("#2  draft  [1 unread]")
+        send(b"\r")
+        expect("Note under the menu", visible=("#2 Issue message",))
+        after = await_json(reads, lambda value: value["2"]["count"] == previous["2"]["count"] + 2)
+
+        controls["resize"](40, 2)
+        expect("\x1b[2J")
+        bean("comment", "2", "-", "Note while the editor is clipped")
+        before = ledger.read_bytes()
+        time.sleep(1.1)
+        assert json.loads(reads.read_text()) == after
+        controls["resize"](40, 20)
+        expect("Note while the editor is clipped", visible=("#2 Issue message",))
+        after = await_json(reads, lambda value: value["2"]["count"] == previous["2"]["count"] + 3)
+        assert after["1"] == previous["1"]
+        leave()
+
+    with terminal(frontend, env, 40, repo) as (_, expect, send, leave):
+        expect("Talk to lead")
+        send(b"\t")
+        expect("#1  draft  [1 unread]", hidden=("#2  draft  [1 unread]",))
+        send(b"\t\t")
+        expect("Review plan  #2")
+        assert json.loads(reads.read_text()) == after
+        assert ledger.read_bytes() == before
+        leave()
+
+    print(json.dumps({"unread_survives_restart": True, "read_cursor_per_issue": True,
+                      "pending_plan_preserved": True, "ledger_unchanged_by_reading": True,
+                      "menu_preserved_unread": True, "clipped_editor_preserved_unread": True}))
+
+
+def check_blank_tailed_unread(frontend, env, repo, state, bean):
+    ledger = state / "workspace.json"
+    reads = state / "issue-reads.json"
+    sizes = ((40, 20), (80, 24))
+    unpainted = []
+    for columns, height in sizes:
+        previous = json.loads(reads.read_text())
+        body = f"Issue body before blank tail {columns}"
+        message = body + "\n \t " * (height + 12)
+        bean("comment", "2", "-", message)
+        before = ledger.read_bytes()
+        assert json.loads(before)["issues"][1]["comments"][-1]["text"] == message
+        transcript, controls = bytearray(), {}
+        with terminal(frontend, env, columns, repo, transcript=transcript, controls=controls,
+                      controlling=sys.platform == "linux") as (_, expect, send, leave):
+            expect("Talk to lead")
+            if height != 20:
+                controls["resize"](columns, height)
+            send(b"\t")
+            expect("#2  draft  [1 unread]")
+            send(b"\r")
+            expect("#2 Issue message")
+            expect(f"\x1b[{height - 2};3H")
+            after = await_json(reads, lambda value: value["2"]["count"] == previous["2"]["count"] + 1)
+            if not any(body.encode() in line for line in painted_rows(transcript).values()):
+                unpainted.append((columns, height))
+            assert after["1"] == previous["1"] and ledger.read_bytes() == before
+            leave()
+    assert not unpainted, f"Issue read cursor advanced without displaying the body above the blank tail at {unpainted}"
+    print(json.dumps({"blank_tail_sizes": sizes, "latest_body_visible_before_read": True,
+                      "persisted_whitespace_unchanged": True}))
+
+
 def check_messages(frontend, env, repo, state, second_digest):
     ledger = state / "workspace.json"
     original_bytes = ledger.read_bytes()
@@ -305,7 +397,7 @@ def check_reflow(frontend, env, repo, ledger, digests):
                       "discussion_and_plan_anchors_restored": True, "ledger_unchanged": True}))
 
 
-def check_unread(binary, env, repo, root, initial):
+def check_readonly_unread(binary, env, repo, root, initial):
     down, up = b"\x1b[B", b"\x1b[A"
     older = [f"Earlier reply line {n:02d}" for n in range(25)]
     second_reply = "Issue two appended at the tail"
@@ -319,6 +411,7 @@ def check_unread(binary, env, repo, root, initial):
         ledger = state / "workspace.json"
         ledger.write_bytes(initial)
         ledger.chmod(0o600)
+        reads = state / "issue-reads.json"
         cli = [binary, "workspace", "--state", state]
 
         def inject(number, text):
@@ -338,16 +431,29 @@ def check_unread(binary, env, repo, root, initial):
                 controls["resize"](columns, height)
             expect(blank_caret)
             send(b"\t")
-            expect("↑↓ Navigate", visible=("#1  draft  First issue", "#2  draft  Second issue"), hidden=(" new]",))
+            expect("↑↓ Navigate", visible=("#1  draft  [2 unread]", "#2  draft  [2 unread]"))
+            send(b"\r")
+            expect("#2 Issue message")
+            expect(blank_caret, visible=(older[-1],))
+            await_json(reads, lambda value: value["2"]["count"] == 2)
+            send(b"\x07q")
+            expect("↑↓ Navigate", visible=("#1  draft  [2 unread]", "#2  draft  Second issue"))
+            send(down * 2 + b"\r")
+            expect("#1 Issue message")
+            expect(blank_caret, visible=(older[-1],))
+            initial_reads = await_json(reads, lambda value: value.get("1", {}).get("count") == 2)
+            send(b"\x07q")
+            expect("↑↓ Navigate", visible=("#1  draft  First issue", "#2  draft  Second issue"), hidden=(" unread]",))
+            send(up * 2)
             send(b"\r")
             browse_issue(expect, send, 2)
-            expect("i Write", hidden=(" new]",))
+            expect("i Write", hidden=(" unread]",))
             send(down * 2)
             expect("\x1b[4;1Hfixture task")
             expect(read_caret)
 
             inject(2, second_reply)
-            expect("#2 Issue discussion  [1 new]")
+            expect("#2 Issue discussion  [1 unread]")
             expect(read_caret, hidden=(second_reply,))
             assert painted_rows(transcript)[4] == b"fixture task"
             for message in first_replies:
@@ -357,25 +463,29 @@ def check_unread(binary, env, repo, root, initial):
             expect("#2 Plan")
             expect("q Discussion")
             send("q")
-            expect("#2 Issue discussion  [1 new]")
+            expect("#2 Issue discussion  [1 unread]")
             expect("i Write", hidden=(second_reply,))
             assert painted_rows(transcript)[4] == b"fixture task"
+            assert json.loads(reads.read_bytes()) == initial_reads
 
             # The old block starts at row index 5. One blank row precedes
             # the new reply, and two trailing separators follow it.
             before_latest = 5 + len(older) + 1 - (height - 5)
             send(down * (before_latest - 2))
-            expect("\x1b[4;1H" + older[before_latest - 5], visible=("#2 Issue discussion  [1 new]",),
+            expect("\x1b[4;1H" + older[before_latest - 5], visible=("#2 Issue discussion  [1 unread]",),
                    hidden=(second_reply,))
             expect(read_caret)
             send(down)
-            expect(second_reply, visible=("#2 Issue discussion",), hidden=(" new]",))
+            expect(second_reply, visible=("#2 Issue discussion",))
+            expect("\x1b[3;1H#2 Issue discussion\x1b[K", visible=(second_reply,), hidden=(" unread]",))
+            after_read = await_json(reads, lambda value: value["2"]["count"] == 3)
+            assert after_read["1"] == initial_reads["1"]
             assert ledger.read_bytes() == external
 
             send("q")
-            expect("↑↓ Navigate", visible=("[2 new]  #1  draft", "#2  draft  Second issue"), hidden=("[1 new]  #2",))
+            expect("↑↓ Navigate", visible=("#1  draft  [2 unread]", "#2  draft  Second issue"), hidden=("#2  draft  [1 unread]",))
             inject(2, second_followup)
-            expect("[1 new]  #2  draft", visible=("[2 new]  #1  draft",))
+            expect("#2  draft  [1 unread]", visible=("#1  draft  [2 unread]",))
             before_send = json.loads(ledger.read_bytes())
             send(down * 2 + b"\r")
             expect("#1 Issue message")
@@ -383,6 +493,8 @@ def check_unread(binary, env, repo, root, initial):
             send(own_reply + "\r")
             expect("Message saved to issue #1")
             expect(blank_caret, visible=("#1 Issue message", own_reply), hidden=("> " + own_reply,))
+            after_read = await_json(reads, lambda value: value["1"]["count"] == 5)
+            assert after_read["2"]["count"] == 3
             after_send = ledger.read_bytes()
             applied = json.loads(after_send)
             receipts = applied.pop("discussion_commands")
@@ -396,24 +508,25 @@ def check_unread(binary, env, repo, root, initial):
             expect(draft_caret)
             send(b"\x07")
             expect("#1 Issue discussion")
-            expect("i Write", hidden=(" new]",))
+            expect("i Write", hidden=(" unread]",))
             draft_file = state / "issue-1-draft.json"
             assert json.loads(draft_file.read_bytes()) == {"text": draft, "cursor": len("保留草稿".encode())}
             send("i")
             expect("#1 Issue message")
             expect(draft_caret, visible=("> " + draft,))
             send(b"\x07q")
-            expect("↑↓ Navigate", visible=("[1 new]  #2  draft", "#1  draft  First issue"), hidden=(" new]  #1",))
+            expect("↑↓ Navigate", visible=("#2  draft  [1 unread]", "#1  draft  First issue"), hidden=("#1  draft  [",))
 
             send(up * 2 + b"\r")
             expect("#2 Issue message")
             expect(blank_caret, visible=(second_followup,), hidden=(draft, own_reply))
+            await_json(reads, lambda value: value["2"]["count"] == 4)
             send(b"\x07q")
-            expect("↑↓ Navigate", visible=("#1  draft  First issue", "#2  draft  Second issue"), hidden=(" new]",))
+            expect("↑↓ Navigate", visible=("#1  draft  First issue", "#2  draft  Second issue"), hidden=(" unread]",))
             assert ledger.read_bytes() == after_send
             leave()
         assert ledger.read_bytes() == after_send
-    print(json.dumps({"unread_sizes": sizes, "issues": [1, 2], "snapshot_comments_already_read": True,
+    print(json.dumps({"readonly_unread_sizes": sizes, "issues": [1, 2], "existing_cursors_kept": True,
                       "independent_unread_counts": True, "early_anchor_preserved": True,
                       "clears_on_visible_tail": True, "own_saved_tail_read": True,
                       "draft_and_cursor_preserved": True, "read_actions_leave_ledger_unchanged": True}))
@@ -550,11 +663,13 @@ def run(binary, root):
                       "terminal_sizes": sizes, "issue_number_pinned_after_scroll": True,
                       "per_issue_discussion_and_plan_offsets_restored": True, "main_input_restored": True,
                       "read_only": True, "real_models": False}))
-    check_unread(binary, env, repo, root, state_bytes)
     bean("comment", "1", "-", "甲" * 19 + "\t" + "乙" * 19 + "e\u0301" + "丙" * 45)
     bean("comment", "2", "-", "第二条定位段落\n" + "丁" * 19 + "\t" + "戊" * 19 + "a\u0308" + "己" * 45)
     check_reflow([*argv, "desk"], env, repo, home / "workspace.json", {1: first["digest"], 2: second["digest"]})
     check_messages([*argv, "desk"], env, repo, home, second["digest"])
+    check_unread([*argv, "desk"], env, repo, home, bean)
+    check_blank_tailed_unread([*argv, "desk"], env, repo, home, bean)
+    check_readonly_unread(binary, env, repo, root, state_bytes)
     assert agent_calls.read_text().splitlines() == ["planning", "planning"]
     assert src.read_text() == "original tracked file\n"
     assert subprocess.check_output(["git", "-C", repo, "status", "--porcelain"], env=env) == b""

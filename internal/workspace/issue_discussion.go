@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"unicode"
 )
 
 type issueDiscussionView struct {
@@ -52,24 +53,16 @@ func detailRowAt(anchors []detailAnchor, target detailAnchor) int {
 	return max(0, after-1)
 }
 
-func addIssueUnreadLabels(items []row, state *State, readComments map[int]int) {
-	for n := range items {
-		item := &items[n]
-		if item.issueNumber == 0 {
-			continue
-		}
-		issue, err := state.issue(item.issueNumber)
-		if err != nil {
-			continue
-		}
-		if unread := len(issue.Comments) - readComments[issue.Number]; unread > 0 {
-			item.label = issueUnreadLabel(unread) + "  " + item.label
-		}
-	}
+func issueUnreadLabel(count int) string {
+	return fmt.Sprintf("[%d unread]", count)
 }
 
-func issueUnreadLabel(count int) string {
-	return fmt.Sprintf("[%d new]", count)
+func visibleIssueBody(text string) string {
+	body := strings.TrimRightFunc(viewerDisplayText(strings.ReplaceAll(text, "\r\n", "\n")), unicode.IsSpace)
+	if !strings.ContainsFunc(body, func(r rune) bool { return unicode.IsGraphic(r) && !unicode.IsSpace(r) }) {
+		return ""
+	}
+	return body
 }
 
 func issueTailVisible(lines []string, offset, visible int) bool {

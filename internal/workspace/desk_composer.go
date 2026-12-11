@@ -43,7 +43,8 @@ func (s Store) openDiscussionComposer(issue int) (result *discussionComposer, er
 			unlock()
 		}
 	}()
-	c := &discussionComposer{dir: s.Dir, path: filepath.Join(s.Dir, name+".json"), issue: issue, unlock: unlock}
+	c := &discussionComposer{dir: s.Dir, path: filepath.Join(s.Dir, name+".json"), issue: issue, unlock: unlock,
+		history: discussionHistoryView{issuePreview: issue != 0}}
 	info, err := os.Lstat(c.path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return c, nil
@@ -210,19 +211,22 @@ func renderDiscussionComposer(d discussionDraft, main string, history []string, 
 	return strings.Join(screen, "\n") + fmt.Sprintf("\x1b[%d;%dH", cursorRow, 3+col)
 }
 
-func (c *discussionComposer) renderIssue(issue *Issue, width, height int, notice string) string {
+func (c *discussionComposer) renderIssue(issue *Issue, width, height int, notice string) (string, bool) {
 	width, height = max(12, width), max(8, height)
 	lines, row, col := layoutDiscussionDraft(c.draft, width-3)
 	visible := min(4, (height-4)/2)
 	start := max(0, row-visible+1)
 	input := lines[start:min(len(lines), start+visible)]
 	screen := []string{fmt.Sprintf("#%d Issue message", c.issue)}
+	tailVisible := false
 	if issue == nil {
 		screen = append(screen, deskLine("Issue is unavailable", width))
 	} else {
 		history := c.history.recentLines(issueDiscussionEntries(issue, height), width-1, height)
 		historySize := height - len(screen) - len(input) - 3
-		screen = append(screen, history[max(0, len(history)-historySize):]...)
+		historyStart := max(0, len(history)-historySize)
+		screen = append(screen, history[historyStart:]...)
+		tailVisible = len(issue.Comments) > 0 && c.history.tailHasBody && issueTailVisible(history, historyStart, historySize)
 	}
 	if notice != "" {
 		screen = append(screen, deskLine(notice, width))
@@ -235,7 +239,7 @@ func (c *discussionComposer) renderIssue(issue *Issue, width, height int, notice
 		screen = append(screen, "> "+line)
 	}
 	screen = append(screen, deskLine("Enter Send  Ctrl+J Newline", width), deskLine("Ctrl+G Browse  Tab Indent  Ctrl+P Menu", width))
-	return strings.Join(screen, "\n") + fmt.Sprintf("\x1b[%d;%dH", cursorRow, 3+col)
+	return strings.Join(screen, "\n") + fmt.Sprintf("\x1b[%d;%dH", cursorRow, 3+col), tailVisible
 }
 
 func layoutDiscussionDraft(d discussionDraft, columns int) ([]string, int, int) {

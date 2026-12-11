@@ -24,7 +24,7 @@ func TestInboxPrioritizesOwnerActionsAndOpensExactReceipts(t *testing.T) {
 			}},
 		}}
 	st := State{Issues: []Issue{delivery, work}}
-	rows := s.rows(st, &work, 3)
+	rows := s.rows(st, &work, 3, nil)
 	if len(rows) != 3 || !strings.Contains(rows[0].label, "Check attempt  #2  b / 2") ||
 		!strings.Contains(rows[1].label, "Accept delivery  #1") || !strings.Contains(rows[2].label, "earlier-b") {
 		t.Fatalf("expected B and C before candidate history, got %v", rows)

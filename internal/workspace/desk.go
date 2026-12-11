@@ -92,7 +92,6 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 		return composer.checkpoint()
 	}
 	issueViews := make(map[int]*issueDiscussionView)
-	var readComments map[int]int
 	var discussion *issueDiscussionView
 	var confirmation *deskConfirmation
 	defer func() {
@@ -112,11 +111,14 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 	detail, notice := "", ""
 	var mainNotice string
 	var state State
+	var reads issueReads
+	var readStatusErr, saveReadStatusErr error
 	refreshState := true
 	openComposer := func(number int) {
 		var err error
 		composer, err = s.openDiscussionComposer(number)
 		notice = ""
+		saveReadStatusErr = nil
 		if err != nil {
 			notice = err.Error()
 		}
@@ -146,30 +148,27 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 				requireConfirmationReview()
 			}
 		}
+		freshIssueReads := false
 		if composer == nil || refreshState {
 			latest, readErr := s.read()
 			if readErr == nil {
 				state = latest
-				if readComments == nil {
-					readComments = make(map[int]int, len(state.Issues))
-					for _, existing := range state.Issues {
-						readComments[existing.Number] = len(existing.Comments)
-					}
-				}
 			} else if composer == nil || composer.issue == 0 {
 				return readErr
 			} else if notice == "" {
 				notice = readErr.Error()
 			}
+			readStatusErr = nil
+			if page == 1 || composer != nil && composer.issue != 0 {
+				reads, readStatusErr = s.readIssueReads()
+			}
+			freshIssueReads = readErr == nil && readStatusErr == nil
 			refreshState = false
 		}
 		issue, _ := state.current()
 		var items []row
 		if composer == nil {
-			items = s.rows(state, issue, page)
-			if page == 1 {
-				addIssueUnreadLabels(items, &state, readComments)
-			}
+			items = s.rows(state, issue, page, reads)
 			if selected >= len(items) && len(items) != 0 {
 				selected = len(items) - 1
 			}
@@ -184,10 +183,18 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 			refresh = replyTicks.C
 			reply = send.replyLines(columns, received != nil)
 		}
+		displayNotice := notice
+		if displayNotice == "" && readStatusErr != nil {
+			displayNotice = readStatusErr.Error()
+		}
+		issueDiscussionOpen := composer != nil && composer.issue != 0 || discussion != nil && !discussion.plan
+		if displayNotice == "" && issueDiscussionOpen && saveReadStatusErr != nil {
+			displayNotice = saveReadStatusErr.Error()
+		}
+		var recordRead *Issue
 		var screen string
 		var discussionAnchors []detailAnchor
 		var confirmationAction rune
-		var shownIssueTail *Issue
 		issueHistoryFits := columns >= 12 && height >= 8
 		if menuSelection >= 0 {
 			items := make([]row, len(deskMenu))
@@ -198,9 +205,10 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 				"Go to", "↑↓ Select  Enter Open  Esc Back", nil)
 		} else if composer != nil && composer.issue != 0 {
 			opened, _ := state.issue(composer.issue)
-			screen = composer.renderIssue(opened, columns, height, notice)
-			if opened != nil && issueHistoryFits {
-				shownIssueTail = opened
+			var tailVisible bool
+			screen, tailVisible = composer.renderIssue(opened, columns, height, displayNotice)
+			if freshIssueReads && issueHistoryFits && tailVisible && reads.unread(opened) > 0 {
+				recordRead = opened
 			}
 		} else if composer != nil {
 			history := mainHistory.recentLines(state.Discussion, max(12, columns)-1, max(8, height))
@@ -218,11 +226,11 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 				} else {
 					issue = opened
 					content, discussionAnchors, viewOffset, heading, footer = discussion.show(opened, max(12, columns)-1)
-					if unread := len(opened.Comments) - readComments[opened.Number]; !discussion.plan && unread > 0 {
-						if issueHistoryFits && issueTailVisible(content, viewOffset, height-deskPageReservedRows) {
-							shownIssueTail = opened
-						} else {
-							heading += "  " + issueUnreadLabel(unread)
+					if unread := reads.unread(opened); !discussion.plan && unread > 0 {
+						heading += "  " + issueUnreadLabel(unread)
+						if freshIssueReads && issueHistoryFits && issueTailVisible(content, viewOffset, height-deskPageReservedRows) &&
+							visibleIssueBody(opened.Comments[len(opened.Comments)-1].Text) != "" {
+							recordRead = opened
 						}
 					}
 				}
@@ -235,18 +243,21 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 				footer = "↑↓ Read  a Accept  q Back"
 			}
 			if footer == "" {
-				screen = renderDesk(state, issue, items, columns, height, page, selected, viewOffset, detail, notice, reply)
+				screen = renderDesk(state, issue, items, columns, height, page, selected, viewOffset, detail, displayNotice, reply)
 			} else if content != nil {
-				screen = renderDeskPageLines(state, issue, items, columns, height, page, selected, viewOffset, content, notice, heading, footer, nil)
+				screen = renderDeskPageLines(state, issue, items, columns, height, page, selected, viewOffset, content, displayNotice, heading, footer, nil)
 			} else {
-				screen = renderDeskPage(state, issue, items, columns, height, page, selected, viewOffset, detail, notice, heading, footer, nil)
+				screen = renderDeskPage(state, issue, items, columns, height, page, selected, viewOffset, detail, displayNotice, heading, footer, nil)
 			}
 		}
 		if err := display.paint(out, screen, columns, height); err != nil {
 			return err
 		}
-		if shownIssueTail != nil {
-			readComments[shownIssueTail.Number] = len(shownIssueTail.Comments)
+		if recordRead != nil {
+			saveReadStatusErr = nil
+			if err := s.recordIssueRead(recordRead); err != nil {
+				saveReadStatusErr = fmt.Errorf("save Issue unread status: %w", err)
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -590,7 +601,7 @@ func (s Store) submitDiscussionTextWithUpdates(ctx context.Context, text, id str
 	return err
 }
 
-func (s Store) rows(st State, issue *Issue, page int) []row {
+func (s Store) rows(st State, issue *Issue, page int, reads issueReads) []row {
 	var items []row
 	switch page {
 	case 0:
@@ -601,8 +612,16 @@ func (s Store) rows(st State, issue *Issue, page int) []row {
 		}
 	case 1:
 		for n := len(st.Issues) - 1; n >= 0; n-- {
-			i := st.Issues[n]
-			items = append(items, row{label: fmt.Sprintf("#%d  %s  %s", i.Number, i.Phase, i.Plan.Goal), issueNumber: i.Number})
+			i := &st.Issues[n]
+			phase := i.Phase
+			if phase == "awaiting_acceptance" {
+				phase = "to accept"
+			}
+			label := fmt.Sprintf("#%d  %s", i.Number, phase)
+			if unread := reads.unread(i); unread > 0 {
+				label += "  " + issueUnreadLabel(unread)
+			}
+			items = append(items, row{label: label + "  " + i.Plan.Goal, issueNumber: i.Number})
 			for _, t := range i.Plan.Tickets {
 				run := i.Runs[t.ID]
 				if !i.Approved {

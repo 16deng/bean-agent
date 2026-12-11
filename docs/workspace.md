@@ -126,7 +126,7 @@ Codex 担任主 Agent 时，Discussion 在完整回复前显示原生文本增�
 
 在 Issues 选中一个 Issue 后按 Enter，最近评论会显示在输入区上方，光标落在输入区。用 Tab 缩进，按 Enter 保存到当前 Issue 后可继续输入。Ctrl+G 保存草稿并切到只读讨论，此时可以按方向键滚动、按 `p` 看计划、按 `q` 返回、按 `m` 回主对话或用 Tab 切页。按 `i` 回到该 Issue 的输入区。每个 Issue 与主对话各用自己的草稿，讨论与计划的浏览位置在本次工作台会话中分别保留。
 
-打开工作台后新增的 Issue 评论，会在 Issues 列表和该 Issue 的只读讨论中显示 `[N new]`。看到最新评论底部后，该 Issue 的标记清除。
+Issues 列表和每个 Issue 的只读讨论会显示 `[N unread]`。输入区或只读讨论显示最新评论正文的末尾后，当前 Issue 的标记清除。每个 Issue 的读位置保存在工作区的私有目录，重新进入工作台后继续沿用。
 
 形如 `/approve` 的文本在 Issue 里原样记录为评论，`@` 提及沿用评论规则。看到 `Message saved to issue #N` 表示消息已记入该 Issue 的工作台历史。审批可通过 Inbox 的方案确认或主对话的显式命令提交。
 
