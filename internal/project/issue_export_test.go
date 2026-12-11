@@ -15,6 +15,12 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func TestIssueExportRejectsInvalidPathEncoding(t *testing.T) {
+	if _, err := issueExportAbsolutePath("/fixture/" + string([]byte{0xff})); !errors.Is(err, domain.Invalid) {
+		t.Fatalf("path cannot be returned exactly in JSON: %v", err)
+	}
+}
+
 func TestIssueExportPreservesDirectoryLookup(t *testing.T) {
 	base := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(base, "resolved", "sub"), 0700); err != nil {

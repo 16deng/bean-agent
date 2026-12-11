@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/16deng/bean-agent/internal/domain"
 	"golang.org/x/sys/unix"
@@ -129,6 +130,9 @@ func issueExportAbsolutePath(path string) (string, error) {
 			return "", err
 		}
 		path = strings.TrimRight(cwd, "/") + "/" + path
+	}
+	if !utf8.ValidString(path) {
+		return "", domain.Invalid
 	}
 	// A trailing slash can cause the kernel to follow the final symlink.
 	// Preserve every interior component and let O_DIRECTORY enforce the type.
