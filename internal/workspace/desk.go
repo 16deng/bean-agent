@@ -11,11 +11,9 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/term"
-	"golang.org/x/text/width"
 )
 
 var sections = []string{"Discussion", "Issues", "Agents", "Inbox", "Knowledge", "Terminal"}
@@ -392,35 +390,4 @@ func renderDesk(st State, issue *Issue, rows []row, width, height, page, selecte
 		}
 	}
 	return strings.Join(lines, "\n")
-}
-
-func detailLines(value string, columns int) []string {
-	var lines []string
-	var line strings.Builder
-	used := 0
-	for _, r := range value {
-		if r == '\n' {
-			lines = append(lines, line.String())
-			line.Reset()
-			used = 0
-			continue
-		}
-		// Project files and model replies never control the terminal.
-		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
-			r = ' '
-		}
-		cell := 1
-		switch width.LookupRune(r).Kind() {
-		case width.EastAsianWide, width.EastAsianFullwidth:
-			cell = 2
-		}
-		if used+cell > columns {
-			lines = append(lines, line.String())
-			line.Reset()
-			used = 0
-		}
-		line.WriteRune(r)
-		used += cell
-	}
-	return append(lines, line.String())
 }
