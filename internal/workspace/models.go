@@ -4,11 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"regexp"
 	"slices"
 	"strings"
-	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -95,7 +93,7 @@ func (s Store) useModel(name, model string) error {
 	})
 }
 
-func (s Store) models(parent context.Context, name string) (string, error) {
+func (s Store) models(ctx context.Context, name string) (string, error) {
 	state, err := s.read()
 	if err != nil {
 		return "", err
@@ -104,31 +102,13 @@ func (s Store) models(parent context.Context, name string) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("unknown Agent %q", name)
 	}
-	if len(agent.ModelsArgv) == 0 {
-		return "", fmt.Errorf("%s: no model-listing command configured", name)
-	}
-	dir, err := os.MkdirTemp("", "bean-model-list-")
+	h, err := newHarness(agent)
 	if err != nil {
 		return "", err
 	}
-	defer os.RemoveAll(dir)
-	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
-	defer cancel()
-	output, err := runAdapter(ctx, dir, agent.ModelsArgv[0], agent.ModelsArgv[1:], nil)
-	if ctx.Err() != nil {
-		return "", fmt.Errorf("query models for %s: %w", name, ctx.Err())
-	}
+	catalog, err := h.ListModels(ctx)
 	if err != nil {
 		return "", fmt.Errorf("query models for %s: %w", name, err)
 	}
-	catalog := strings.ReplaceAll(string(output), "\r\n", "\n")
-	if !utf8.Valid(output) || strings.ContainsFunc(catalog, func(r rune) bool {
-		return unicode.IsControl(r) && r != '\n' && r != '\t'
-	}) {
-		return "", fmt.Errorf("%s: model list contains invalid terminal output", name)
-	}
-	if strings.TrimSpace(catalog) == "" {
-		return "", fmt.Errorf("%s: model-listing command returned no output", name)
-	}
-	return strings.TrimRight(catalog, "\n"), nil
+	return catalog, nil
 }

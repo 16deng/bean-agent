@@ -55,6 +55,8 @@ bean workspace attach
 
 用适配器把外部 CLI 接进现有工作台，再由原生 CLI 管理登录和模型。Multica 的自定义 runtime 分别配置可执行文件、参数和兼容协议，并从执行机查询模型。Herdr 在原生终端启动 CLI，通过状态与会话事件跟踪它。BeanAgent 则通过适配器的标准输入与输出交接工单和原生会话编号。[Multica Runtime 配置](https://github.com/multica-ai/multica/blob/main/CLI_AND_DAEMON.md#custom-runtime-compatibility-targets) · [Herdr Agent 集成](https://github.com/herdrdev/herdr/blob/master/docs/next/website/src/content/docs/agents.mdx)
 
+Codex、Claude Code 和外部命令适配器都使用同一套执行与模型查询接口。讨论、拟稿、开发、审查和汇总通过请求中的 `role` 表明当前职责。开发请求交接本工单获准的文件版本，审查请求交接候选的补丁、摘要和测试结果。适配器回传原生会话编号和答复，工作台负责校验候选、执行项目检查和记录签收。外部命令应在成功时只向标准输出写一份 `{"session":"…","text":"…"}`，失败时以非零退出。每次调用在独立的临时目录运行。
+
 把一个已安装的适配器登记为 Agent。下面的 `reviewer.json` 以 [Antigravity 审查适配器](https://github.com/16deng/bean-agent/pull/63) 为例，将路径换成本机的实际路径。
 
 ```json
@@ -75,7 +77,7 @@ bean workspace use-model reviewer MODEL_ID
 
 `set-agent` 创建或替换单个 Agent 的配置。要接到审查环节，名称须与初始化时的 `reviewer` 角色一致。开发 Agent 可在方案的任务中按名称选择。`models_argv` 可选，工作台在临时空目录查询并显示 CLI 返回的模型列表。目录查询使用独立进程。`model_flag` 表示适配器接受的长选项，模型 ID 会作为单独的参数传入。采用 `model_flag` 时，把原先写在 `args` 里的模型选项移出。Codex 和 Claude Code 直接沿用各自原生的模型选项。
 
-把 `MODEL_ID` 换成对应 CLI 支持的模型 ID。用 `bean workspace use-model reviewer --default` 清除工作台选择，交由适配器取默认模型。配置变更后重新拟定未批准的草稿。已批准任务使用方案内保存的 Agent 配置，包括返工时使用的模型。
+把 `MODEL_ID` 换成对应 CLI 支持的模型 ID。若适配器有默认模型，可用 `bean workspace use-model reviewer --default` 清除工作台选择。配置变更后重新拟定未批准的草稿。已批准任务使用方案内保存的 Agent 配置，包括返工时使用的模型。
 
 接入支持多个提供商的 harness 时，可直接将原生查询命令写入 `models_argv`。例如 Pi 支持 `["pi", "--offline", "--no-extensions", "--no-mcp", "--list-models"]`。Pi 从本机配置读取提供商，其模型 ID 与适配器使用的参数格式以各自文档为准。[Pi 模型配置](https://docs.pi.dev/latest/models)
 
@@ -113,3 +115,13 @@ bean workspace accept 1 DELIVERY_SHA256
 ```sh
 BEAN_TEST_WORKSPACE_BWRAP="$(command -v bwrap)" go test -count=1 -v ./internal/workspace
 ```
+
+### 跨 harness 协作复验
+
+在 Linux 或 WSL2 上安装 Go、Node.js 24、Git、Bubblewrap、Claude Code 和 Pi 后，从源码目录运行以下命令。复验使用 Claude Code 2.1.341 和 Pi 1.8.0。两个原生 CLI 的模型请求都指向临时回环端点，由固定响应提供推理结果。
+
+```sh
+node scripts/test-workspace-harnesses.mjs "$(command -v claude)" "$(command -v pi)" "$(command -v bwrap)"
+```
+
+Claude Code 拟定两项有依赖的工单。批准后，Pi 先交付接口文件，独立会话审查其补丁，Claude Code 再读取通过审查的上游文件版本并完成调用方变更。脚本检查批准前无开发请求、切换模型后已批准工单按原模型运行、两项项目检查通过、子工单摘要不能签收组合补丁，以及最终摘要可以签收。成功输出含两次开发交付、六次回环请求和最终交付摘要。
