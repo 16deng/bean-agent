@@ -222,6 +222,13 @@ func (v *VT) Snapshot() VTSnapshot {
 	}
 }
 
+// Meta returns lightweight terminal metadata without formatting the full screen grid.
+func (v *VT) Meta() (title, oscState, oscSummary string) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.title, v.oscState, v.oscSummary
+}
+
 func (v *VT) feedByte(b byte) {
 	switch v.state {
 	case stateSkipOne:
@@ -514,6 +521,12 @@ func (v *VT) applySGR(raw string) {
 	if raw == "" || raw == "0" {
 		v.style = ""
 		return
+	}
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if !((c >= '0' && c <= '9') || c == ';' || c == ':') {
+			return
+		}
 	}
 	parts := strings.Split(raw, ";")
 	if len(parts) > 0 && (parts[0] == "0" || parts[0] == "") {

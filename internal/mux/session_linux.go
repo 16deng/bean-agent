@@ -176,14 +176,14 @@ func (s *Session) Status() (string, string) {
 	if exited {
 		return "exited", fmt.Sprintf("exit %d", code)
 	}
-	snap := s.VT.Snapshot()
-	if snap.OSCState != "" {
-		return snap.OSCState, snap.OSCSummary
+	title, oscState, oscSummary := s.VT.Meta()
+	if oscState != "" {
+		return oscState, oscSummary
 	}
 	if !last.IsZero() && time.Since(last) < 1500*time.Millisecond {
-		return "working", snap.Title
+		return "working", title
 	}
-	return "idle", snap.Title
+	return "idle", title
 }
 
 func (s *Session) Close() {

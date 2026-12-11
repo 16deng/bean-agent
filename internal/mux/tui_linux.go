@@ -190,15 +190,19 @@ func (a *muxApp) run(mainLabel string, mainArgv []string, workers []workerSpec) 
 	defer signal.Stop(quitSig)
 
 	keyCh := make(chan []byte, 16)
-	readDone := make(chan struct{})
+	stopInput := make(chan struct{})
+	defer close(stopInput)
 	go func() {
-		defer close(readDone)
 		var buf [256]byte
 		for {
 			n, err := a.in.Read(buf[:])
 			if n > 0 {
 				chunk := append([]byte(nil), buf[:n]...)
-				keyCh <- chunk
+				select {
+				case keyCh <- chunk:
+				case <-stopInput:
+					return
+				}
 			}
 			if err != nil {
 				close(keyCh)
@@ -410,7 +414,7 @@ func (a *muxApp) render() {
 	}
 	header := fmt.Sprintf(" bean · %s  │  %s  │  [%s]  ^G sidebar · ^Q quit", a.project, activeLabel, focusTag)
 	if statusMsg != "" {
-		header = fmt.Sprintf(" bean · %s  │  %s", a.project, statusMsg)
+		header = fmt.Sprintf(" bean · %s  │  %s", a.project, sanitizeOneLine(statusMsg))
 	}
 	b.WriteString(padClipASCII(header, cols))
 	b.WriteString("\x1b[0m")
