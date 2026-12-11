@@ -102,6 +102,9 @@ func TestIssueExportCLI(t *testing.T) {
 		if r["file"] != path {
 			t.Fatal("file: unexpected archive path")
 		}
+		if r["durability_confirmed"] != true {
+			t.Fatal("durability_confirmed: expected true")
+		}
 		b, err := os.ReadFile(path)
 		if err != nil || r["zip_sha256"] != domain.Hash(b) {
 			t.Fatal("zip_sha256: mismatch")
@@ -147,6 +150,21 @@ func TestIssueExportCLI(t *testing.T) {
 	second, _ := readZip()
 	if !bytes.Equal(first, second) {
 		t.Fatal("zip_sha256: retry changed archive")
+	}
+	if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	reject("identical archive with unsafe permissions", f.main, "preimage_changed", args)
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0644 {
+		t.Fatalf("rejected retry changed archive permissions: %v, %v", info, err)
+	}
+	unchanged, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(first, unchanged) {
+		t.Fatalf("rejected retry changed archive bytes: %v", err)
+	}
+	if err := os.Chmod(path, 0600); err != nil {
+		t.Fatal(err)
 	}
 	put(t, out, filepath.Base(path), "hand edit")
 	reject("existing archive", f.main, "preimage_changed", args)

@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 
@@ -13,17 +14,6 @@ import (
 	"github.com/16deng/bean-agent/internal/project"
 	"github.com/16deng/bean-agent/internal/store/postgres"
 )
-
-func openDelivery(ctx context.Context, c client.Client, id int) (domain.Inspection, error) {
-	var v domain.Inspection
-	if err := c.Value(ctx, "GET", fmt.Sprintf("/v1/threads/ledger/deliveries/%d", id), nil, &v); err != nil {
-		return domain.Inspection{}, err
-	}
-	if len(v.File) == 0 || domain.Hash(v.File) != v.OutputHash {
-		return domain.Inspection{}, domain.Pending
-	}
-	return v, nil
-}
 
 func exportIssue(ctx context.Context, c client.Client, args []string, output io.Writer) error {
 	if len(args) != 6 || args[5] == "" {
@@ -50,8 +40,14 @@ func exportIssue(ctx context.Context, c client.Client, args []string, output io.
 		return err
 	}
 	result, err := project.ExportIssueFiles(args[5], s, v)
-	if err != nil {
+	if result.File == "" {
 		return err
 	}
-	return json.NewEncoder(output).Encode(result)
+	if writeErr := json.NewEncoder(output).Encode(result); writeErr != nil {
+		if err != nil {
+			return errors.Join(err, writeErr)
+		}
+		return writeErr
+	}
+	return err
 }

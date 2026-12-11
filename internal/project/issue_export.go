@@ -30,8 +30,9 @@ func (s IssueExportSelection) Validate() error {
 }
 
 type IssueExport struct {
-	File   string `json:"file"`
-	Digest string `json:"zip_sha256"`
+	File                string `json:"file"`
+	Digest              string `json:"zip_sha256"`
+	DurabilityConfirmed bool   `json:"durability_confirmed"`
 }
 
 type issueExportManifest struct {
@@ -47,6 +48,7 @@ type issueExportManifest struct {
 }
 
 // ExportIssueFiles publishes only the verified actual file from an authorized inspection.
+// A nonempty receipt returned with an error identifies an accepted archive whose durability could not be confirmed.
 func ExportIssueFiles(parent string, s IssueExportSelection, v domain.Inspection) (IssueExport, error) {
 	var result IssueExport
 	if err := s.Validate(); err != nil {
@@ -108,18 +110,16 @@ func ExportIssueFiles(parent string, s IssueExportSelection, v domain.Inspection
 	}
 	defer dir.Close()
 	name := fmt.Sprintf("bean-run-%d-%s.zip", s.Run, s.SHA256)
-	if err = publishIssueExport(dir, name, buf.Bytes()); err != nil {
-		return result, err
-	}
-	return IssueExport{File: filepath.Join(parent, name), Digest: domain.Hash(buf.Bytes())}, nil
+	return publishIssueExport(dir, parent, name, buf.Bytes(), dir.root.Sync)
 }
 
-func publishIssueExport(h *Host, name string, data []byte) error {
+func publishIssueExport(h *Host, parent, name string, data []byte, syncDir func() error) (IssueExport, error) {
+	var result IssueExport
 	fd := int(h.root.Fd())
 	tmp := ".bean-export-" + rand.Text()
 	n, err := unix.Openat(fd, tmp, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
 	if err != nil {
-		return err
+		return result, err
 	}
 	defer func() {
 		if tmp != "" {
@@ -132,23 +132,28 @@ func publishIssueExport(h *Host, name string, data []byte) error {
 	}
 	closeErr := f.Close()
 	if err != nil {
-		return err
+		return result, err
 	}
 	if closeErr != nil {
-		return closeErr
+		return result, closeErr
 	}
 	if err = renameExclusive(fd, tmp, name); errors.Is(err, unix.EEXIST) {
 		if err = compareIssueExport(fd, name, data); err != nil {
-			return err
+			return result, err
 		}
 		if err = unix.Unlinkat(fd, tmp, 0); err != nil {
-			return err
+			return result, err
 		}
 	} else if err != nil {
-		return err
+		return result, err
 	}
 	tmp = ""
-	return h.root.Sync()
+	result = IssueExport{File: filepath.Join(parent, name), Digest: domain.Hash(data)}
+	if err = syncDir(); err != nil {
+		return result, fmt.Errorf("archive visible but durability not confirmed: sync output directory: %w", err)
+	}
+	result.DurabilityConfirmed = true
+	return result, nil
 }
 
 func compareIssueExport(dir int, name string, expected []byte) error {
@@ -159,7 +164,7 @@ func compareIssueExport(dir int, name string, expected []byte) error {
 	f := os.NewFile(uintptr(fd), "existing issue export")
 	defer f.Close()
 	var st unix.Stat_t
-	if unix.Fstat(fd, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Nlink != 1 || st.Size != int64(len(expected)) {
+	if unix.Fstat(fd, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Nlink != 1 || st.Size != int64(len(expected)) || st.Uid != uint32(os.Geteuid()) || st.Mode&0077 != 0 {
 		return domain.Changed
 	}
 	got, err := io.ReadAll(io.LimitReader(f, int64(len(expected))+1))
