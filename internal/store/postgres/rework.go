@@ -79,6 +79,12 @@ func (s *Store) Rework(ctx context.Context, actor string, id int, attempt, diges
 			return domain.WrongState
 		}
 
+		// Review can precede writeback, but moving the Issue would prevent
+		// the predecessor from publishing its historical artifact later.
+		if prev.WriteState != "written" || prev.ActualPath != domain.CodingFile(prev.Run) {
+			return domain.Pending
+		}
+
 		var next int
 		if err = tx.QueryRow(ctx, `INSERT INTO bean_runs(revision,input_body,input_digest)
 			VALUES($1,$2,$3)

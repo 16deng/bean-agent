@@ -6,4 +6,6 @@
 
 主会话的签收是独立步骤：实际文件必须已按原流程写回并与候选版本一致，且该 Run、该尝试、该摘要必须获得批准，才能在满足其余原有签收条件后签收。写回不会替代批准。
 
-被退回后，当前主会话运行 `bean rework RUN ATTEMPT SHA`，沿用批准的原始输入创建新的 Run，原 Issue 编号保持一致。该命令重发取回第一次入队回执。用 `bean review-versions RUN` 从任一版本查看同一 Issue 下各 Run 的审查结果、退回理由和候选摘要，再分别 `bean open RUN` 打开已写回的文件。修正版需要自己的独立审查和签收。
+首次返工必须同时满足两个独立条件：该 Run、该尝试、该摘要已记录 `changes_requested`，且旧 Run 的 `write_state` 已为 `written`、`actual_path` 为该 Run 预期的编程交付路径。退回和写回的先后不限；若先退回，再在写回前请求返工，命令会返回 `artifact_pending`，Issue 仍指向旧 Run。此时先由工作机对旧 Run 执行 `bean publish RUN` 完成写回，再由主会话重试 `bean rework RUN ATTEMPT SHA`。
+
+返工成功时，系统沿用批准的原始输入创建新的 Run，原 Issue 编号保持一致。成功命令重发取回第一次入队回执。用 `bean review-versions RUN` 从任一版本查看同一 Issue 下各 Run 的审查结果、退回理由和候选摘要，再分别 `bean open RUN` 打开已写回的文件。修正版需要自己的独立审查和签收。

@@ -120,10 +120,20 @@ func TestReworkPreservesIssueAndExactVersions(t *testing.T) {
 		t.Fatal(review)
 	}
 	f.call(f.main, "artifact_pending", "accept", "1", hashA)
+	f.call(f.main, "artifact_pending", "rework", "1", attemptA, hashA)
+	db, err := pgx.Connect(t.Context(), f.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close(t.Context())
+	var activeRun int
+	if err := db.QueryRow(t.Context(), "SELECT run_id FROM bean_issues WHERE id=$1", int(first["issue_id"].(float64))).Scan(&activeRun); err != nil || activeRun != 1 {
+		t.Fatalf("blocked rework must leave the Issue on A: run=%d, err=%v", activeRun, err)
+	}
 	f.call(f.worker, "", "publish", "1")
 	written := f.call(f.main, "", "delivery", "1")
 	data, err := base64.StdEncoding.DecodeString(written["actual_file"].(string))
-	if err != nil || written["actual_path"] == "" || !bytes.Equal(data, candidateA) {
+	if err != nil || written["write_state"] != "written" || written["actual_path"] != domain.CodingFile(1) || !bytes.Equal(data, candidateA) {
 		t.Fatalf("writeback does not match reviewed A: %v", err)
 	}
 	f.call(f.main, "review_required", "accept", "1", hashA)
@@ -214,11 +224,6 @@ func TestReworkPreservesIssueAndExactVersions(t *testing.T) {
 	if replay["run_id"] != float64(next.Run) || replay["run_state"] != "queued" {
 		t.Fatal(replay)
 	}
-	db, err := pgx.Connect(t.Context(), f.dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close(t.Context())
 	var issues, runs, enqueues, reviews, signs int
 	err = db.QueryRow(t.Context(), "SELECT (SELECT count(*) FROM bean_issues),(SELECT count(*) FROM bean_runs),(SELECT count(*) FROM bean_events WHERE kind='queued'),(SELECT count(*) FROM bean_reviews),(SELECT count(*) FROM bean_events WHERE kind='accepted')").Scan(&issues, &runs, &enqueues, &reviews, &signs)
 	if err != nil || issues != 1 || runs != 2 || enqueues != 2 || reviews != 2 || signs != 1 {
