@@ -57,7 +57,13 @@ def terminal(argv, env, columns, cwd):
     def exit_normally():
         send(b"\x03")
         assert proc.wait(timeout=8) == 0
-        assert termios.tcgetattr(slave) == original, "terminal attributes were not restored"
+        # A restored canonical tty must accept input in the next foreground
+        # program. This also clears Darwin's transient PENDIN flag.
+        send(b"restore-probe\r")
+        assert select.select([slave], [], [], 2)[0], "restored terminal did not accept a line"
+        assert os.read(slave, 128) == b"restore-probe\n", "terminal line processing was not restored"
+        actual = termios.tcgetattr(slave)
+        assert actual == original, f"terminal attributes differ: before={original!r}, after={actual!r}"
         expect("\x1b[?2004l")
 
     try:

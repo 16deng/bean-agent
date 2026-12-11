@@ -40,7 +40,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 	if err != nil {
 		return err
 	}
-	defer term.Restore(fd, mode)
+	defer func() { result = errors.Join(result, term.Restore(fd, mode)) }()
 	fmt.Fprint(out, "\x1b[?1049h\x1b[?2004h")
 	defer fmt.Fprint(out, "\x1b[?2004l\x1b[?1049l")
 	ticks := time.NewTicker(500 * time.Millisecond)
