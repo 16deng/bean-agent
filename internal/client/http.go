@@ -28,14 +28,18 @@ func (c Client) Call(ctx context.Context, method, path string, body any) (json.R
 }
 
 func (c Client) call(ctx context.Context, method, path string, body any, wantStatus int) (json.RawMessage, error) {
-	return c.request(ctx, method, path, body, wantStatus, "Bearer "+c.Token, true)
+	return c.response(ctx, method, path, body, wantStatus, nil)
+}
+
+func (c Client) response(ctx context.Context, method, path string, body any, wantStatus int, status *int) (json.RawMessage, error) {
+	return c.request(ctx, method, path, body, wantStatus, "Bearer "+c.Token, true, status)
 }
 
 type replyStatus int
 
 func (s replyStatus) Error() string { return fmt.Sprintf("BeanAgent returned HTTP %d", int(s)) }
 
-func (c Client) request(ctx context.Context, method, path string, body any, wantStatus int, authorization string, exposeFault bool) (json.RawMessage, error) {
+func (c Client) request(ctx context.Context, method, path string, body any, wantStatus int, authorization string, exposeFault bool, status *int) (json.RawMessage, error) {
 	timeout := 10 * time.Second
 	if (method == "POST" || method == "PUT") && strings.HasPrefix(path, "/v1/runs/") && strings.HasSuffix(path, "/complete") {
 		timeout = 160 * time.Second
@@ -61,6 +65,9 @@ func (c Client) request(ctx context.Context, method, path string, body any, want
 		return nil, ErrNoReply
 	}
 	defer res.Body.Close()
+	if status != nil {
+		*status = res.StatusCode
+	}
 	if !exposeFault && res.StatusCode/100 != 2 {
 		return nil, replyStatus(res.StatusCode)
 	}

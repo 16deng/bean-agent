@@ -152,7 +152,7 @@ func (d DeviceClient) call(ctx context.Context, method, path string, body any, s
 }
 
 func (c Client) deviceRequest(ctx context.Context, method, path, auth string, body any, status int) (json.RawMessage, error) {
-	raw, err := c.request(ctx, method, path, body, status, auth, false)
+	raw, err := c.request(ctx, method, path, body, status, auth, false, nil)
 	if e, ok := err.(replyStatus); ok {
 		switch int(e) {
 		case 400:
