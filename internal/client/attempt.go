@@ -23,7 +23,7 @@ func (c Client) StartWork(ctx context.Context, run int, attempt, hash string) (r
 		return true, domain.Invalid
 	}
 	var status int
-	b, err := c.response(ctx, "POST", fmt.Sprintf("/v1/runs/%d/start", run), map[string]string{"sha256": hash}, http.StatusOK, &status)
+	b, err := c.response(ctx, "POST", fmt.Sprintf("/v1/runs/%d/attempts/%s/start", run, attempt), map[string]string{"sha256": hash}, http.StatusOK, &status)
 	if err != nil {
 		switch status {
 		case 400, 401, 403, 404, 409:

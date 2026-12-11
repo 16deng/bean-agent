@@ -50,7 +50,7 @@ func TestLauncherRecordsUncertainStart(t *testing.T) {
 				switch r.URL.Path {
 				case "/v1/runs/1/claim":
 					json.NewEncoder(w).Encode(domain.Work{Run: 1, Attempt: "old", Spec: spec, Input: coding.Baseline, InputHash: receipt.InputHash})
-				case "/v1/runs/1/start":
+				case "/v1/runs/1/attempts/old/start":
 					starts.Add(1)
 					if r.Header.Get("Authorization") != "Bearer worker" {
 						t.Error("start identity")
