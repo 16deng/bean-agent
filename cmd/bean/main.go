@@ -55,7 +55,7 @@ func address() (string, error) {
 }
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New(clientUsage)
+		return workspace.OpenProject(os.Stdin, os.Stdout, os.Stderr)
 	}
 	if args[0] == "workspace" {
 		return workspace.Command(args[1:], os.Stdin, os.Stdout, os.Stderr)
