@@ -273,6 +273,7 @@ func Run(parent context.Context, o Options) (report Report, err error) {
 		if v.RunState != "running" {
 			return report, errors.New("background was not running at the second reply")
 		}
+		j.add("main", "observed_running_worker_after_answer")
 		close(release)
 	}
 	report.Worker, e = worker.wait(ctx)
