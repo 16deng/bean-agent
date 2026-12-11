@@ -11,7 +11,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
+	"strings"
 
 	"github.com/16deng/bean-agent/internal/domain"
 	"golang.org/x/sys/unix"
@@ -105,10 +105,7 @@ func ExportIssueFiles(parent string, s IssueExportSelection, v domain.Inspection
 	if err = z.Close(); err != nil {
 		return result, err
 	}
-	if parent == "" {
-		return result, domain.Invalid
-	}
-	parent, err = filepath.Abs(parent)
+	parent, err = issueExportAbsolutePath(parent)
 	if err != nil {
 		return result, err
 	}
@@ -119,6 +116,27 @@ func ExportIssueFiles(parent string, s IssueExportSelection, v domain.Inspection
 	defer dir.Close()
 	name := fmt.Sprintf("bean-run-%d-%s.zip", s.Run, s.SHA256)
 	return publishIssueExport(dir, parent, name, buf.Bytes(), dir.root.Sync)
+}
+
+func issueExportAbsolutePath(path string) (string, error) {
+	if path == "" {
+		return "", domain.Invalid
+	}
+	if path[0] != '/' {
+		// The kernel must interpret each component, including .. after a symlink.
+		cwd, err := unix.Getwd()
+		if err != nil {
+			return "", err
+		}
+		path = strings.TrimRight(cwd, "/") + "/" + path
+	}
+	// A trailing slash can cause the kernel to follow the final symlink.
+	// Preserve every interior component and let O_DIRECTORY enforce the type.
+	path = strings.TrimRight(path, "/")
+	if path == "" {
+		return "/", nil
+	}
+	return path, nil
 }
 
 func publishIssueExport(h *Host, parent, name string, data []byte, syncDir func() error) (IssueExport, error) {
@@ -195,7 +213,7 @@ func publishIssueExport(h *Host, parent, name string, data []byte, syncDir func(
 		return result, fmt.Errorf("archive at receipt path no longer identifies the synced file: %w", domain.Changed)
 	}
 
-	result = IssueExport{File: filepath.Join(parent, name), Digest: domain.Hash(data)}
+	result = IssueExport{File: strings.TrimRight(parent, "/") + "/" + name, Digest: domain.Hash(data)}
 	if syncErr != nil {
 		return result, fmt.Errorf("archive visible but durability not confirmed: sync output directory: %w", syncErr)
 	}

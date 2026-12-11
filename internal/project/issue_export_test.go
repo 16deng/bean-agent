@@ -15,6 +15,59 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func TestIssueExportPreservesDirectoryLookup(t *testing.T) {
+	base := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(base, "resolved", "sub"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("resolved/sub", filepath.Join(base, "link")); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(base)
+	cwd, err := unix.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, input := range []string{"link//..//", cwd + "/link//..//"} {
+		parent, err := issueExportAbsolutePath(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir, err := Open(parent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const name = "archive.zip"
+		data := []byte("synthetic archive")
+		got, err := publishIssueExport(dir, parent, name, data, dir.root.Sync)
+		dir.Close()
+		if err != nil || !got.DurabilityConfirmed || got.File != cwd+"/link//../"+name {
+			t.Fatalf("publication through %q: got %+v, %v", input, got, err)
+		}
+		want, err := os.Stat(filepath.Join(base, "resolved", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		actual, err := os.Stat(got.File)
+		if err != nil || !os.SameFile(want, actual) {
+			t.Fatalf("receipt does not resolve to the intended archive: %v", err)
+		}
+		if _, err := os.Lstat(filepath.Join(base, name)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("archive must not appear in the lexically collapsed directory: %v", err)
+		}
+	}
+	for _, suffix := range []string{"/link", "/link//"} {
+		parent, err := issueExportAbsolutePath(cwd + suffix)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if dir, err := Open(parent); err == nil {
+			dir.Close()
+			t.Fatalf("opened final symlink at %q", suffix)
+		}
+	}
+}
+
 func TestIssueExportDirectorySyncRetry(t *testing.T) {
 	parent, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
