@@ -79,7 +79,7 @@ bean
 
 从电脑终端或 SSH 运行 `bean` 进入项目。获批工作由项目的独立后台进程领取。关闭最后一个工作台后，进程会继续处理任务、依赖、审查和汇总，直到当前工作无法再推进。重新运行 `bean` 可查看保存的状态和交付。关停工作机或后台进程会中断执行，重开时系统核对原尝试及已有回执，缺少回执的尝试标记为待核对。前台讨论中的当前模型回复随工作台退出。
 
-需要接回原界面时，可用 `bean workspace attach` 接入同一账号的 tmux 会话。`bean workspace desk` 直接打开前台工作台。`Tab` 切换讨论、任务、Agent、收件箱、知识和终端，方向键选择，`Enter` 打开，`q` 返回。由操作者在 Terminal 中打开的 shell 进入项目原目录。
+需要接回原界面时，可用 `bean workspace attach` 接入同一账号的 tmux 会话。`bean workspace desk` 直接打开前台工作台。`Tab` 切换讨论、任务、Agent、收件箱、知识和终端，方向键选择，`Enter` 打开，`q` 返回。按 Ctrl+P 打开菜单可直达主对话、任务列表或 Inbox，按 Esc 返回原处。由操作者在 Terminal 中打开的 shell 进入项目原目录。
 
 查看详情时，方向键按终端行滚动。Markdown、代码和 Diff 以文本显示，长行按实际列宽在完整字素之间换行。制表符按每四列展开，终端控制字符和方向控制符以空格显示。用 `bean workspace patch ISSUE` 导出原始补丁。
 
