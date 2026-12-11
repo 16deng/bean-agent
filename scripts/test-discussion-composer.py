@@ -181,10 +181,27 @@ def run(binary, root, project_entry):
         send(b"\t" * 5)
         expect("> 待保存")
         expect("\x1b[18;9H")
+        original_ledger = state_file.read_bytes()
+        send(b"\x10")
+        expect("Go to")
+        expect("Esc Back", visible=("› Main conversation", "Issues", "Inbox"))
+        send(b"\x1b[B")
+        expect("› Issues")
+        cancelled_at = time.monotonic()
+        send(b"\x1b")
+        expect("> 待保存")
+        expect("\x1b[18;9H", hidden=("Go to",))
+        menu_cancel_ms = round(1000 * (time.monotonic() - cancelled_at), 1)
+        send(b"\x10\x1b[B\x1b[B\r")
+        expect("Inbox  (4/6)")
+        send(b"\x10\r")
+        expect("> 待保存")
+        expect("\x1b[18;9H")
+        assert state_file.read_bytes() == original_ledger
         send(b"\x1b[200~" + b"a" * 20000 + b"\x1b[201~")
         expect("Paste exceeds the message limit")
-        send(b"\x1b[200~\x1b[31m\x1b[201~")
-        expect("Paste contains invalid UTF-8")
+        send(b"\x1b[200~\x10\x1b[31m\x1b[201~")
+        expect("Paste contains invalid UTF-8", hidden=("Go to",))
         assert not reads.exists() and not json.loads(state_file.read_text()).get("discussion")
         backup = state / "draft-fixture-backup.json"
         draft_file.rename(backup)
@@ -192,6 +209,10 @@ def run(binary, root, project_entry):
         send("临" + "\x07")
         expect("> 待保存临")
         expect("save discussion draft")
+        send(b"\x10\x1b[B\r")
+        expect("save discussion draft", visible=("Go to", "› Issues"))
+        send(b"\x1b")
+        expect("> 待保存临")
         draft_file.rmdir()
         backup.rename(draft_file)
         send(b"\x7f")
@@ -200,13 +221,24 @@ def run(binary, root, project_entry):
         expect("Talk to lead")
         leave()
 
-    with terminal(frontend, env, 80, repository) as (proc, expect, send, _):
+    controls = {}
+    with terminal(frontend, env, 80, repository, controls=controls) as (proc, expect, send, _):
         expect("Talk to lead")
         expect("> 待保存")
         with terminal(frontend, env, 80, repository) as (_, second_expect, _, second_leave):
             second_expect("Talk to lead")
             second_expect("open discussion draft: workspace operation is already running")
             second_leave()
+        controls["resize"](80, 24)
+        expect("\x1b[22;9H", visible=("Ctrl+P Menu",))
+        send(b"\x10\x1b[B\r")
+        expect("↑↓ Navigate")
+        send(b"\x10")
+        expect("Go to")
+        send(b"\r")
+        expect("> 待保存")
+        expect("\x1b[22;9H")
+        assert state_file.read_bytes() == original_ledger
         send("后缀")
         draft += "后缀"
         expect("> 待保存后缀")
@@ -237,7 +269,7 @@ def run(binary, root, project_entry):
     print(json.dumps({"widths": [40, 80], "draft_bytes": len(draft.encode()),
                       "user_messages": 2, "fixed_agent_requests": 2, "terminal_restored": True,
                       "second_editor_rejected": True, "project_entry": project_entry,
-                      "input_initially_focused": True, "tab_restored_draft": True,
+                      "input_initially_focused": True, "tab_restored_draft": True, "menu_cancel_ms": menu_cancel_ms,
                       "resize": [[40, 20], [80, 24], [40, 20]]}))
 
 

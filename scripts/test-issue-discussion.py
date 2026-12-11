@@ -58,6 +58,13 @@ def check_messages(frontend, env, repo, state, second_digest):
         paste(send, bodies[2])
         expect("> " + bodies[2][:25])
         await_json(issue_files[2], lambda value: value["text"] == bodies[2])
+        draft_before_menu = issue_files[2].read_bytes()
+        send(b"\x10")
+        expect("Go to")
+        expect("Esc Back")
+        send(b"\x1b")
+        expect("> " + bodies[2][:25])
+        assert issue_files[2].read_bytes() == draft_before_menu
         send(b"\x07")
         expect("#2 Issue discussion")
         send("q")

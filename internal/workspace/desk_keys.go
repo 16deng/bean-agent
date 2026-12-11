@@ -6,6 +6,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -32,7 +34,7 @@ func (r deskTerminalReader) Read(p []byte) (int, error) {
 	return r.Reader.Read(p[:min(1, len(p))])
 }
 
-func readDeskKey(in *bufio.Reader) (deskKey, error) {
+func readDeskKey(in *bufio.Reader, fd int) (deskKey, error) {
 	r, n, err := in.ReadRune()
 	if err != nil {
 		return deskKey{}, err
@@ -42,6 +44,23 @@ func readDeskKey(in *bufio.Reader) (deskKey, error) {
 	}
 	if r != '\x1b' {
 		return deskKey{value: r}, nil
+	}
+	if in.Buffered() == 0 {
+		// Give a terminal sequence time to arrive after its Escape prefix.
+		poll := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
+		for {
+			n, err := unix.Poll(poll, 35)
+			if err == unix.EINTR {
+				continue
+			}
+			if err != nil {
+				return deskKey{}, err
+			}
+			if n == 0 {
+				return deskKey{value: r}, nil
+			}
+			break
+		}
 	}
 	prefix, err := in.ReadByte()
 	if err != nil {

@@ -205,7 +205,7 @@ func renderDiscussionComposer(d discussionDraft, main string, history []string, 
 	for _, line := range input {
 		screen = append(screen, "> "+line)
 	}
-	screen = append(screen, deskLine("Enter Send  Ctrl+J Newline", width), deskLine("Tab Switch  Ctrl+G Browse", width))
+	screen = append(screen, deskLine("Enter Send  Ctrl+J Newline", width), deskLine("Tab Switch  Ctrl+G Browse  Ctrl+P Menu", width))
 	return strings.Join(screen, "\n") + fmt.Sprintf("\x1b[%d;%dH", cursorRow, 3+col)
 }
 
@@ -214,7 +214,7 @@ func (c *discussionComposer) renderIssue(width, height int, notice string) strin
 	lines, row, col := layoutDiscussionDraft(c.draft, width-3)
 	visible := height - 4
 	start := max(0, row-visible+1)
-	screen := []string{fmt.Sprintf("#%d Issue message", c.issue), detailLines("Enter Send  Ctrl+J Newline  Ctrl+G Back", width-1)[0]}
+	screen := []string{deskLine(fmt.Sprintf("#%d Issue message  Ctrl+P Menu", c.issue), width), detailLines("Enter Send  Ctrl+J Newline  Ctrl+G Back", width-1)[0]}
 	for _, line := range lines[start:min(len(lines), start+visible)] {
 		screen = append(screen, "> "+line)
 	}
