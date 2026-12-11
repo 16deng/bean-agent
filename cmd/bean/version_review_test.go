@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"encoding/base64"
 	"fmt"
+	"os"
+	"os/exec"
 	"testing"
 
 	"github.com/16deng/bean-agent/internal/client"
@@ -146,9 +148,21 @@ func TestReworkPreservesIssueAndExactVersions(t *testing.T) {
 	f.call(f.owner, "stale_revision", "review", "2", attemptA, hashA, "approved", "old review", "old evidence")
 	f.call(f.owner, "", "review", "2", attemptB, hashB, "approved", "direct bounds verified", "source B and real Go tests")
 	f.call(f.main, "", "accept", "2", hashB)
+	expected := []struct {
+		id     string
+		sha256 string
+	}{
+		{"1", hashA},
+		{"2", hashB},
+	}
 	f.stop()
 	f.start()
-	for _, id := range []string{"1", "2"} {
+	prog, err := os.Executable()
+	if err != nil {
+		t.Fatal("could not locate the CLI test binary")
+	}
+	for _, run := range expected {
+		id := run.id
 		history := f.call(f.main, "", "review-versions", id)
 		versions := history["versions"].([]any)
 		if len(versions) != 2 || history["issue_id"] != first["issue_id"] {
@@ -161,9 +175,22 @@ func TestReworkPreservesIssueAndExactVersions(t *testing.T) {
 		}
 		v := f.call(f.main, "", "delivery", id)
 		data, err := base64.StdEncoding.DecodeString(v["actual_file"].(string))
-		if err != nil || v["actual_path"] == "" || domain.Hash(data) != v["candidate_sha256"] {
-			t.Fatal(id, err)
+		if err != nil || v["actual_path"] == "" || domain.Hash(data) != run.sha256 || v["candidate_sha256"] != run.sha256 {
+			t.Fatalf("run %s: delivery does not match reviewed sha256 %s", id, run.sha256)
 		}
+		display := exec.CommandContext(t.Context(), prog, "open", id)
+		display.Env = []string{"BEAN_TEST_CLI=1", "BEAN_TOKEN=" + f.main, "BEAN_ADDR=" + f.addr}
+		rendered, err := display.Output()
+		if err != nil {
+			t.Fatalf("bean open %s failed after restart", id)
+		}
+		if got := domain.Hash(rendered); got != run.sha256 {
+			t.Fatalf("bean open %s: sha256 %s, want reviewed sha256 %s", id, got, run.sha256)
+		}
+		if !bytes.Equal(rendered, data) {
+			t.Fatalf("bean open %s: output differs from decoded delivery bytes", id)
+		}
+		t.Logf("after restart: bean open %s sha256=%s matches reviewed digest and decoded delivery bytes", id, run.sha256)
 	}
 	replay := f.call(f.main, "", "rework", "1", attemptA, hashA)
 	if replay["run_id"] != float64(next.Run) || replay["run_state"] != "queued" {
