@@ -201,11 +201,13 @@ func request(args []string) (string, string, any, error) {
 			return "POST", "/v1/threads/ledger/comments", map[string]string{"body": args[1]}, nil
 		}
 	case "native-sessions":
-		if len(args) == 1 {
+		switch {
+		case len(args) == 1:
 			return "GET", "/v1/threads/ledger/native-sessions", nil, nil
-		}
-		if len(args) == 2 {
-			return "GET", "/v1/threads/ledger/native-sessions/" + url.PathEscape(args[1]), nil, nil
+		case len(args) == 2 && domain.ValidNativeLaunchID(args[1]):
+			return "GET", "/v1/threads/ledger/native-sessions/" + args[1], nil, nil
+		default:
+			return "", "", nil, domain.Invalid
 		}
 	case "status":
 		if len(args) == 1 {

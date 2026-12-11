@@ -4,9 +4,11 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"reflect"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -140,7 +142,17 @@ func TestNativeSessionReceipts(t *testing.T) {
 	wrongID := "native-" + domain.Hash([]byte(t.Name()+"/unregistered"))
 	f.call(f.main, string(domain.Missing), "native-sessions", wrongID)
 	f.call(f.worker, string(domain.Denied), "native-sessions", id)
-	f.call(f.main, string(domain.Invalid), "native-sessions", "native-invalid")
+	prog, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"native-sessions", "native-invalid"}, {"native-sessions", id, "extra"}} {
+		rejected := exec.CommandContext(ctx, prog, args...)
+		rejected.Env = []string{"BEAN_TEST_CLI=1", "BEAN_ADDR=127.0.0.1:0", "BEAN_TOKEN=" + f.main}
+		if out, err := rejected.CombinedOutput(); err == nil || !strings.Contains(string(out), string(domain.Invalid)) {
+			t.Fatalf("invalid local lookup reached HTTP: %q (%v)", out, err)
+		}
+	}
 	var result domain.NativeSession
 	read := client.Client{Addr: f.addr, Token: f.main}
 	if err := read.Value(t.Context(), "GET", path+"/native-invalid", nil, &result); err != domain.Invalid {
