@@ -10,6 +10,7 @@ import (
 const (
 	MaxProjectMarkdownBytes   = 8192
 	MaxProjectMarkdownVersion = 2147483647
+	MaxProjectMarkdownSources = 16
 )
 
 var projectMarkdownAlias = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
@@ -66,6 +67,51 @@ func (v CuratedProjectMarkdown) Validate() error {
 		return err
 	}
 	return v.Source.Validate()
+}
+
+type ProjectMarkdownMultiCuration struct {
+	ProjectMarkdownSave
+	Sources []WorkNoteSelection `json:"sources"`
+}
+
+func (v ProjectMarkdownMultiCuration) Validate(alias string) error {
+	if err := v.ProjectMarkdownSave.Validate(alias); err != nil {
+		return err
+	}
+	return ValidateProjectMarkdownSources(v.Sources)
+}
+
+func ValidateProjectMarkdownSources(sources []WorkNoteSelection) error {
+	if len(sources) == 0 || len(sources) > MaxProjectMarkdownSources {
+		return Invalid
+	}
+	seen := make(map[int64]bool, len(sources))
+	for _, source := range sources {
+		if source.Validate() != nil || seen[source.ID] {
+			return Invalid
+		}
+		seen[source.ID] = true
+	}
+	return nil
+}
+
+type ProjectMarkdownLineage struct {
+	ProjectMarkdownReceipt
+	Sources []WorkNoteRef `json:"sources"`
+}
+
+func (v ProjectMarkdownLineage) Validate() error {
+	if v.ProjectMarkdownReceipt.Validate() != nil || len(v.Sources) == 0 || len(v.Sources) > MaxProjectMarkdownSources {
+		return Invalid
+	}
+	seen := make(map[int64]bool, len(v.Sources))
+	for _, source := range v.Sources {
+		if source.Validate() != nil || seen[source.ID] {
+			return Invalid
+		}
+		seen[source.ID] = true
+	}
+	return nil
 }
 
 type ProjectMarkdown struct {
