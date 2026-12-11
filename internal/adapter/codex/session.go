@@ -318,11 +318,12 @@ func (s *Session) receive(ctx context.Context) (packet, error) {
 func (s *Session) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	s.seq++
 	id := s.seq
-	if e := s.enc.Encode(map[string]any{"method": method, "id": id, "params": params}); e != nil {
-		return nil, e
-	}
+	err := s.enc.Encode(map[string]any{"method": method, "id": id, "params": params})
 	if s.metrics != nil {
-		s.metrics.requestSent(method)
+		s.metrics.finishRequest(method, err == nil)
+	}
+	if err != nil {
+		return nil, err
 	}
 	for {
 		p, e := s.receive(ctx)
@@ -365,9 +366,6 @@ func (s *Session) runTurn(ctx context.Context, text string, handle Handler, obse
 		defer func() { s.metrics.observe(measurement.report) }()
 	}
 	result, e := s.call(ctx, "turn/start", map[string]any{"threadId": s.ID, "input": []any{map[string]string{"type": "text", "text": text}}, "environments": []any{}})
-	if measurement != nil {
-		measurement.report.TurnStartRequestBytes = s.metrics.written - measurement.beforeBytes
-	}
 	if e != nil {
 		return "", e
 	}

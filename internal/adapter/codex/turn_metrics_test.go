@@ -149,3 +149,50 @@ func TestTurnMetricsReportOnlyBytesWrittenOnTransportFailure(t *testing.T) {
 		t.Fatalf("failed write should report its actual byte count with absent events: %+v", got)
 	}
 }
+
+type turnRequestMarshaler func() []byte
+
+func (m turnRequestMarshaler) MarshalJSON() ([]byte, error) { return m(), nil }
+
+func TestTurnMetricsStartAtTransportWrite(t *testing.T) {
+	var wire turnWire
+	s := &Session{ID: "thread", rx: make(chan packet, 3)}
+	s.setEncoder(&wire, func(TurnMetrics) {})
+	measurement := s.metrics.beginTurn("test")
+	const method = "item/agentMessage/delta"
+	params := json.RawMessage(`{"threadId":"thread","turnId":"turn","itemId":"message","delta":"text"}`)
+
+	request := turnRequestMarshaler(func() []byte {
+		if !measurement.started.IsZero() {
+			t.Fatal("turn transport clock started during JSON serialization")
+		}
+		s.rx <- packet{Method: method, Params: params, readAt: time.Now()}
+		return []byte(`{"threadId":"thread","input":[]}`)
+	})
+	wire.afterWrite = func() {
+		if measurement.started.IsZero() {
+			t.Fatal("turn transport clock had not started at the first write")
+		}
+		s.rx <- packet{Method: method, Params: params, readAt: time.Now().Add(time.Millisecond)}
+		s.rx <- packet{ID: json.RawMessage("1"), Result: json.RawMessage(`{"turn":{"id":"turn"}}`)}
+	}
+	if _, err := s.call(t.Context(), "turn/start", request); err != nil {
+		t.Fatal(err)
+	}
+	if measurement.started.IsZero() || measurement.report.TurnStartRequestBytes != int64(wire.Len()) {
+		t.Fatal("expected a transport timestamp and the bytes accepted by the writer")
+	}
+	if len(s.pending) != 2 {
+		t.Fatalf("pending deltas before acknowledgement: got %d, want 2", len(s.pending))
+	}
+	measurement.firstDelta(s.pending[0])
+	measurement.firstDelta(packet{Method: method, Params: params, readAt: measurement.started})
+	if measurement.report.TimeToFirstAgentDelta != nil {
+		t.Fatal("a delta without a positive transport latency set the measurement")
+	}
+	measurement.firstDelta(s.pending[1])
+	want := s.pending[1].readAt.Sub(measurement.started)
+	if got := measurement.report.TimeToFirstAgentDelta; got == nil || *got != want || want <= 0 {
+		t.Fatalf("pending delta after the write: got %v, want %v", got, want)
+	}
+}

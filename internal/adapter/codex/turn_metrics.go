@@ -8,17 +8,19 @@ import (
 )
 
 // TurnMetrics contains transport and App Server measurements for one attempted
-// turn. The request byte count includes any delimiter or partial write accepted
-// by the transport. The text count is the UTF-8 size of the input before JSON
-// escaping. Thread counts are complete RPC writes on this connection.
+// turn. The request byte count includes the JSONL newline when written and any
+// partial write accepted by the transport. The text count is the UTF-8 size of
+// the input before JSON escaping. Thread counts are complete RPC writes on this
+// connection.
 type TurnMetrics struct {
 	TurnStartRequestBytes int64
 	InputTextBytes        int
 	ThreadStarts          int
 	ThreadResumes         int
 
-	// TimeToFirstAgentDelta measures from the start of the request to receipt
-	// of the first matching nonempty agent delta. It is nil without a delta.
+	// TimeToFirstAgentDelta measures from the first transport write for
+	// turn/start to receipt of the first matching nonempty agent delta.
+	// It is nil when a positive latency could not be observed.
 	TimeToFirstAgentDelta *time.Duration
 	// TokenUsage is the latest valid matching snapshot received before completion.
 	TokenUsage *TokenUsageSnapshot
@@ -43,7 +45,7 @@ type TokenCounts struct {
 type sessionMetrics struct {
 	writer        io.Writer
 	observe       func(TurnMetrics)
-	written       int64
+	turnStart     *turnMeasurement
 	threadStarts  int
 	threadResumes int
 }
@@ -58,12 +60,22 @@ func (s *Session) setEncoder(w io.Writer, observe func(TurnMetrics)) {
 }
 
 func (s *sessionMetrics) Write(p []byte) (int, error) {
+	measurement := s.turnStart
+	if measurement != nil && measurement.started.IsZero() {
+		measurement.started = time.Now()
+	}
 	n, err := s.writer.Write(p)
-	s.written += int64(n)
+	if measurement != nil {
+		measurement.report.TurnStartRequestBytes += int64(n)
+	}
 	return n, err
 }
 
-func (s *sessionMetrics) requestSent(method string) {
+func (s *sessionMetrics) finishRequest(method string, sent bool) {
+	s.turnStart = nil
+	if !sent {
+		return
+	}
 	switch method {
 	case "thread/start":
 		s.threadStarts++
@@ -73,9 +85,8 @@ func (s *sessionMetrics) requestSent(method string) {
 }
 
 type turnMeasurement struct {
-	started     time.Time
-	beforeBytes int64
-	report      TurnMetrics
+	started time.Time
+	report  TurnMetrics
 }
 
 func (s *sessionMetrics) beginTurn(text string) *turnMeasurement {
@@ -90,14 +101,14 @@ func (s *sessionMetrics) beginTurn(text string) *turnMeasurement {
 			textBytes += utf8.RuneLen(r)
 		}
 	}
-	return &turnMeasurement{
-		started: time.Now(), beforeBytes: s.written,
+	s.turnStart = &turnMeasurement{
 		report: TurnMetrics{InputTextBytes: textBytes, ThreadStarts: s.threadStarts, ThreadResumes: s.threadResumes},
 	}
+	return s.turnStart
 }
 
 func (m *turnMeasurement) firstDelta(p packet) {
-	if m.report.TimeToFirstAgentDelta != nil || p.readAt.Before(m.started) || !utf8.Valid(p.Params) {
+	if m.report.TimeToFirstAgentDelta != nil || m.started.IsZero() || !p.readAt.After(m.started) || !utf8.Valid(p.Params) {
 		return
 	}
 	elapsed := p.readAt.Sub(m.started)
