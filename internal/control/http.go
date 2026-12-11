@@ -2,7 +2,6 @@ package control
 
 import (
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"io"
@@ -34,9 +33,12 @@ func New(s *postgres.Store, owner, main, worker string, host *project.Host) (htt
 		h.keys["worker"] = sha256.Sum256([]byte(worker))
 	}
 	mux := http.NewServeMux()
+	h.registerProjectMarkdown(mux)
 	mux.HandleFunc("POST /v1/plans/ledger/revisions", h.auth(201, h.draft))
 	mux.HandleFunc("GET /v1/plans/ledger/revisions/{rev}", h.auth(200, h.plan))
 	mux.HandleFunc("POST /v1/plans/ledger/revisions/{rev}/approve", h.auth(200, h.approve))
+	mux.HandleFunc("GET /v1/threads/ledger/main", h.auth(200, h.mainStatus))
+	mux.HandleFunc("POST /v1/threads/ledger/main", h.auth(200, h.handoff))
 	mux.HandleFunc("POST /v1/threads/ledger/comments", h.auth(201, h.comment))
 	mux.HandleFunc("GET /v1/threads/ledger", h.auth(200, h.status))
 	mux.HandleFunc("GET /v1/threads/ledger/comments", h.auth(200, h.comments))
@@ -80,16 +82,12 @@ func (h handler) auth(success int, fn action) http.HandlerFunc {
 }
 func (h handler) route(success int, worker bool, fn action) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		actor := ""
-		if ok {
-			sum := sha256.Sum256([]byte(token))
-			for name, key := range h.keys {
-				if subtle.ConstantTimeCompare(sum[:], key[:]) == 1 {
-					actor = name
-				}
-			}
+		actor, authed, authErr := h.authenticate(r)
+		if authErr != nil {
+			jsonReply(w, 500, map[string]string{"error": "internal_error"})
+			return
 		}
+		r = authed
 		if actor == "" {
 			jsonReply(w, 401, map[string]string{"error": "unauthenticated"})
 			return
