@@ -114,7 +114,7 @@ bean workspace use-model reviewer MODEL_ID
 ## 从方案到签收
 
 1. 在 Discussion 里输入需求，和主 Agent 确认范围。用 `/plan 描述` 让主 Agent 拟订任务。
-2. 在 Issues 选中工单后按 Enter，阅读这项任务原有的讨论。按 p 查看该工单的方案，核对固定提交、文件、执行角色、依赖与检查。q 返回上一层，m 回到项目主对话。回到 Discussion 输入 `/approve 方案SHA256`。两个无依赖且分别获准修改不同路径的任务可以并行。
+2. 在 Issues 选中工单后按 Enter 打开任务对话。按 Ctrl+G 浏览讨论，再按 `p` 查看固定提交、文件、执行角色、依赖与检查。`q` 返回上一层，`m` 回到项目主对话。打开 Inbox 的 `Review plan`，按 `a` 核对待批版本并按 `y` 批准。按 `n` 或 Esc 返回原详情。也可在 Discussion 使用 `/approve 方案SHA256`。两个无依赖且分别获准修改不同路径的任务可以并行。
 3. Inbox 顶部列出需要你处理的事项。选中 `Review plan` 可查看当前待批方案，`Check attempt` 可查看需要核对的尝试编号和原因，`Check integration` 可核对组合交付的问题，`Accept delivery` 可查看待签收版本的补丁和检查。按回车只打开详情。下方仍可查阅历次候选，等待上游依赖的任务可在 Issues 查看。退回理由保存在相应尝试，调度器在获准的返工次数内把原候选和核对意见送回工作角色。每个新候选都需要自己的审查。
 4. 所有任务经审查后，工作台组合候选并重跑项目检查。主 Agent 汇总结果。打开 Inbox 中的 `Accept delivery` 查看补丁和检查，按 `a` 核对签收目标，再按 `y` 确认。调整终端大小后，按 `a` 重新核对同一版本，再确认。终端太小时可放大，或按 `n` 回到原详情。交付版本变化时，重新从 Inbox 打开最新版本。也可在主对话使用 `/accept 任务号 交付SHA256`。
 
@@ -128,7 +128,7 @@ Codex 担任主 Agent 时，Discussion 在完整回复前显示原生文本增�
 
 打开工作台后新增的 Issue 评论，会在 Issues 列表和该 Issue 的只读讨论中显示 `[N new]`。看到最新评论底部后，该 Issue 的标记清除。
 
-形如 `/approve` 的文本在 Issue 里原样记录为评论，`@` 提及沿用评论规则。看到 `Message saved to issue #N` 表示消息已记入该 Issue 的工作台历史。审批仍由主对话的显式命令提交。
+形如 `/approve` 的文本在 Issue 里原样记录为评论，`@` 提及沿用评论规则。看到 `Message saved to issue #N` 表示消息已记入该 Issue 的工作台历史。审批可通过 Inbox 的方案确认或主对话的显式命令提交。
 
 也可以通过命令行操作同一工作区。
 
