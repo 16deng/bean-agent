@@ -88,6 +88,10 @@ bean workspace use-model reviewer MODEL_ID
 3. Inbox 顶部列出需要你处理的事项。选中 `Review plan` 可查看当前待批方案，`Check attempt` 可查看需要核对的尝试编号和原因，`Check integration` 可核对组合交付的问题，`Accept delivery` 可查看待签收版本的补丁和检查。按回车只打开详情。下方仍可查阅历次候选，等待上游依赖的任务可在 Issues 查看。退回理由保存在相应尝试，调度器在获准的返工次数内把原候选和核对意见送回工作角色。每个新候选都需要自己的审查。
 4. 所有任务经审查后，工作台组合候选并重跑项目检查。主 Agent 汇总结果。在 Inbox 查看组合补丁的摘要，确认后输入 `/accept 任务号 交付SHA256`。
 
+在主对话选中 `Talk to …` 后按 Enter 打开输入区。按 Enter 发送，Ctrl+J 换行，Ctrl+G 保存草稿并返回。方向键左右移动，Home 和 End 移到当前行首尾。终端支持括号粘贴时，多行代码整段进入同一草稿。需要执行 `/plan` 等命令时，单独提交一行。每条消息最多 8,192 个 UTF-8 字节。
+
+输入中的草稿定期保存在私有项目状态目录，正常返回或退出时再保存一次。重开主对话输入区即可恢复最后落盘的草稿。应用收到后会将消息写入讨论历史，再等待 Agent 的回应。若回应失败，工作台会提示消息已保存，历史中可查到这条消息。
+
 也可以通过命令行操作同一工作区。
 
 ```sh
@@ -122,6 +126,13 @@ bean workspace accept 1 DELIVERY_SHA256
 
 ```sh
 BEAN_TEST_WORKSPACE_BWRAP="$(command -v bwrap)" go test -count=1 -v ./internal/workspace
+```
+
+以下命令在 40 和 80 列的真实 PTY 复验中文与多行粘贴、断开后的草稿恢复、一次发送和终端属性恢复。Agent 响应由固定脚本提供。
+
+```sh
+go build -o /tmp/bean-discussion ./cmd/bean
+python3 scripts/test-discussion-composer.py /tmp/bean-discussion
 ```
 
 ### 跨 harness 协作复验

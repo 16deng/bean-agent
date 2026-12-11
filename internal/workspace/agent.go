@@ -65,7 +65,13 @@ func recentDiscussion(entries []Discussion) []Discussion {
 }
 
 func (s Store) discuss(ctx context.Context, message string, plan bool) (any, error) {
-	if strings.TrimSpace(message) == "" || len(message) > 8192 {
+	return s.discussMessage(ctx, message, plan, "")
+}
+
+var errDiscussionAlreadyReceived = errors.New("discussion message already saved")
+
+func (s Store) discussMessage(ctx context.Context, message string, plan bool, id string) (any, error) {
+	if strings.TrimSpace(message) == "" || len(message) > maxDiscussionBytes {
 		return nil, errors.New("enter a message of at most 8192 bytes")
 	}
 	unlock, err := lock(filepath.Join(s.Dir, "discussion.lock"), true)
@@ -74,7 +80,11 @@ func (s Store) discuss(ctx context.Context, message string, plan bool) (any, err
 	}
 	defer unlock()
 	if err = s.update(func(state *State) error {
+		if state.receivedDiscussion(id) {
+			return errDiscussionAlreadyReceived
+		}
 		state.addDiscussion("user", message, "")
+		state.Discussion[len(state.Discussion)-1].MessageID = id
 		return nil
 	}); err != nil {
 		return nil, err

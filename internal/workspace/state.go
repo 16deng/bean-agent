@@ -163,6 +163,18 @@ func (state *State) addDiscussion(role, value, session string) {
 	state.Discussion = append(state.Discussion, Discussion{Role: role, Text: value, At: time.Now().UTC(), Session: session})
 }
 
+func (state *State) receivedDiscussion(id string) bool {
+	if id == "" {
+		return false
+	}
+	for n := len(state.Discussion) - 1; n >= 0; n-- {
+		if state.Discussion[n].MessageID == id && state.Discussion[n].Role == "user" {
+			return true
+		}
+	}
+	return false
+}
+
 func (s Store) putPlan(prior *State, base string, proposal Proposal, planner string) (Issue, error) {
 	var result Issue
 	err := s.update(func(state *State) error {
