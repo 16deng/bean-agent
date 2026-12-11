@@ -156,7 +156,7 @@ esac
 	if state.Config.Agents["worker"].Model != "" || state.Issues[0].Plan.Config.Agents["worker"].Model != "fixture/first" {
 		t.Fatalf("current model or original draft was not preserved: %+v", state.Config.Agents["worker"])
 	}
-	jobs, err := store.claim(0)
+	jobs, err := store.claim(t.Context(), 0)
 	if err != nil || len(jobs) != 1 || jobs[0].issue.Digest != approved.Digest {
 		t.Fatalf("approved task not claimed: %v %v", jobs, err)
 	}

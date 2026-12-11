@@ -36,6 +36,20 @@ func initStore(ctx context.Context, repo, dir string, c Config) (Store, error) {
 			return Store{}, err
 		}
 	}
+	common, err := commonGitDir(ctx, root)
+	if err != nil {
+		return Store{}, err
+	}
+	id, err := projectID(common, true)
+	if err != nil {
+		return Store{}, err
+	}
+	if dir == "" {
+		dir, err = defaultProjectDir(root, id, true)
+		if err != nil {
+			return Store{}, err
+		}
+	}
 	dir, err = filepath.Abs(dir)
 	if err != nil {
 		return Store{}, err
@@ -45,15 +59,14 @@ func initStore(ctx context.Context, repo, dir string, c Config) (Store, error) {
 		return Store{}, err
 	}
 	dir = filepath.Join(parent, filepath.Base(dir))
-	relative, err := filepath.Rel(root, dir)
-	if err != nil || (relative != ".." && !strings.HasPrefix(relative, ".."+string(os.PathSeparator))) {
+	if !outsideRepository(root, dir) {
 		return Store{}, errors.New("choose a state directory outside the repository")
 	}
 	if err = os.Mkdir(dir, 0700); err != nil {
 		return Store{}, err
 	}
 	s := Store{Dir: dir}
-	if err = atomicJSON(dir, s.statePath(), State{Version: 1, Repository: root, Config: c}); err != nil {
+	if err = atomicJSON(dir, s.statePath(), State{Version: 1, Repository: root, ProjectID: id, Config: c}); err != nil {
 		return Store{}, err
 	}
 	return s, nil
@@ -225,6 +238,9 @@ func (s Store) approveDiscussionCommand(ctx context.Context, sha, id string) err
 		}
 		if issue.Phase != "draft" || digest(state.Config) != digest(issue.Plan.Config) {
 			return errors.New("draft or configuration changed; create a new draft")
+		}
+		if err := state.verifyExecutionProject(ctx); err != nil {
+			return err
 		}
 		base, err := head(ctx, state.Repository)
 		if err != nil {
