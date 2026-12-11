@@ -36,7 +36,8 @@ def painted_text(screen):
 
 
 @contextmanager
-def terminal(argv, env, columns, cwd, transcript=None, controls=None, controlling=False):
+def terminal(argv, env, columns, cwd, transcript=None, controls=None, controlling=False,
+             ready="\x1b[?2004h"):
     master, slave = pty.openpty()
 
     def resize(columns, rows):
@@ -106,7 +107,8 @@ def terminal(argv, env, columns, cwd, transcript=None, controls=None, controllin
         assert actual == original, f"terminal attributes differ: before={original!r}, after={actual!r}"
 
     try:
-        expect("\x1b[?2004h")
+        if ready is not None:
+            expect(ready)
         yield proc, expect, send, exit_normally
     finally:
         if proc.poll() is None:
