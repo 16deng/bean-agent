@@ -127,6 +127,10 @@ func publishIssueExport(h *Host, parent, name string, data []byte, syncDir func(
 		}
 	}()
 	f := os.NewFile(uintptr(n), "issue export stage")
+	if err = f.Chmod(0600); err != nil {
+		_ = f.Close()
+		return IssueExport{}, err
+	}
 	if _, err = f.Write(data); err == nil {
 		err = f.Sync()
 	}

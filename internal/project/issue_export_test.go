@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/16deng/bean-agent/internal/domain"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestIssueExportDirectorySyncRetry(t *testing.T) {
@@ -64,5 +66,33 @@ func TestIssueExportDirectorySyncRetry(t *testing.T) {
 	after, err := os.Stat(path)
 	if err != nil || !os.SameFile(before, after) {
 		t.Fatalf("retry replaced the archive: %v", err)
+	}
+}
+
+func TestIssueExportPrivateUnderStrictUmask(t *testing.T) {
+	parent := t.TempDir()
+	h, err := Open(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+
+	old := unix.Umask(0777)
+	defer unix.Umask(old)
+	data := []byte("deterministic synthetic archive")
+	first, err := publishIssueExport(h, parent, "archive.zip", data, h.root.Sync)
+	if err != nil || !first.DurabilityConfirmed {
+		t.Fatalf("archive publication: %+v, %v", first, err)
+	}
+	info, err := os.Stat(first.File)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0600 {
+		t.Fatalf("archive permissions = %o, want 600", info.Mode().Perm())
+	}
+	second, err := publishIssueExport(h, parent, "archive.zip", data, h.root.Sync)
+	if err != nil || second != first {
+		t.Fatalf("idempotent publication: %+v, %v", second, err)
 	}
 }
