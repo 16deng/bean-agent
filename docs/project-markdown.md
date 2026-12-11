@@ -42,7 +42,16 @@ bean knowledge source bounds 1 "$NOTE_SHA256"
 
 The owner can retrieve provenance for each curated version. The current main can retrieve provenance for exact versions already shared by owner-approved plans. `source` returns metadata. Use `work-note open` when an authorized reader needs the original work record. To give a worker the curated Markdown, select its published version in a plan and follow the existing approval path.
 
-Run `sh scripts/test-postgres.sh go test -race -count=1 -v -run '^TestCuratedProjectMarkdownProvenance$' ./cmd/bean` to exercise curation, same-byte versions, independent attempts, restart and the task read grant.
+To cite several work records in one curated version, pass one `ISSUE NOTE_ID WORK_SHA256` group per record. A version can cite up to 16 distinct work notes from the bound project. The receipt's `sources` list follows the order in the command. All source checks and the Markdown save use one transaction.
+
+```sh
+bean knowledge curate bounds 1 "$ISSUE_A" "$NOTE_A" "$SHA_A" "$ISSUE_B" "$NOTE_B" "$SHA_B" < combined.md
+bean knowledge sources bounds 2 "$NOTE_SHA256"
+```
+
+Use `sources` to read the full ordered list for any curated version. The `source` command and its receipt shape continue to serve versions with a single source.
+
+Run `sh scripts/test-postgres.sh go test -race -count=1 -v -run '^Test(CuratedProjectMarkdownProvenance|ProjectMarkdownMultipleSources)$' ./cmd/bean` to exercise curation, same-byte versions, independent attempts, restart and the task read grant.
 
 ## Use a saved version in a coding task
 
