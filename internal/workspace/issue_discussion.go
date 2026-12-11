@@ -27,6 +27,10 @@ func (v *issueDiscussionView) show(issue *Issue) (text string, offset int, headi
 		return fmt.Sprintf("SHA256 %s\n\n%s", issue.Digest, data), v.planAt,
 			fmt.Sprintf("#%d Plan", issue.Number), "↑↓ Scroll  q Discussion  m Main"
 	}
+	return issueDiscussionText(issue), v.historyAt, fmt.Sprintf("#%d Issue discussion", issue.Number), "i Write  ↑↓  p Plan  m Main  q Back"
+}
+
+func issueDiscussionText(issue *Issue) string {
 	var textBuilder strings.Builder
 	fmt.Fprintf(&textBuilder, "%s\n\n", issue.Plan.Goal)
 	if len(issue.Comments) == 0 {
@@ -41,5 +45,5 @@ func (v *issueDiscussionView) show(issue *Issue) (text string, offset int, headi
 		}
 		fmt.Fprintf(&textBuilder, "%s\n\n", note.Text)
 	}
-	return textBuilder.String(), v.historyAt, fmt.Sprintf("#%d Issue discussion", issue.Number), "i Write  ↑↓  p Plan  m Main  q Back"
+	return textBuilder.String()
 }
