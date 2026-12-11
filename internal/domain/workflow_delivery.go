@@ -1,7 +1,9 @@
 package domain
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"math"
 	"strings"
 	"time"
@@ -12,6 +14,43 @@ type WorkflowCheckResult struct {
 	Argv   []string `json:"argv"`
 	Exit   int      `json:"exit"`
 	Output string   `json:"output"`
+}
+
+func (c *WorkflowCheckResult) UnmarshalJSON(raw []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	token, err := dec.Token()
+	if err != nil || token != json.Delim('{') {
+		return Invalid
+	}
+	var argv []*string
+	var exit *int
+	var output *string
+	fields := map[string]any{"argv": &argv, "exit": &exit, "output": &output}
+	for dec.More() {
+		token, err := dec.Token()
+		name, ok := token.(string)
+		field, expected := fields[name]
+		if err != nil || !ok || !expected || dec.Decode(field) != nil {
+			return Invalid
+		}
+		delete(fields, name)
+	}
+	token, err = dec.Token()
+	if err != nil || token != json.Delim('}') || len(fields) != 0 || argv == nil || exit == nil || output == nil {
+		return Invalid
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return Invalid
+	}
+	result := WorkflowCheckResult{Argv: make([]string, len(argv)), Exit: *exit, Output: *output}
+	for i, arg := range argv {
+		if arg == nil {
+			return Invalid
+		}
+		result.Argv[i] = *arg
+	}
+	*c = result
+	return nil
 }
 
 type WorkflowDeliveryEvidence struct {
