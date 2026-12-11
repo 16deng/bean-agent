@@ -224,16 +224,40 @@ func (s Store) approve(ctx context.Context, sha string) error {
 	return s.approveDiscussionCommand(ctx, sha, "")
 }
 
+var (
+	errApprovalDigest   = errors.New("approval requires the current exact plan digest")
+	errApprovalRecorded = errors.New("the plan was already approved")
+)
+
 func (s Store) approveDiscussionCommand(ctx context.Context, sha, id string) error {
+	return s.recordPlanApproval(ctx, nil, sha, id)
+}
+
+func (s Store) recordPlanApproval(ctx context.Context, number *int, sha, id string) error {
+	if number != nil && *number < 1 {
+		return errApprovalDigest
+	}
 	return s.updateDiscussionCommand(id, func(state *State) error {
 		issue, err := state.current()
 		if err != nil {
+			if number != nil {
+				return errApprovalDigest
+			}
 			return err
 		}
+		if number != nil {
+			pinned, lookupErr := state.issue(*number)
+			if lookupErr != nil || issue != pinned {
+				return errApprovalDigest
+			}
+		}
 		if sha != issue.Digest || digest(issue.Plan) != sha {
-			return errors.New("approval requires the current exact plan digest")
+			return errApprovalDigest
 		}
 		if issue.Approved && issue.Phase != "closed" {
+			if number != nil {
+				return errApprovalRecorded
+			}
 			return nil
 		}
 		if issue.Phase != "draft" || digest(state.Config) != digest(issue.Plan.Config) {
