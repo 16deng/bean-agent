@@ -75,7 +75,7 @@ type queryer interface {
 func readPlan(ctx context.Context, q queryer, rev int) (domain.Plan, error) {
 	var p domain.Plan
 	err := q.QueryRow(ctx, `SELECT r.revision,r.digest,r.title,r.acceptor,r.output_path,r.approved_by,r.approved_at,
-  COALESCE(t.active=r.revision,false),r.source_path,r.operation,r.goal,r.suite_digest,r.knowledge_digest,r.knowledge_text FROM bean_task_specs r CROSS JOIN bean_thread t WHERE r.revision=$1`, rev).Scan(&p.Revision, &p.Digest, &p.Spec.Title, &p.Spec.Acceptor, &p.Spec.Output, &p.ApprovedBy, &p.ApprovedAt, &p.Active, &p.Spec.Path, &p.Spec.Operation, &p.Spec.Goal, &p.Spec.Suite, &p.Spec.KnowledgeHash, &p.KnowledgeText)
+  COALESCE(t.active=r.revision,false),r.source_path,r.operation,r.goal,r.suite_digest,r.knowledge_digest,r.knowledge_text,r.reviewer FROM bean_review_specs r CROSS JOIN bean_thread t WHERE r.revision=$1`, rev).Scan(&p.Revision, &p.Digest, &p.Spec.Title, &p.Spec.Acceptor, &p.Spec.Output, &p.ApprovedBy, &p.ApprovedAt, &p.Active, &p.Spec.Path, &p.Spec.Operation, &p.Spec.Goal, &p.Spec.Suite, &p.Spec.KnowledgeHash, &p.KnowledgeText, &p.Spec.Reviewer)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = domain.Missing
 	}
@@ -95,7 +95,7 @@ func (s *Store) Draft(ctx context.Context, actor string, draft domain.DraftInput
 			return e
 		}
 		spec := draft.Spec
-		if _, e := tx.Exec(ctx, "INSERT INTO bean_task_specs(revision,title,acceptor,digest,output_path,source_path,operation,goal,suite_digest,knowledge_digest,knowledge_text) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)", rev, spec.Title, spec.Acceptor, spec.Digest(), spec.Output, spec.Path, spec.Operation, spec.Goal, spec.Suite, spec.KnowledgeHash, string(draft.KnowledgeBytes)); e != nil {
+		if _, e := tx.Exec(ctx, "INSERT INTO bean_review_specs(revision,title,acceptor,digest,output_path,source_path,operation,goal,suite_digest,knowledge_digest,knowledge_text,reviewer) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)", rev, spec.Title, spec.Acceptor, spec.Digest(), spec.Output, spec.Path, spec.Operation, spec.Goal, spec.Suite, spec.KnowledgeHash, string(draft.KnowledgeBytes), spec.Reviewer); e != nil {
 			return e
 		}
 		if _, e := tx.Exec(ctx, "INSERT INTO bean_events(kind,revision,actor) VALUES('drafted',$1,$2)", rev, actor); e != nil {
@@ -131,7 +131,7 @@ func (s *Store) Approve(ctx context.Context, actor string, sel domain.Selection)
 		if p.Revision != latest || p.ApprovedBy != nil {
 			return domain.Stale
 		}
-		if _, e = tx.Exec(ctx, "UPDATE bean_task_specs SET approved_by=$1,approved_at=now() WHERE revision=$2", actor, p.Revision); e != nil {
+		if _, e = tx.Exec(ctx, "UPDATE bean_review_specs SET approved_by=$1,approved_at=now() WHERE revision=$2", actor, p.Revision); e != nil {
 			return e
 		}
 		if _, e = tx.Exec(ctx, "UPDATE bean_thread SET active=$1", p.Revision); e != nil {
