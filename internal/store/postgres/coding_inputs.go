@@ -19,7 +19,7 @@ func (s *Store) ClaimedCodingInputs(ctx context.Context, run int, attempt string
 	var sourceHash, suiteHash string
 	var source []byte
 	err := s.Pool.QueryRow(ctx, `SELECT r.input_digest, p.suite_digest, CASE WHEN $6 THEN r.input_body END
-		FROM bean_runs r JOIN bean_task_specs p ON p.revision=r.revision
+		FROM bean_runs r JOIN bean_review_specs p ON p.revision=r.revision
 		JOIN bean_thread t ON t.active=p.revision AND t.id=$3
 		WHERE r.id=$1 AND r.attempt_id=$2 AND r.state='preparing' AND p.approved_by='owner'
 		AND p.approved_at IS NOT NULL AND p.operation=$4 AND p.source_path=$5`,

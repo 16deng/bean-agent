@@ -14,3 +14,30 @@ bean knowledge save notes 1 < revised-notes.md
 Keep each save receipt as evidence and as the selector for that immutable version. Use expected version `0` only for a new name. A stale save exits nonzero with `stale_revision` on stderr, even when it repeats the exact bytes of a successful save. If a response was lost, the intended version is the original expected version plus one; verify that version with the SHA-256 of the original input rather than blindly advancing the expected version. A digest or version that does not select a saved document returns `not_found`. Main and worker cannot read or save these documents. CLI errors exit nonzero without a success receipt or unverified document bytes.
 
 Run `sh scripts/test-postgres.sh go test -race -count=1 -v -run TestProjectMarkdown ./cmd/bean` to verify exact versions, restart, concurrent saves, and isolation. The fixture uses separate PostgreSQL schemas, project roots, and local service processes.
+
+## Use a saved version in a coding task
+
+As the owner, list the versions of a named note, inspect the desired bytes with `knowledge read`, and select its receipt when drafting. Saving a later version leaves the earlier draft, approval, and running task pinned to the selected bytes.
+
+```sh
+bean knowledge history notes
+bean knowledge read notes 1 "$NOTE_SHA"
+bean draft-code main --knowledge-version notes 1 "$NOTE_SHA"
+bean show "$REV"
+bean approve "$REV" "$PLAN_SHA"
+```
+
+Use the note digest from the history entry as `NOTE_SHA`. The draft returns the new `revision` and plan `sha256` for `REV` and `PLAN_SHA`. Add `--review-owner` after the note digest for a plan with main acceptance and owner review. A draft makes its selected note visible to the coordinator of this discussion. An owner approval is still required before dispatch.
+
+`knowledge_source` on the plan, delivery inspection, and claim identifies the project Markdown alias, version, and byte digest. The approval selects the plan revision and its existing scope digest, which includes the note's content digest. The worker sees the source reference and reads content through the running attempt's budgeted knowledge tool. Replacing the active approval retires the old attempt's read grant. Use `knowledge-open REV NOTE_SHA` as owner or main to reopen an approved historical snapshot. Existing inline notes retain their previous scope digests and have no project Markdown source.
+
+The owner can select any exact version saved in this bound project. The main coordinator can explicitly reuse an exact source already shared through an owner-approved plan. Another alias or version requires its own selection, even if it contains the same bytes. The knowledge library and its history are available only to the owner.
+
+| HTTP request | Result |
+|---|---|
+| `GET /v1/threads/ledger/project-markdown/notes/history` | Owner receives `versions` containing up to 32 receipts, newest first. An empty history returns an empty array. If `next_before` is present, pass it as `?before=N` or run `bean knowledge history notes N`. |
+| `POST /v1/threads/ledger/project-markdown/notes/1/SHA/draft` with `{"acceptor":"main"}` | Creates a draft and records its source in one transaction. The optional `reviewer` value is `owner`. A successful call returns HTTP 201. Each successful POST creates a revision. After a lost reply, check the existing draft before resubmitting. |
+
+For an owner, an unknown version or mismatched digest returns `not_found`. A main request for an unshared selection, a worker request, or a mismatched project binding returns `scope_denied`. A missing project host returns `execution_unavailable`. Markdown that contains control characters disallowed in a task note returns `invalid_request`; failed requests leave the plan version unchanged.
+
+Run `sh scripts/test-postgres.sh go test -count=1 -v -run 'TestProjectMemory|TestColdRestoreFixture' ./cmd/bean` for the T15 project-note workflow, attempt isolation, and cold restore on the original bound project root. [AW development acceptance matrix](references/aw-v1.3/aw-v1-development.md)

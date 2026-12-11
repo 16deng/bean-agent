@@ -48,6 +48,14 @@ type ProjectMarkdown struct {
 	Content []byte `json:"content"`
 }
 
+const ProjectMarkdownPageSize = 32
+
+// NextBefore is the exclusive version cursor for the next, older page.
+type ProjectMarkdownHistory struct {
+	Versions   []ProjectMarkdownReceipt `json:"versions"`
+	NextBefore int                      `json:"next_before,omitempty"`
+}
+
 func (v ProjectMarkdown) Validate() error {
 	if v.ProjectMarkdownReceipt.Validate() != nil || !validProjectMarkdown(v.Content, v.Digest) {
 		return Invalid

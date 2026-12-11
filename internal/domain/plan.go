@@ -83,13 +83,14 @@ func ValidDigest(s string) bool {
 }
 
 type Plan struct {
-	Revision      int        `json:"revision"`
-	Digest        string     `json:"sha256"`
-	Spec          Spec       `json:"spec"`
-	ApprovedBy    *string    `json:"approved_by"`
-	ApprovedAt    *time.Time `json:"approved_at"`
-	Active        bool       `json:"active"`
-	KnowledgeText string     `json:"knowledge_text,omitempty"`
+	Revision        int                     `json:"revision"`
+	Digest          string                  `json:"sha256"`
+	Spec            Spec                    `json:"spec"`
+	ApprovedBy      *string                 `json:"approved_by"`
+	ApprovedAt      *time.Time              `json:"approved_at"`
+	Active          bool                    `json:"active"`
+	KnowledgeText   string                  `json:"knowledge_text,omitempty"`
+	KnowledgeSource *ProjectMarkdownReceipt `json:"knowledge_source,omitempty"`
 }
 type Selection struct {
 	Revision int    `json:"revision"`

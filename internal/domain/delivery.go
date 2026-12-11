@@ -51,11 +51,12 @@ type Delivery struct {
 	AcceptedHash  string         `json:"accepted_sha256,omitempty"`
 }
 type Work struct {
-	Attempt   string `json:"attempt_id,omitempty"`
-	Run       int    `json:"run_id"`
-	Spec      Spec   `json:"spec"`
-	Input     []byte `json:"input"`
-	InputHash string `json:"input_sha256"`
+	KnowledgeSource *ProjectMarkdownReceipt `json:"knowledge_source,omitempty"`
+	Attempt         string                  `json:"attempt_id,omitempty"`
+	Run             int                     `json:"run_id"`
+	Spec            Spec                    `json:"spec"`
+	Input           []byte                  `json:"input"`
+	InputHash       string                  `json:"input_sha256"`
 }
 type ResultReceipt struct {
 	Run     int    `json:"run_id"`
@@ -71,9 +72,10 @@ type WriteReceipt struct {
 }
 type Inspection struct {
 	Delivery
-	RetryChecks []RetryCheck `json:"retry_checks,omitempty"`
-	Spec        Spec         `json:"spec"`
-	Input       []byte       `json:"input"`
-	Candidate   []byte       `json:"candidate,omitempty"`
-	File        []byte       `json:"actual_file,omitempty"`
+	KnowledgeSource *ProjectMarkdownReceipt `json:"knowledge_source,omitempty"`
+	RetryChecks     []RetryCheck            `json:"retry_checks,omitempty"`
+	Spec            Spec                    `json:"spec"`
+	Input           []byte                  `json:"input"`
+	Candidate       []byte                  `json:"candidate,omitempty"`
+	File            []byte                  `json:"actual_file,omitempty"`
 }
