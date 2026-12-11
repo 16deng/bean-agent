@@ -117,6 +117,14 @@ def check_messages(frontend, env, repo, state, second_digest):
         expect("> " + bodies[2][:25])
         send(b"\x1b[D")
         await_json(issue_files[2], lambda value: value["text"] == bodies[2] and value["cursor"] == cursors[2])
+        draft_before_menu = issue_files[2].read_bytes()
+        send(b"\x10")
+        expect("Go to")
+        expect("Esc Back")
+        send(b"\x1b")
+        expect("> " + bodies[2][:25])
+        expect(f"\x1b[18;{3 + cursors[2] % 37}H", visible=("Ctrl+P Menu",))
+        assert issue_files[2].read_bytes() == draft_before_menu
         with terminal(frontend, env, 40, repo) as (_, other_expect, other_send, other_leave):
             other_expect("Talk to lead")
             open_issue(other_expect, other_send, 2)

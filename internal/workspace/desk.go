@@ -21,6 +21,15 @@ import (
 
 var sections = []string{"Discussion", "Issues", "Agents", "Inbox", "Knowledge", "Terminal"}
 
+var deskMenu = []struct {
+	label string
+	page  int
+}{
+	{label: "Main conversation", page: 0},
+	{label: "Issues", page: 1},
+	{label: "Inbox", page: 3},
+}
+
 const discussionReplyPendingNotice = "Wait for the current reply before sending."
 
 type row struct {
@@ -69,7 +78,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 	key := make(chan reading, 1)
 	keys := func() {
 		go func() {
-			event, err := readDeskKey(inputReader)
+			event, err := readDeskKey(inputReader, fd)
 			key <- reading{event, err}
 		}()
 	}
@@ -90,6 +99,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 	}()
 	keys()
 	page, selected, offset := 0, 0, 0
+	menuSelection, menuNotice := -1, ""
 	var display deskRenderer
 	var mainHistory discussionHistoryView
 	requireDeliveryReview := func() {
@@ -111,6 +121,14 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 			notice = err.Error()
 		}
 		refreshState = true
+	}
+	closeComposer := func() error {
+		if err := composer.checkpoint(); err != nil {
+			return err
+		}
+		composer.unlock()
+		composer = nil
+		return nil
 	}
 	openComposer(0)
 	for {
@@ -177,7 +195,14 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 		}
 		var screen, viewDetail string
 		var confirmationAction rune
-		if composer != nil && composer.issue != 0 {
+		if menuSelection >= 0 {
+			items := make([]row, len(deskMenu))
+			for n, option := range deskMenu {
+				items[n].label = option.label
+			}
+			screen = renderDeskPage(state, issue, items, columns, height, page, menuSelection, 0, "", menuNotice,
+				"Go to", "↑↓ Select  Enter Open  Esc Back", nil)
+		} else if composer != nil && composer.issue != 0 {
 			opened, _ := state.issue(composer.issue)
 			screen = composer.renderIssue(opened, columns, height, displayNotice)
 		} else if composer != nil {
@@ -265,6 +290,46 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 			if event.err != nil {
 				return event.err
 			}
+			if event.key.value == '\x10' && (acceptance == nil || acceptance.command == "") {
+				if menuSelection < 0 {
+					menuSelection = 0
+				} else {
+					menuSelection = -1
+				}
+				menuNotice = ""
+				keys()
+				continue
+			}
+			if menuSelection >= 0 {
+				switch event.key.value {
+				case '\x1b':
+					menuSelection = -1
+				case deskUp:
+					menuSelection = max(0, menuSelection-1)
+				case deskDown:
+					menuSelection = min(len(deskMenu)-1, menuSelection+1)
+				case '\r', '\n':
+					destination := deskMenu[menuSelection].page
+					if destination == 0 && composer != nil && composer.issue == 0 {
+						menuSelection = -1
+						break
+					}
+					if composer != nil {
+						if err := closeComposer(); err != nil {
+							menuNotice = err.Error()
+							break
+						}
+					}
+					discussion, acceptance = nil, nil
+					page, selected, offset, detail, notice = destination, 0, 0, "", ""
+					menuSelection = -1
+					if page == 0 {
+						openComposer(0)
+					}
+				}
+				keys()
+				continue
+			}
 			if composer != nil {
 				switch event.key.value {
 				case '\x07', '\t':
@@ -272,11 +337,10 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 						notice = composer.edit(event.key)
 						break
 					}
-					if err := composer.checkpoint(); err != nil {
+					if err := closeComposer(); err != nil {
 						notice = err.Error()
 					} else {
-						composer.unlock()
-						composer, notice = nil, ""
+						notice = ""
 						if event.key.value == '\t' {
 							page, selected, detail, offset = 1, 0, "", 0
 						}
