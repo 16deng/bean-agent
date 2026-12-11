@@ -13,6 +13,7 @@ func (h handler) registerProjectMarkdown(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/threads/ledger/project-markdown/{alias}", h.auth(201, h.saveProjectMarkdown))
 	mux.HandleFunc("POST /v1/threads/ledger/project-markdown/{alias}/curate", h.auth(201, h.curateProjectMarkdown))
 	mux.HandleFunc("POST /v1/threads/ledger/project-markdown/{alias}/curate-many", h.auth(201, h.curateProjectMarkdownMany))
+	mux.HandleFunc("POST /v1/threads/ledger/project-markdown/curation/prepare", h.auth(200, h.prepareProjectMarkdown))
 	mux.HandleFunc("GET /v1/threads/ledger/project-markdown/{alias}/{version}/{sha}", h.auth(200, h.readProjectMarkdown))
 	mux.HandleFunc("GET /v1/threads/ledger/project-markdown/{alias}/{version}/{sha}/source", h.auth(200, h.projectMarkdownProvenance))
 	mux.HandleFunc("GET /v1/threads/ledger/project-markdown/{alias}/{version}/{sha}/sources", h.auth(200, h.projectMarkdownSources))
@@ -99,6 +100,14 @@ func (h handler) curateProjectMarkdownMany(w http.ResponseWriter, r *http.Reques
 		return nil, err
 	}
 	return h.store.CurateProjectMarkdownMany(r.Context(), actor, h.host, r.PathValue("alias"), req)
+}
+
+func (h handler) prepareProjectMarkdown(w http.ResponseWriter, r *http.Request, actor string) (any, error) {
+	var req domain.ProjectMarkdownPreparation
+	if err := input(w, r, &req); err != nil {
+		return nil, err
+	}
+	return h.store.PrepareProjectMarkdown(r.Context(), actor, h.host, req)
 }
 
 func (h handler) projectMarkdownProvenance(_ http.ResponseWriter, r *http.Request, actor string) (any, error) {

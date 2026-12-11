@@ -76,7 +76,7 @@ sh scripts/try-coding.sh
 | --- | --- |
 | 核对一份方案能改什么 | [批准方案](docs/ba-01.md) |
 | 把某一版项目笔记选入任务，隔天核对原文 | [项目笔记版本](docs/project-markdown.md#use-a-saved-version-in-a-coding-task) · [工作机会话的读取预算](docs/knowledge.md) |
-| 把工作记录整理成可追溯的项目笔记 | [工作记录来源](docs/project-markdown.md#publish-a-note-from-a-work-record) |
+| 把工作记录整理成可追溯的项目笔记 | [生成整理稿](docs/project-markdown.md#prepare-a-markdown-draft) · [发布并保留来源](docs/project-markdown.md#publish-a-note-from-a-work-record) |
 | 回到原讨论看待签文件 | [待签工作台](docs/pending-desk.md) |
 | 核对本次派工的输入与实际写回文件 | [交付差异](docs/ba-delivery-diff.md) |
 | 从保存的事件序号续读原讨论 | [讨论事件](docs/discussion-events.md) |

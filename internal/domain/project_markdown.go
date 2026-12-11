@@ -101,11 +101,18 @@ type ProjectMarkdownLineage struct {
 }
 
 func (v ProjectMarkdownLineage) Validate() error {
-	if v.ProjectMarkdownReceipt.Validate() != nil || len(v.Sources) == 0 || len(v.Sources) > MaxProjectMarkdownSources {
+	if err := v.ProjectMarkdownReceipt.Validate(); err != nil {
+		return err
+	}
+	return validateProjectMarkdownWorkRefs(v.Sources)
+}
+
+func validateProjectMarkdownWorkRefs(sources []WorkNoteRef) error {
+	if len(sources) == 0 || len(sources) > MaxProjectMarkdownSources {
 		return Invalid
 	}
-	seen := make(map[int64]bool, len(v.Sources))
-	for _, source := range v.Sources {
+	seen := make(map[int64]bool, len(sources))
+	for _, source := range sources {
 		if source.Validate() != nil || seen[source.ID] {
 			return Invalid
 		}
