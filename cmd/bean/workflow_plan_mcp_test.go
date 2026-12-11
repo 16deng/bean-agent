@@ -4,8 +4,14 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/16deng/bean-agent/internal/client"
@@ -122,13 +128,70 @@ func TestMCPWorkflowDraftPlan(t *testing.T) {
 	if err != nil || read.Digest != digest || read.Status != "draft" {
 		t.Fatalf("stored draft readback: %+v (%v)", read, err)
 	}
+	t.Run("lost reply after commit does not redraft", func(t *testing.T) {
+		const lossID = "proj_mcp_plan_loss"
+		ctx := t.Context()
+		if _, err := owner.RegisterProject(ctx, domain.ProjectRegistration{
+			ProjectID: lossID, InitialCommit: base, Name: "Lost draft reply fixture",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		dest := &url.URL{Scheme: "http", Host: f.addr}
+		proxy := httputil.NewSingleHostReverseProxy(dest)
+		drop := errors.New("test discarded committed draft response")
+		var requests atomic.Int32
+		var discarded atomic.Bool
+		// The real control endpoint returns Created only after its transaction commits.
+		// Drop that response before the stdio client receives any HTTP headers.
+		proxy.ModifyResponse = func(res *http.Response) error {
+			if res.StatusCode == http.StatusCreated && discarded.CompareAndSwap(false, true) {
+				return drop
+			}
+			return nil
+		}
+		proxy.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, err error) {
+			if errors.Is(err, drop) {
+				panic(http.ErrAbortHandler)
+			}
+			http.Error(w, "test proxy failed", http.StatusBadGateway)
+		}
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			if r.Method != http.MethodPost || r.URL.Path != "/v2/projects/"+lossID+"/plans" {
+				http.Error(w, "unexpected test request", http.StatusBadRequest)
+				return
+			}
+			proxy.ServeHTTP(w, r)
+		}))
+		defer server.Close()
+		replies := runMCP(t, server.Listener.Addr().String(), f.main, mcpInitialize, draftCall(lossID, spec))
+		if len(replies) != 2 || string(replies[1].ID) != "2" {
+			t.Fatalf("unexpected reply frames for the draft request: %+v", replies)
+		}
+		replies[1].check(t, "no_reply")
+		if requests.Load() != 1 || !discarded.Load() {
+			t.Fatalf("expected one POST and a discarded committed response, got %d (discarded=%t)", requests.Load(), discarded.Load())
+		}
+		read, err := owner.WorkflowPlan(ctx, lossID, 1)
+		if err != nil || read.ProjectID != lossID || read.Revision != 1 || read.Digest != digest ||
+			read.Status != "draft" || read.CreatedBy != "main" || read.ApprovedAt != nil || read.ApprovedBy != nil {
+			t.Fatalf("owner could not recover the exact unapproved draft: %+v (%v)", read, err)
+		}
+		requireOnlyWorkflowDraft(t, f.dsn, lossID)
+	})
 	if _, err := owner.Call(ctx, "POST", "/v1/threads/ledger/main", domain.MainHandoff{
 		ExpectedEpoch: 1, Name: "new-fixture-main", Digest: domain.Hash([]byte("new-fixture-main-credential-9284")),
 	}); err != nil {
 		t.Fatal(err)
 	}
 	runMCP(t, f.addr, f.main, mcpInitialize, draftCall(id, spec))[1].check(t, "unauthenticated")
-	conn, err := pgx.Connect(ctx, f.dsn)
+	requireOnlyWorkflowDraft(t, f.dsn, id)
+}
+
+func requireOnlyWorkflowDraft(t *testing.T, dsn, id string) {
+	t.Helper()
+	ctx := t.Context()
+	conn, err := pgx.Connect(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
