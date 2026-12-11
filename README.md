@@ -4,6 +4,8 @@ bean agent 是面向个人的终端 Agent 工作台。第一个试用目标是�
 
 [交付目标与逐项验收](docs/delivery-goals.md)说明各项边界和通过条件。下面的三份操作说明分别记录方案批准、固定程序交付和真实编程委托的证据。
 
+服务启动时会核对已登记的 SQL 文件。遇到同名文件发生变化时，参见[数据库迁移摘要与升级说明](docs/migration-digests.md)。
+
 以下五份 aw v1.3 设计草案保留了原始名称和内容，供 bean agent 设计时参考。
 
 - [产品需求](docs/references/aw-v1.3/aw-v1-product.md)
