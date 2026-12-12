@@ -140,7 +140,11 @@ def check_messages(frontend, env, repo, state, second_digest):
         replacement.chmod(0o600)
         replacement.replace(ledger)
 
-    with terminal(frontend, env, 40, repo) as (proc, expect, send, _):
+    # Run bare bean from the Git checkout with the fixture's private state.
+    project_env = {**env, "BEAN_WORKSPACE": str(state)}
+    issues_menu = b"\x10\x1b[B\r"
+    second_caret = f"\x1b[18;{3 + cursors[2] % 37}H"
+    with terminal([frontend[0]], project_env, 40, repo) as (proc, expect, send, _):
         expect("Talk to lead")
         open_issue(expect, send, 2)
         expect("#2 Issue message")
@@ -172,7 +176,7 @@ def check_messages(frontend, env, repo, state, second_digest):
         expect("Esc Back")
         send(b"\x1b")
         expect("> " + bodies[2][:25])
-        expect(f"\x1b[18;{3 + cursors[2] % 37}H", visible=("Ctrl+P Menu",))
+        expect(second_caret, visible=("Ctrl+P Menu",))
         assert issue_files[2].read_bytes() == draft_before_menu
         with terminal(frontend, env, 40, repo) as (_, other_expect, other_send, other_leave):
             other_expect("Talk to lead")
@@ -188,8 +192,18 @@ def check_messages(frontend, env, repo, state, second_digest):
         send(b"\x1b[B\x1b[B\r")
         expect("#1 Issue message")
         expect("\x1b[18;3H", visible=(histories[1], "\n> \n"), hidden=(histories[2], bodies[2][:25]))
-        send("pmq")
-        expect("> pmq")
+        # Block the first checkpoint before typing, including any timed save.
+        issue_files[1].mkdir()
+        try:
+            send("pmq")
+            expect("> pmq")
+            send(issues_menu)
+            expect("› Issues")
+            expect("save discussion draft", visible=("Go to", "› Issues"))
+            send(b"\x1b")
+            expect("\x1b[18;6H", visible=("#1 Issue message", "> pmq"))
+        finally:
+            issue_files[1].rmdir()
         before_indent, after_indent = bodies[1].removeprefix("pmq").split("\t", 1)
         paste(send, before_indent)
         send(b"\t")
@@ -198,6 +212,15 @@ def check_messages(frontend, env, repo, state, second_digest):
         send(b"\x1b[D" * 3)
         expect("\x1b[18;7H")
         await_json(issue_files[1], lambda value: value["text"] == bodies[1] and value["cursor"] == cursors[1])
+        send(issues_menu)
+        expect("#1  draft", visible=("› ◉ #1  draft",), hidden=("› ◉ #2  draft",))
+        send(b"\x1b[A\x1b[A\r")
+        expect(second_caret, visible=("#2 Issue message", "> " + bodies[2][:25]), hidden=(first_tail,))
+        send(issues_menu)
+        expect("#2  draft", visible=("› ◉ #2  draft",), hidden=("› ◉ #1  draft",))
+        send(b"\x1b[B\x1b[B\r")
+        expect("\x1b[18;7H", visible=("#1 Issue message", "> " + first_tail), hidden=(bodies[2][:25],))
+        assert issue_files[2].read_bytes() == draft_before_menu
         proc.kill()
         proc.wait(timeout=8)
     assert ledger.read_bytes() == original_bytes
@@ -312,6 +335,7 @@ def check_messages(frontend, env, repo, state, second_digest):
     print(json.dumps({"issue_message_columns": [80, 40], "issue_messages": [1, 2],
                       "terminal_sizes": [[columns, height] for columns, height, _, _ in sizes],
                       "focused_on_entry": True, "focused_after_send": True, "per_issue_cursors_restored": True,
+                      "issues_menu_return": [1, 2, 1], "failed_switch_kept_draft": True,
                       "locked_issue_history_visible": True, "failed_send_kept_draft": True,
                       "missing_issue_refused": True, "long_history_key_ms": history_key_ms,
                       "drafts_isolated": True, "command_literal": True, "main_draft_preserved": True,

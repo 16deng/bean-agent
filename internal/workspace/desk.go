@@ -103,6 +103,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 	}()
 	keys()
 	page, selected, offset := 0, 0, 0
+	var selectIssueOnReturn int
 	menuSelection, menuNotice := -1, ""
 	menuWide := false
 	conversationsHidden := false
@@ -180,6 +181,16 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 				items = inboxItems
 			} else {
 				items = s.rows(state, issue, page)
+			}
+			// The composer has no list rows. Resolve the issue once on the refreshed list.
+			if selectIssueOnReturn != 0 {
+				for index, item := range items {
+					if item.issueNumber == selectIssueOnReturn {
+						selected = index
+						break
+					}
+				}
+				selectIssueOnReturn = 0
 			}
 			if selected >= len(items) && len(items) != 0 {
 				selected = len(items) - 1
@@ -345,6 +356,9 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 							break
 						}
 					}
+					if destination == 1 && discussion != nil {
+						selectIssueOnReturn = discussion.number
+					}
 					discussion, confirmation = nil, nil
 					page, selected, offset, detail, notice = destination, 0, 0, deskDetail{}, ""
 					menuSelection = -1
@@ -427,12 +441,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 					if discussion.plan {
 						discussion.plan = false
 					} else {
-						for index, item := range items {
-							if item.issueNumber == discussion.number {
-								selected = index
-								break
-							}
-						}
+						selectIssueOnReturn = discussion.number
 						discussion = nil
 						notice = ""
 					}
