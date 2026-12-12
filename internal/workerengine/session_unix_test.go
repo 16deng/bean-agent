@@ -79,7 +79,10 @@ func TestLoadSession(t *testing.T) {
 		t.Fatal("could not link fixture directory")
 	}
 	check(link, false)
+	check(link+"/", false)
 	check(link+"/.", false)
+	check(state+"/../linked-worker//././", false)
+	check(parent+"/missing/../worker", false)
 	for _, contents := range [][]byte{
 		append(bytes.Clone(raw[:len(raw)-1]), `,"ticket":"duplicate"}`...),
 		append(bytes.Clone(raw), " {}"...),
