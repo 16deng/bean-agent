@@ -56,6 +56,7 @@ func validateWorkflowExecutionRequest(ticket, projectID string, request domain.W
 
 type lockedWorkflowExecution struct {
 	receipt      domain.WorkflowStartReceipt
+	plan         domain.WorkflowPlan
 	issue        domain.WorkflowIssueSpec
 	pins         []domain.WorkflowUpstreamDelivery
 	issueStatus  string
@@ -126,6 +127,6 @@ func lockWorkflowExecution(ctx context.Context, tx pgx.Tx, ticket, projectID str
 		ProjectID: projectID, PlanRevision: request.Revision, PlanDigest: request.Digest, IssueID: issueID,
 		RunID: request.RunID, Attempt: request.Attempt, Harness: request.Harness, BaseCommit: request.BaseCommit, Status: "running",
 	}
-	execution.issue, execution.pins = frozen, pins
+	execution.plan, execution.issue, execution.pins = plan, frozen, pins
 	return execution, nil
 }
