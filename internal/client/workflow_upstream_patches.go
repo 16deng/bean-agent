@@ -98,6 +98,11 @@ func (s *workflowPatchStream) Read(p []byte) (int, error) {
 				s.depth++
 			case !s.quoted && b == '}':
 				s.depth--
+				if s.depth == 1 {
+					// The patch's closing brace has already been counted.
+					// Any following whitespace belongs to the envelope.
+					s.size = 0
+				}
 			}
 			p[w] = b
 			w++
