@@ -46,7 +46,8 @@ func Command(args []string, input *os.File, output, diagnostics io.Writer) error
 	return CommandWithControl(args, input, output, diagnostics, nil)
 }
 
-// CommandWithControl can read a plan and its exact delivery from the control service.
+// CommandWithControl shows a plan or delivery. Acceptance requires an explicit
+// --accept and a separate terminal confirmation.
 func CommandWithControl(args []string, input *os.File, output, diagnostics io.Writer, workflowClient func() (client.Client, error)) error {
 	if len(args) > 0 {
 		switch args[0] {
@@ -63,25 +64,31 @@ func CommandWithControl(args []string, input *os.File, output, diagnostics io.Wr
 	var workers []workerSpec
 	var planRevision int
 	var deliveryID string
+	var accept bool
+	// A missing value must not consume the operator's --accept flag.
+	missingValue := func(i int) bool {
+		return i+1 >= len(args) || args[i+1] == "" || args[i+1] == "--accept"
+	}
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "-h", "--help":
-			fmt.Fprintln(output, "usage: bean mux [--dir PATH] [--main COMMAND] [--worker NAME:COMMAND]... | [--dir PATH] --plan-revision REV [--delivery-id ID] | skill | dispatch | comment")
+			fmt.Fprintln(output, "usage: bean mux [--dir PATH] [--main COMMAND] [--worker NAME:COMMAND]... | [--dir PATH] --plan-revision REV [--delivery-id ID [--accept]] | skill | dispatch | comment")
+			fmt.Fprintln(output, "Delivery view is read-only by default. --accept prompts for confirmation in the same terminal.")
 			return nil
 		case "--dir":
-			if i+1 >= len(args) {
-				return errors.New("--dir requires a directory path")
+			if missingValue(i) || dirOverride != "" {
+				return errors.New("--dir requires one directory path")
 			}
 			i++
 			dirOverride = args[i]
 		case "--main":
-			if i+1 >= len(args) {
+			if missingValue(i) || mainCmd != "" || strings.TrimSpace(args[i+1]) == "" {
 				return errors.New("--main requires a command")
 			}
 			i++
 			mainCmd = args[i]
 		case "--plan-revision":
-			if i+1 >= len(args) || planRevision != 0 {
+			if missingValue(i) || planRevision != 0 {
 				return errors.New("--plan-revision requires one positive revision number")
 			}
 			i++
@@ -91,13 +98,18 @@ func CommandWithControl(args []string, input *os.File, output, diagnostics io.Wr
 			}
 			planRevision = revision
 		case "--delivery-id":
-			if i+1 >= len(args) || deliveryID != "" || !domain.ValidRequestKey(args[i+1]) {
+			if missingValue(i) || deliveryID != "" || !domain.ValidRequestKey(args[i+1]) {
 				return errors.New("--delivery-id requires one valid delivery ID")
 			}
 			i++
 			deliveryID = args[i]
+		case "--accept":
+			if accept {
+				return errors.New("--accept may be specified only once")
+			}
+			accept = true
 		case "--worker":
-			if i+1 >= len(args) {
+			if missingValue(i) {
 				return errors.New("--worker requires NAME:COMMAND")
 			}
 			i++
@@ -109,6 +121,9 @@ func CommandWithControl(args []string, input *os.File, output, diagnostics io.Wr
 		default:
 			return fmt.Errorf("unknown bean mux argument %q", args[i])
 		}
+	}
+	if accept && (planRevision == 0 || deliveryID == "") {
+		return errors.New("--accept requires --plan-revision and --delivery-id")
 	}
 	if deliveryID != "" && planRevision == 0 {
 		return errors.New("--delivery-id requires --plan-revision")
@@ -124,7 +139,10 @@ func CommandWithControl(args []string, input *os.File, output, diagnostics io.Wr
 	}
 	if planRevision != 0 {
 		if mainCmd != "" || len(workers) != 0 {
-			return errors.New("--plan-revision is a read-only control view")
+			return errors.New("--plan-revision cannot be combined with --main or --worker")
+		}
+		if accept {
+			return runWorkflowAcceptance(context.Background(), dir, planRevision, deliveryID, input, output, workflowClient)
 		}
 		return showWorkflow(context.Background(), dir, planRevision, deliveryID, output, workflowClient)
 	}

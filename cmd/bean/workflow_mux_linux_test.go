@@ -127,7 +127,7 @@ func TestMuxControlViewReadsExactDeliveryAndArchivedEvidence(t *testing.T) {
 	plan := approvePlan(project.ID, base)
 	otherPlan := approvePlan(otherProject.ID, otherBase)
 
-	// Seed completed results while the Device completion endpoint is developed separately.
+	// Seed two archived versions here. TestMuxWorkflowAcceptDevicePTY uses the Device HTTP path.
 	conn, err := pgx.Connect(ctx, f.dsn)
 	if err != nil {
 		t.Fatal(err)
