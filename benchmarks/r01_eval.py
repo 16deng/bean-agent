@@ -30,6 +30,10 @@ def fail(reason):
     return dict(result="fail", failure_reason=reason, samples=[], environment=None)
 
 
+def reject_constant(_):
+    raise ValueError("non-finite JSON number")
+
+
 def unique_fields(pairs):
     fields = dict(pairs)
     if len(fields) != len(pairs):
@@ -52,7 +56,7 @@ def evaluate(events, returncode):
     samples, environment, active = [], None, None
     try:
         for line in events.splitlines():
-            event = json.loads(line, object_pairs_hook=unique_fields)
+            event = json.loads(line, object_pairs_hook=unique_fields, parse_constant=reject_constant)
             if not isinstance(event, dict) or event.get("Package") != PACKAGE or not expected:
                 return fail("invalid_events")
             action, test = event.get("Action"), event.get("Test")

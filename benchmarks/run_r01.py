@@ -33,6 +33,9 @@ def measure(commit):
     with tempfile.TemporaryDirectory(prefix="beanbench-") as temp:
         root = Path(temp)
         try:
+            # git archive also accepts a bare tree, which has no commit provenance.
+            if git("cat-file", "-t", commit).strip() != b"commit":
+                return fail("not_a_commit")
             archive = git("archive", "--format=tar", commit)
             with tarfile.open(fileobj=io.BytesIO(archive)) as files:
                 files.extractall(root, filter="data")

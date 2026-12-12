@@ -1,6 +1,7 @@
 import json
 import unittest
 
+import run_r01
 from r01_eval import evaluate
 
 TEST = "TestRD02DispatchReplayBaseline"
@@ -30,6 +31,10 @@ def trace():
 
 
 class ReplayEvidence(unittest.TestCase):
+    def test_tree_is_not_a_commit(self):
+        tree = run_r01.git("rev-parse", "HEAD^{tree}").decode().strip()
+        self.assertEqual(run_r01.measure(tree)["failure_reason"], "not_a_commit")
+
     def test_only_expected_fields(self):
         samples = [
             dict(clients=n, rounds=6, receipts=6 * n, queued_per_round=1, request_p50="950µs",
@@ -49,6 +54,7 @@ class ReplayEvidence(unittest.TestCase):
             ("package", "invalid_events", 0, log.replace("cmd/bean", "cmd/other")),
             ("truncated", "invalid_events", 0, log.removesuffix(event("pass"))),
             ("malformed", "invalid_events", 0, log + "{private fixture log"),
+            ("nan", "invalid_events", 0, '{"Elapsed":NaN,' + log[1:]),
             ("receipts", "invalid_evidence", 0, log.replace("receipts=48", "receipts=47")),
             ("rounds", "invalid_evidence", 0, log.replace("rounds=6", "rounds=5")),
             ("queue", "invalid_evidence", 0, log.replace("queued_per_round=1", "queued_per_round=2")),
