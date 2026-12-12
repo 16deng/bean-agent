@@ -29,6 +29,16 @@ func (h handler) startWorkflowReview(w http.ResponseWriter, r *http.Request, _ s
 	return h.store.StartWorkflowReview(r.Context(), route.ticket, route.projectID, request, h.admitWorkflow)
 }
 
+func (h handler) heartbeatWorkflowReview(w http.ResponseWriter, r *http.Request, _ string) (any, error) {
+	var request domain.WorkflowReviewStartRequest
+	route, err := h.workflowReviewInput(w, r, "review-heartbeat", &request)
+	if err != nil {
+		return nil, err
+	}
+	request.Claim.RunID, request.Claim.Attempt = route.runID, route.attempt
+	return h.store.HeartbeatWorkflowReview(r.Context(), route.ticket, route.projectID, request, h.admitWorkflow)
+}
+
 type workflowReviewRoute struct {
 	ticket    string
 	projectID string

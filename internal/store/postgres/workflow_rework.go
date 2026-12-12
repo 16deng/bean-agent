@@ -75,6 +75,9 @@ func (s *Store) DelegateWorkflowRework(ctx context.Context, actor, projectID str
 		if issueState != "rework" && issueState != "awaiting_accept" {
 			return domain.WrongState
 		}
+		if err := requireUnsignedWorkflowCombination(ctx, tx, projectID, request.Revision); err != nil {
+			return err
+		}
 		attempt, err := workflowReworkAttempt(ctx, tx, receipt.IssueID, issueState, plan.Spec.Reviewer != "", request)
 		if err != nil {
 			return err
