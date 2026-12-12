@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -143,5 +144,93 @@ func TestRD02WorkflowPlanHTTP(t *testing.T) {
 	}
 	if err := rows.Err(); err != nil || len(want) != 0 {
 		t.Fatalf("missing materialized issues %+v (%v)", want, err)
+	}
+}
+
+func TestRD02WorkflowPlanHTTPUnicode(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	owner := client.Client{Addr: f.addr, Token: f.owner}
+	main := client.Client{Addr: f.addr, Token: f.main}
+	const project = "proj_plan_unicode"
+	base := strings.Repeat("a", 40)
+	if _, err := owner.RegisterProject(ctx, domain.ProjectRegistration{ProjectID: project, Name: project, InitialCommit: base}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Send the escapes verbatim. A typed Go string cannot represent a lone surrogate.
+	httpClient := &http.Client{Transport: &http.Transport{}}
+	t.Cleanup(httpClient.CloseIdleConnections)
+	post := func(token, body string, want int) []byte {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+f.addr+"/v2/projects/"+project+"/plans", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := httpClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		reply, err := io.ReadAll(resp.Body)
+		if err != nil || resp.StatusCode != want {
+			t.Errorf("POST plan: status %d, want %d (%s, %v)", resp.StatusCode, want, reply, err)
+		}
+		return reply
+	}
+	wire := `{"goal":"Goal \ufffd","base_commit":"` + base + `","acceptor":"owner",
+		"checks_resolved":[["plan-check","\\ud800"]],
+		"issues":[{"issue_key":"one","title":"Title \ud83d\ude80","role":"developer",
+			"write_paths":["docs/\ud83d\ude80"],"checks_resolved":[["issue-check","世界"]]}]}`
+	for _, tc := range []struct{ token, text, bad string }{
+		{f.main, `\ufffd`, `\ud800`},
+		{f.owner, `\\ud800`, `\udfff`},
+		{f.main, `Title \ud83d\ude80`, `Title \ud83d\u0041`},
+		{f.owner, `docs/\ud83d\ude80`, `docs/\ud800`},
+		{f.main, "世界", `\ude80`},
+		{f.owner, "世界", "\xff"},
+		{f.main, `"role"`, `"extra":true,"role"`},
+	} {
+		post(tc.token, strings.Replace(wire, tc.text, tc.bad, 1), http.StatusBadRequest)
+	}
+	post(f.main, wire+" {}", http.StatusBadRequest)
+	post(f.owner, wire+strings.Repeat(" ", 16384), http.StatusBadRequest)
+
+	spec := domain.WorkflowPlanSpec{
+		Goal: "Goal \ufffd", BaseCommit: base, Acceptor: "owner", ChecksResolved: [][]string{{"plan-check", `\ud800`}},
+		Issues: []domain.WorkflowIssueSpec{{
+			IssueKey: "one", Title: "Title 🚀", Role: "developer", WritePaths: []string{"docs/🚀"},
+			ChecksResolved: [][]string{{"issue-check", "世界"}},
+		}},
+	}
+	want, digest, err := spec.Freeze()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var draft domain.WorkflowPlan
+	if err := json.Unmarshal(post(f.main, wire, http.StatusCreated), &draft); err != nil ||
+		draft.Revision != 1 || draft.Digest != digest || !reflect.DeepEqual(draft.Spec, want) {
+		t.Fatalf("expected first draft with digest %s, got %+v (%v)", digest, draft, err)
+	}
+	if _, err := owner.ApproveWorkflowPlan(ctx, project, 1, digest); err != nil {
+		t.Fatal(err)
+	}
+	readback, err := main.WorkflowPlan(ctx, project, 1)
+	if err != nil || readback.Status != "approved" || readback.Digest != digest || !reflect.DeepEqual(readback.Spec, want) {
+		t.Fatalf("approved plan = %+v (%v)", readback, err)
+	}
+	conn, err := pgx.Connect(ctx, f.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	var issue domain.WorkflowIssueSpec
+	err = conn.QueryRow(ctx, `SELECT title, write_paths, checks_json FROM bean_v2_issues
+		WHERE project_id=$1 AND plan_revision=1 AND issue_key='one'`, project).Scan(&issue.Title, &issue.WritePaths, &issue.ChecksResolved)
+	if err != nil || issue.Title != want.Issues[0].Title || !reflect.DeepEqual(issue.WritePaths, want.Issues[0].WritePaths) ||
+		!reflect.DeepEqual(issue.ChecksResolved, want.Issues[0].ChecksResolved) {
+		t.Fatalf("materialized issue = %+v (%v)", issue, err)
 	}
 }

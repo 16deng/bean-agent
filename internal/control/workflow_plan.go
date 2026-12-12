@@ -1,6 +1,8 @@
 package control
 
 import (
+	"bytes"
+	"encoding/json"
 	"net/http"
 
 	"github.com/16deng/bean-agent/internal/domain"
@@ -14,9 +16,17 @@ func (h handler) registerWorkflowPlans(mux *http.ServeMux) {
 }
 
 func (h handler) draftWorkflowPlan(w http.ResponseWriter, r *http.Request, actor string) (any, error) {
+	// Check the original escapes before decoding can replace a lone surrogate
+	// with U+FFFD in the text that Freeze will hash.
+	var raw json.RawMessage
+	if err := input(w, r, &raw); err != nil || !domain.ValidWorkflowJSONText(raw) {
+		return nil, domain.Invalid
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
 	var spec domain.WorkflowPlanSpec
-	if err := input(w, r, &spec); err != nil {
-		return nil, err
+	if err := dec.Decode(&spec); err != nil {
+		return nil, domain.Invalid
 	}
 	return h.store.DraftWorkflowPlan(r.Context(), actor, r.PathValue("project_id"), spec)
 }
