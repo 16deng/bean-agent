@@ -174,6 +174,33 @@ func repositoryBindingPaths(ctx context.Context, dir string) (worktree, gitDir s
 	return worktree, gitDir, nil
 }
 
+// WithGitWorktreeRegistration holds the repository's directory lock while
+// change adds or removes a worktree. gitDir is Git's absolute common directory,
+// shared by the main checkout and every linked worktree.
+func WithGitWorktreeRegistration(ctx context.Context, gitDir string, change func() error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !filepath.IsAbs(gitDir) {
+		return errors.New("Git common directory must be absolute")
+	}
+	dir, err := filepath.EvalSymlinks(gitDir)
+	if err != nil {
+		return err
+	}
+	host, err := Open(dir)
+	if err != nil {
+		return err
+	}
+	defer host.Close()
+	fd := int(host.root.Fd())
+	if err := lockRegistration(ctx, fd); err != nil {
+		return err
+	}
+	defer unix.Flock(fd, unix.LOCK_UN)
+	return change()
+}
+
 func lockRegistration(ctx context.Context, fd int) error {
 	for {
 		if err := ctx.Err(); err != nil {
