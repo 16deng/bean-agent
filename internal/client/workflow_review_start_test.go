@@ -14,7 +14,7 @@ import (
 	"github.com/16deng/bean-agent/internal/domain"
 )
 
-func TestStartWorkflowReviewValidatesExactReadOnlyReceipt(t *testing.T) {
+func reviewStartReceiptFixture() (domain.WorkflowReviewStartRequest, domain.WorkflowReviewStartReceipt) {
 	claim, claimed := reviewClaimReceiptFixture()
 	request := domain.WorkflowReviewStartRequest{Claim: claim, BaseCommit: claimed.BaseCommit}
 	receipt := domain.WorkflowReviewStartReceipt{
@@ -26,6 +26,12 @@ func TestStartWorkflowReviewValidatesExactReadOnlyReceipt(t *testing.T) {
 		TargetRunID: claimed.TargetRunID, TargetAttempt: claimed.TargetAttempt,
 		WritePaths: []string{}, UpstreamDeliveries: claimed.UpstreamDeliveries,
 	}
+	return request, receipt
+}
+
+func TestStartWorkflowReviewValidatesExactReadOnlyReceipt(t *testing.T) {
+	request, receipt := reviewStartReceiptFixture()
+	claim := request.Claim
 	encoded, err := json.Marshal(receipt)
 	if err != nil {
 		t.Fatal(err)
