@@ -1,0 +1,249 @@
+{
+  "schema": "beanbench-coding/planned-v1",
+  "source_zip_sha256": "d9ade35443271a08875cb075f83ca25bc559ec6f10d38e0ccf891a9a08c3e330",
+  "source_sha256": {
+    "tasks.jsonl": "43789ee6faa304852d762416b0687790658341ecff259db05e4c6beacc11f37a",
+    "schedule.jsonl": "3025d5d620e69012d08a7a7d49607d7dd48123dbeb2ec016e180803aab9fa4d2",
+    "plan.py": "ca672a4d904f4ceb0dee0467e379effe4e3b926265badd03110bdb53d247f0ea"
+  },
+  "bean_agent": {
+    "repo": "16deng/bean-agent",
+    "planning_commit": "c3bb6c0e5e0f5ed3ec1505f0f8f1758e89f74b5a",
+    "planning_tree": "fe3441fa2df38b30fbab47f02715a32c3d461801",
+    "formal_runner_commit": null,
+    "formal_runner_binary_sha256": null
+  },
+  "design": {
+    "seed": 20261212,
+    "repeats": 2,
+    "paired_blocks": 24,
+    "arms": {
+      "A": "native single agent",
+      "B": "Bean serial, shared memory, independent review",
+      "C": "Bean parallel, shared memory, independent review",
+      "D": "C without shared memory",
+      "E": "C without independent review"
+    },
+    "arm_counts": {
+      "A": 24,
+      "B": 24,
+      "C": 24,
+      "D": 12,
+      "E": 12
+    },
+    "ablation_tasks": [
+      "L1-03",
+      "L2-02",
+      "L3-01",
+      "L3-03",
+      "L4-01",
+      "L4-02"
+    ],
+    "ablation_control": "same-block C",
+    "reuse_within_case_only": true,
+    "match_initial_materials_tools_and_stages": true
+  },
+  "configuration": {
+    "requested_orchestration": "Astra Fast",
+    "benchmark_model_id": null,
+    "model_version": null,
+    "reasoning_effort": null,
+    "harness_version": null,
+    "arm_configs_sha256": null,
+    "tools_policy_sha256": null,
+    "usage_meter_verified": false
+  },
+  "budget": {
+    "scope": "one case across all agents, reviews, retries and stages",
+    "comparison_mode": null,
+    "tokens_per_case": null,
+    "timeout_seconds_per_case": null,
+    "cost_cap_per_case": null,
+    "total_cost_cap": null,
+    "currency": null
+  },
+  "authorization": {
+    "formal_execution": false,
+    "max_project_model_requests": 0,
+    "max_paid_api_calls": 0,
+    "max_additional_paid_credits": 0,
+    "max_additional_charges": 0,
+    "max_automatic_model_reviews": 0
+  },
+  "tasks": {
+    "L1-01": {
+      "task_sha256": "d2f0583355b91f49a005c67f4f3740f0e19c4c7a84f5871687fcf396dc1eef0d",
+      "baseline": {
+        "commit": "383adfb5d171ffb35ecaab6b9f956385785edec1",
+        "tree": "08ad1cc5f31cf07930c68e3e837151b4c69138ca",
+        "bundle_sha256": "ab3bd45071a4f7f894d939c825277d8b22c0413565690f9ee2116c8057e54105"
+      },
+      "stage_inputs_sha256": null,
+      "isolated_judge_sha256": null
+    },
+    "L1-02": {
+      "task_sha256": "ca335af834d1f35a287cd963da7ffe211ca487067f56d0c18c2c371e23e82128",
+      "baseline": null,
+      "stage_inputs_sha256": null,
+      "isolated_judge_sha256": null
+    },
+    "L1-03": {
+      "task_sha256": "589ed6c76937a8a7a24cb18ce6d93831ca68681b8c52d02eb3c22c518eea2f32",
+      "baseline": null,
+      "stage_inputs_sha256": null,
+      "isolated_judge_sha256": null
+    },
+    "L2-01": {
+      "task_sha256": "a2ce55aac545c53d7b798c4f41922fb371487c2f1b9543a6449ba199daba23ff",
+      "baseline": null,
+      "stage_inputs_sha256": null,
+      "isolated_judge_sha256": null
+    },
+    "L2-02": {
+      "task_sha256": "e53b72b9fe38833e9c18fc3fada80e2f4705cc7c00921ce4e77e69dea3486baf",
+      "baseline": null,
+      "stage_inputs_sha256": null,
+      "isolated_judge_sha256": null
+    },
+    "L2-03": {
+      "task_sha256": "dfbb80e5ed6a350db321215c77aa9f76931ba918fa68b6972499920de7ba38db",
+      "baseline": null,
+      "stage_inputs_sha256": null,
+      "isolated_judge_sha256": null
+    },
+    "L3-01": {
+      "task_sha256": "1086856a18dfc99e95d39d986a141c23c758f8402fc48375bab96ec4068a27ee",
+      "baseline": null,
+      "stage_inputs_sha256": null,
+      "isolated_judge_sha256": null
+    },
+    "L3-02": {
+      "task_sha256": "f37581f631e934b7c86f93d76c14a249105477c6b92358212ec5cec89ca74ac9",
+      "baseline": null,
+      "stage_inputs_sha256": null,
+      "isolated_judge_sha256": null
+    },
+    "L3-03": {
+      "task_sha256": "d0033205fc8fd122758e4ed51ca214633598fed844fecb968326c1682eceb7c6",
+      "baseline": null,
+      "stage_inputs_sha256": null,
+      "isolated_judge_sha256": null
+    },
+    "L4-01": {
+      "task_sha256": "5dbee005781aeda79e5b31f3e47b0e45967b968ed57f647ccd9ad494a1a91ea3",
+      "baseline": null,
+      "stage_inputs_sha256": null,
+      "isolated_judge_sha256": null
+    },
+    "L4-02": {
+      "task_sha256": "0072e2ec64a118541263e831abf9f707844df6dcfd5f0950c136672c98cb847f",
+      "baseline": null,
+      "stage_inputs_sha256": null,
+      "isolated_judge_sha256": null
+    },
+    "L4-03": {
+      "task_sha256": "f50ae24e9fb580828318a6b747cb61a0357f983c63462a3b01c0a2b8350cce1c",
+      "baseline": null,
+      "stage_inputs_sha256": null,
+      "isolated_judge_sha256": null
+    }
+  },
+  "case_ids_in_slot_order": [
+    "L1-03-r1-A",
+    "L1-03-r1-E",
+    "L1-03-r1-B",
+    "L1-03-r1-C",
+    "L1-03-r1-D",
+    "L3-03-r1-C",
+    "L3-03-r1-B",
+    "L3-03-r1-A",
+    "L3-03-r1-E",
+    "L3-03-r1-D",
+    "L2-01-r1-C",
+    "L2-01-r1-B",
+    "L2-01-r1-A",
+    "L1-01-r1-C",
+    "L1-01-r1-B",
+    "L1-01-r1-A",
+    "L4-03-r1-B",
+    "L4-03-r1-A",
+    "L4-03-r1-C",
+    "L3-02-r1-A",
+    "L3-02-r1-C",
+    "L3-02-r1-B",
+    "L4-02-r1-D",
+    "L4-02-r1-C",
+    "L4-02-r1-B",
+    "L4-02-r1-A",
+    "L4-02-r1-E",
+    "L2-03-r1-C",
+    "L2-03-r1-B",
+    "L2-03-r1-A",
+    "L1-02-r1-B",
+    "L1-02-r1-C",
+    "L1-02-r1-A",
+    "L4-01-r1-B",
+    "L4-01-r1-C",
+    "L4-01-r1-A",
+    "L4-01-r1-E",
+    "L4-01-r1-D",
+    "L3-01-r1-B",
+    "L3-01-r1-C",
+    "L3-01-r1-D",
+    "L3-01-r1-A",
+    "L3-01-r1-E",
+    "L2-02-r1-C",
+    "L2-02-r1-D",
+    "L2-02-r1-A",
+    "L2-02-r1-B",
+    "L2-02-r1-E",
+    "L2-03-r2-A",
+    "L2-03-r2-C",
+    "L2-03-r2-B",
+    "L4-01-r2-B",
+    "L4-01-r2-E",
+    "L4-01-r2-A",
+    "L4-01-r2-D",
+    "L4-01-r2-C",
+    "L1-02-r2-C",
+    "L1-02-r2-B",
+    "L1-02-r2-A",
+    "L3-01-r2-A",
+    "L3-01-r2-D",
+    "L3-01-r2-C",
+    "L3-01-r2-B",
+    "L3-01-r2-E",
+    "L3-03-r2-C",
+    "L3-03-r2-A",
+    "L3-03-r2-B",
+    "L3-03-r2-D",
+    "L3-03-r2-E",
+    "L2-02-r2-E",
+    "L2-02-r2-B",
+    "L2-02-r2-D",
+    "L2-02-r2-A",
+    "L2-02-r2-C",
+    "L4-03-r2-C",
+    "L4-03-r2-B",
+    "L4-03-r2-A",
+    "L4-02-r2-B",
+    "L4-02-r2-D",
+    "L4-02-r2-A",
+    "L4-02-r2-E",
+    "L4-02-r2-C",
+    "L1-03-r2-C",
+    "L1-03-r2-A",
+    "L1-03-r2-D",
+    "L1-03-r2-E",
+    "L1-03-r2-B",
+    "L1-01-r2-B",
+    "L1-01-r2-A",
+    "L1-01-r2-C",
+    "L2-01-r2-A",
+    "L2-01-r2-B",
+    "L2-01-r2-C",
+    "L3-02-r2-C",
+    "L3-02-r2-B",
+    "L3-02-r2-A"
+  ]
+}
