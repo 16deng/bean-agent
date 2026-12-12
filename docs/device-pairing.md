@@ -14,6 +14,25 @@ A failure before any redeem request is sent does not consume the code. Invalid, 
 
 Tickets use `Authorization: Device <ticket>` only and are checked against active identities on each request. Revoked or unknown tickets get 401, while a valid ticket on a management route gets 403. Non-owner management attempts get 403. A well-formed generation that was not issued for the revoked device gets 404, and issuance for an active identity gets 409. A paired worker can claim work, start it with the expected input SHA, and report and replay an attempt result using its ticket alone. The existing run and attempt checks still apply.
 
+## Admit a local offline V2 worker
+
+Ordinary `bean serve` keeps V2 discovery and claims closed. On a trusted Linux machine, use `bean init` and the private pairing flow above first. Keep the registered control address (the actual listener port, not port zero), database and server credentials unchanged when restarting. Only select a trusted repository and private state directory on that same host. Never copy a remote ticket into this flow.
+
+```sh
+bean serve --repo "$ROOT" --project "$PROJECT" --local-execute "$STATE" developer
+```
+
+In a second terminal, with the same local pairing and the original numeric loopback URL, inspect the approved queue.
+
+```sh
+bean worker eligible-runs --url "$URL" --state "$STATE" --project "$PROJECT" \
+  --harness command --role developer --kind execute
+```
+
+Use the role on the approved task. For a separate reviewer, add `--local-review "$REVIEW_STATE" "$REVIEW_ROLE"` to the server command, or use it alone in place of the execution grant. Pair the reviewer under a distinct device name. A grant covers the selected role and kind in **one project** for that device generation. Revocation takes effect on subsequent requests. A replacement pairing requires explicit enrollment on restart.
+
+The service checks the repository binding, registration and live paired identity, then runs a private startup probe with system `/usr/bin/bwrap`. A failed enrollment or isolation check stops startup. No project command is executed by the probe. The service authorizes only the local `command` profile. Discovery neither assigns nor runs work. The worker must apply the same isolation at invocation, use only approved inputs and stop if isolation fails. This is a local trust boundary. It cannot attest a remote process, protect an exported ticket or authorize an external model.
+
 ## Verification status
 
 The CLI test starts the owner and worker commands in separate processes with real PostgreSQL and HTTP. The store test covers concurrent redemption, expired and superseded invitations, revocation, re-pairing, and migrations on an existing ledger.
