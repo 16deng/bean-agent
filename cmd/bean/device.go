@@ -109,10 +109,15 @@ func pairWorker(ctx context.Context, args []string, in io.Reader, out io.Writer)
 	if err != nil {
 		return err
 	}
-	state := filepath.Clean(args[4])
+	state := workerengine.StateDir(args[4])
 	// The operator must choose a trusted parent directory, not a shared or
 	// attacker-writable location. Never remove anything recursively.
-	parent, err := os.Open(filepath.Dir(state))
+	// Split and append without cleaning away a symlink followed by "..".
+	parentPath, _ := filepath.Split(state)
+	if parentPath == "" {
+		parentPath = "."
+	}
+	parent, err := os.Open(parentPath)
 	if err != nil {
 		return errors.New("cannot open worker state parent")
 	}
@@ -121,7 +126,7 @@ func pairWorker(ctx context.Context, args []string, in io.Reader, out io.Writer)
 		return errors.New("cannot create new worker state directory")
 	}
 	var tmp string
-	file := filepath.Join(state, workerengine.SessionFile)
+	file := state + string(filepath.Separator) + workerengine.SessionFile
 	linked, committed := false, false
 	defer func() {
 		if !committed {
