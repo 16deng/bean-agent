@@ -3,6 +3,8 @@ package domain
 import (
 	"encoding/json"
 	"math"
+	"slices"
+	"time"
 )
 
 // WorkflowCombination is an exact reviewed input snapshot for combining a plan.
@@ -20,6 +22,21 @@ type WorkflowCombinationInput struct {
 	ReviewRunID    string
 	WritePaths     []string
 	ChecksResolved WorkflowChecks
+}
+
+func (input WorkflowCombinationInput) Source() WorkflowCombinationSource {
+	return WorkflowCombinationSource{
+		IssueID: input.Delivery.IssueID, DeliveryID: input.Delivery.DeliveryID,
+		DeliveryDigest: input.Delivery.DeliveryDigest, ReviewRunID: input.ReviewRunID,
+	}
+}
+
+func (snapshot WorkflowCombination) ChecksInOrder() WorkflowChecks {
+	checks := slices.Clone(snapshot.ChecksResolved)
+	for _, input := range snapshot.Inputs {
+		checks = append(checks, input.ChecksResolved...)
+	}
+	return checks
 }
 
 type WorkflowCombinationSource struct {
@@ -40,6 +57,16 @@ type WorkflowCombinationEvidence struct {
 	PatchText           string                      `json:"patch_text"`
 	CombinedPatchSHA256 string                      `json:"combined_patch_sha256"`
 	Checks              []WorkflowCheckResult       `json:"checks"`
+}
+
+type WorkflowCombinationReceipt struct {
+	ProjectID           string    `json:"project_id"`
+	PlanRevision        int       `json:"plan_revision"`
+	PlanDigest          string    `json:"plan_digest"`
+	CombinedPatchSHA256 string    `json:"combined_patch_sha256"`
+	EvidenceDigest      string    `json:"evidence_digest"`
+	ChecksPassed        bool      `json:"checks_passed"`
+	RecordedAt          time.Time `json:"recorded_at"`
 }
 
 func (e WorkflowCombinationEvidence) Digest() (string, error) {
