@@ -9,7 +9,8 @@ import (
 
 const BindingFile = "bean-project.json"
 
-// ErrUnregisteredProject reports a readable Git common directory with no project marker.
+// ErrUnregisteredProject means a Git repository was found and its binding
+// marker was absent. Pending or unreadable bindings are not unregistered.
 var ErrUnregisteredProject = errors.New("git project is not registered; run bean init first")
 
 // Registry supplies the owner control operations for repository registration.

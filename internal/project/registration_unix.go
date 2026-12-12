@@ -113,7 +113,8 @@ func RegisterRepository(ctx context.Context, dir, name, controlAddr string, regi
 }
 
 // ReadRepositoryBinding resolves the same Git common directory as init and
-// returns only a completed binding. It does not register or update anything.
+// returns only a completed binding. It reports ErrUnregisteredProject only
+// when the marker is absent and does not register or update anything.
 func ReadRepositoryBinding(ctx context.Context, dir string) (domain.ProjectBinding, error) {
 	var zero domain.ProjectBinding
 	_, gitDir, err := repositoryBindingPaths(ctx, dir)
