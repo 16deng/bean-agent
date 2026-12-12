@@ -24,7 +24,8 @@ COMMAND = ["sh", CLUSTER, "go", "test", "-json", "-count=1", "-timeout=90s",
 
 
 def git(*args):
-    return subprocess.check_output(["git", "--no-replace-objects", *args], cwd=ROOT,
+    return subprocess.check_output(["git", "--no-replace-objects", "--no-lazy-fetch", *args],
+                                   cwd=ROOT,
                                    stderr=subprocess.DEVNULL)
 
 
@@ -69,10 +70,10 @@ def main():
     parser.add_argument("output", type=Path, help="new JSONL file, never overwritten")
     parser.add_argument("--commit", help="full trusted local commit SHA (default HEAD)")
     args = parser.parse_args()
-    commit = args.commit or git("rev-parse", "HEAD").decode().strip()
+    runner = git("rev-parse", "HEAD").decode().strip()
+    commit = runner if args.commit is None else args.commit
     if not re.fullmatch("[0-9a-f]{40}", commit):
         parser.error("expected a full 40-digit commit SHA")
-    runner = git("rev-parse", "HEAD").decode().strip()
     for name in ("run_r01.py", "r01_eval.py"):
         if (ROOT / "benchmarks" / name).read_bytes() != git("show", f"{runner}:benchmarks/{name}"):
             parser.error("commit runner changes before recording results")

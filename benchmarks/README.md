@@ -4,7 +4,7 @@
 
 ## 复跑
 
-在可信的 BeanAgent 克隆中，以非 root 用户使用 Python 3.12+、仓库要求的 Go、可用的 PostgreSQL 服务端工具。用 `PG_BIN` 指定工具目录或确保 `pg_config` 可用。预先缓存 Go 模块，并获得 [#147](https://github.com/16deng/bean-agent/pull/147) 的固定测试对象。若本地都已具备，直接执行第二段。
+在可信的 BeanAgent 克隆中，以非 root 用户使用支持 `--no-lazy-fetch` 的 Git、Python 3.12+、仓库要求的 Go、可用的 PostgreSQL 服务端工具。用 `PG_BIN` 指定工具目录或确保 `pg_config` 可用。预先缓存 Go 模块，并获得 [#147](https://github.com/16deng/bean-agent/pull/147) 的固定测试对象。若本地都已具备，直接执行第二段。评估期间即使在部分克隆中也禁用按需取回。
 
 ```sh
 go mod download

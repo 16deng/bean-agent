@@ -1,5 +1,9 @@
 import json
+from pathlib import Path
+import subprocess
+import tempfile
 import unittest
+from unittest import mock
 
 import run_r01
 from r01_eval import evaluate
@@ -34,6 +38,23 @@ class ReplayEvidence(unittest.TestCase):
     def test_tree_is_not_a_commit(self):
         tree = run_r01.git("rev-parse", "HEAD^{tree}").decode().strip()
         self.assertEqual(run_r01.measure(tree)["failure_reason"], "not_a_commit")
+
+    def test_missing_blob_stays_missing(self):
+        # A local promisor can supply a missing file. Reading it must still fail offline.
+        with tempfile.TemporaryDirectory() as d:
+            origin, clone = Path(d) / "origin", Path(d) / "clone"
+            subprocess.run(["git", "init", "-q", origin], check=True)
+            (origin / "sample").write_text("fixture", encoding="utf-8")
+            subprocess.run(["git", "add", "sample"], cwd=origin, check=True)
+            subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+                            "commit", "-qm", "fixture"], cwd=origin, check=True)
+            subprocess.run(["git", "config", "uploadpack.allowFilter", "true"], cwd=origin, check=True)
+            subprocess.run(["git", "clone", "-q", "--no-checkout", "--filter=blob:none",
+                            origin.resolve().as_uri(), clone], check=True)
+            with mock.patch.object(run_r01, "ROOT", clone):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    run_r01.git("show", "HEAD:sample")
+                self.assertIn(b"?", run_r01.git("rev-list", "--objects", "--missing=print", "HEAD"))
 
     def test_only_expected_fields(self):
         samples = [
