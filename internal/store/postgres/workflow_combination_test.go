@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/16deng/bean-agent/internal/domain"
@@ -134,6 +135,56 @@ func TestWorkflowCombinationUsesReviewedDependencyOrder(t *testing.T) {
 	workflowRunExec(t, s, `UPDATE bean_v2_runs SET worker_device=$2 WHERE run_id=$1`, second.ReviewRunID, executor.Device+":"+executor.Generation)
 	rejected("owner", workflowProject, plan.Digest, domain.ReviewRequired)
 	workflowRunExec(t, s, `UPDATE bean_v2_runs SET worker_device=$2 WHERE run_id=$1`, second.ReviewRunID, reviewer.Device+":"+reviewer.Generation)
+
+	evidence := domain.WorkflowCombinationEvidence{
+		ProjectID: snapshot.ProjectID, PlanRevision: snapshot.PlanRevision, PlanDigest: snapshot.PlanDigest, BaseCommit: snapshot.BaseCommit,
+		PatchText: first.Patch + second.Patch + third.Patch, Checks: []domain.WorkflowCheckResult{},
+	}
+	evidence.CombinedPatchSHA256 = domain.Hash([]byte(evidence.PatchText))
+	for _, input := range snapshot.Inputs {
+		evidence.Sources = append(evidence.Sources, input.Source())
+	}
+	for _, argv := range snapshot.ChecksInOrder() {
+		evidence.Checks = append(evidence.Checks, domain.WorkflowCheckResult{Argv: argv, Output: "fixture output"})
+	}
+	denyRecord := func(actor string, input domain.WorkflowCombinationEvidence, want error) {
+		t.Helper()
+		refused, err := s.RecordWorkflowCombination(ctx, actor, input)
+		if err != want || refused != (domain.WorkflowCombinationReceipt{}) {
+			t.Fatalf("combination record returned %+v (%v), want %v", refused, err, want)
+		}
+	}
+	denyRecord("main", evidence, domain.Denied)
+	wrongSource := evidence
+	wrongSource.Sources = slices.Clone(evidence.Sources)
+	slices.Reverse(wrongSource.Sources)
+	denyRecord("owner", wrongSource, domain.Stale)
+	wrongArgv := evidence
+	wrongArgv.Checks = slices.Clone(evidence.Checks)
+	wrongArgv.Checks[0].Argv = []string{"different-check"}
+	denyRecord("owner", wrongArgv, domain.BadArtifact)
+	if got := workflowPlanCount(t, s, `SELECT count(*) FROM bean_v2_combination_evidence`); got != 0 {
+		t.Fatalf("refused evidence was recorded: %d", got)
+	}
+	failed := evidence
+	failed.Checks = slices.Clone(evidence.Checks)
+	failed.Checks[0].Exit = 7
+	failedReceipt, err := s.RecordWorkflowCombination(ctx, "owner", failed)
+	if err != nil || failedReceipt.ChecksPassed || failedReceipt.RecordedAt.IsZero() {
+		t.Fatalf("failed check evidence: %+v (%v)", failedReceipt, err)
+	}
+	var receipts [4]domain.WorkflowCombinationReceipt
+	var failures [4]error
+	var group sync.WaitGroup
+	for i := range receipts {
+		group.Go(func() { receipts[i], failures[i] = s.RecordWorkflowCombination(ctx, "owner", evidence) })
+	}
+	group.Wait()
+	for i, receipt := range receipts {
+		if failures[i] != nil || receipt != receipts[0] || !receipt.ChecksPassed || receipt.EvidenceDigest == failedReceipt.EvidenceDigest {
+			t.Fatalf("concurrent record %d: %+v (%v)", i, receipt, failures[i])
+		}
+	}
 	if _, err := s.DelegateWorkflowRework(ctx, "owner", workflowProject, domain.WorkflowReworkRequest{
 		WorkflowRunRequest: workflowRunRequest(plan, dependent.IssueKey, "rework"),
 		DeliveryID:         second.DeliveryID, DeliveryDigest: second.DeliveryDigest,
@@ -141,9 +192,20 @@ func TestWorkflowCombinationUsesReviewedDependencyOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	rejected("owner", workflowProject, plan.Digest, domain.WrongState)
+	late := evidence
+	late.Checks = slices.Clone(evidence.Checks)
+	late.Checks[0].Output = "new evidence after rework"
+	denyRecord("owner", late, domain.WrongState)
 	spec.Reviewer = ""
 	newPlan := approveWorkflowPlanFixture(t, s, draftWorkflowPlanFixture(t, s, workflowProject, spec))
 	rejected("owner", workflowProject, plan.Digest, domain.Stale)
+	if replay, err := s.RecordWorkflowCombination(ctx, "owner", evidence); err != nil || replay != receipts[0] {
+		t.Fatalf("stored evidence changed after supersession: %+v (%v)", replay, err)
+	}
+	denyRecord("owner", late, domain.Stale)
+	if got := workflowPlanCount(t, s, `SELECT count(*) FROM bean_v2_combination_evidence`); got != 2 {
+		t.Fatalf("expected two historical evidence rows, got %d", got)
+	}
 	if result, err := s.WorkflowCombination(ctx, "owner", workflowProject, newPlan.Revision, newPlan.Digest); err != domain.ReviewRequired || len(result.Inputs) != 0 {
 		t.Fatalf("plan without required reviews returned %+v (%v)", result, err)
 	}

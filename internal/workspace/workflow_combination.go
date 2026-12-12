@@ -3,7 +3,6 @@ package workspace
 import (
 	"context"
 	"math"
-	"slices"
 
 	"github.com/16deng/bean-agent/internal/domain"
 	"github.com/16deng/bean-agent/internal/project"
@@ -21,7 +20,7 @@ func VerifyWorkflowCombination(ctx context.Context, c Config, root string, snaps
 		BaseCommit: snapshot.BaseCommit, Sources: make([]domain.WorkflowCombinationSource, 0, len(snapshot.Inputs)),
 	}
 	patches := make([]project.WorkflowPatchInput, 0, len(snapshot.Inputs))
-	checks := slices.Clone(snapshot.ChecksResolved)
+	checks := snapshot.ChecksInOrder()
 	seen := make(map[string]bool, len(snapshot.Inputs))
 	for _, input := range snapshot.Inputs {
 		delivery := input.Delivery
@@ -31,11 +30,8 @@ func VerifyWorkflowCombination(ctx context.Context, c Config, root string, snaps
 			return domain.WorkflowCombinationEvidence{}, domain.BadArtifact
 		}
 		seen[delivery.IssueID] = true
-		evidence.Sources = append(evidence.Sources, domain.WorkflowCombinationSource{
-			IssueID: delivery.IssueID, DeliveryID: delivery.DeliveryID, DeliveryDigest: delivery.DeliveryDigest, ReviewRunID: input.ReviewRunID,
-		})
+		evidence.Sources = append(evidence.Sources, input.Source())
 		patches = append(patches, project.WorkflowPatchInput{Text: delivery.PatchText, SHA256: delivery.PatchSHA, WritePaths: input.WritePaths})
-		checks = append(checks, input.ChecksResolved...)
 	}
 	if checks.Validate() != nil {
 		return domain.WorkflowCombinationEvidence{}, domain.BadArtifact
