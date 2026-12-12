@@ -86,6 +86,14 @@ func TestReadRepositoryBindingUsesTheGitCommonDirectory(t *testing.T) {
 		binding.InitialCommit != initial || binding.ControlAddr != address {
 		t.Fatalf("selected worktree binding: %q %+v (%v)", worktree, binding, err)
 	}
+	alias := filepath.Join(root, "linked-subdir")
+	if err := os.Symlink(nested, alias); err != nil {
+		t.Fatal(err)
+	}
+	// Lexical cleaning would select the main checkout, which has the same binding.
+	if got, other, err := ReadRepositoryBinding(t.Context(), alias+"/.."); err != nil || got != canonical || other != binding {
+		t.Fatalf("linked subdirectory parent: %q %+v (%v)", got, other, err)
+	}
 	path := filepath.Join(root, ".git", BindingFile)
 	if err := os.Rename(path, filepath.Join(root, ".git", bindingScratch)); err != nil {
 		t.Fatal(err)
@@ -171,6 +179,37 @@ func TestReadRepositoryBindingRechecksLocalMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	expectBindingError(t, t.Context(), root, domain.BadArtifact)
+}
+
+func TestReadRepositoryBindingRequiresUnambiguousJSON(t *testing.T) {
+	root := t.TempDir()
+	registrationGit(t, root, "init", "--template=", "-q")
+	initial := registrationCommit(t, root)
+	path := filepath.Join(root, ".git", BindingFile)
+	write := func(t *testing.T, fields string) {
+		t.Helper()
+		body := `{"initial_commit":"` + initial + `","control_addr":"localhost:8389",` + fields + `}`
+		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, fields := range map[string]string{
+		"invalid UTF-8":      `"project_id":"p","name":"` + "\xff" + `"`,
+		"unpaired surrogate": `"project_id":"p","name":"\ud800"`,
+		"duplicate ID":       `"project_id":"p","project_id":"q","name":"Fixture"`,
+		"escaped duplicate":  `"project_id":"p","name":"Fixture","n\u0061me":"other"`,
+		"case alias":         `"PROJECT_ID":"p","name":"Fixture"`,
+		"null intent":        `"project_id":"p","name":"Fixture","pending":null`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			write(t, fields)
+			expectBindingError(t, t.Context(), root, domain.BadArtifact)
+		})
+	}
+	write(t, `"name":"\ud83c\udf31","project_id":"p"`)
+	if _, binding, err := ReadRepositoryBinding(t.Context(), root); err != nil || binding.Name != "🌱" {
+		t.Fatalf("valid escaped name: %+v (%v)", binding, err)
+	}
 }
 
 func TestRepositoryRegistrationResendsItsOriginalIntent(t *testing.T) {
