@@ -208,6 +208,12 @@ func TestWorkflowPlanApprovalScopesAndHistory(t *testing.T) {
 	if err != domain.Denied {
 		t.Fatalf("stale main read: %v", err)
 	}
+	for _, revision := range []int{selected.Revision, newer.Revision + 1} {
+		got, err := s.WorkflowPlan(staleMain, "owner", workflowProject, revision)
+		if err != domain.Denied || !reflect.DeepEqual(got, domain.WorkflowPlan{}) {
+			t.Fatalf("owner read with stale main context: revision=%d err=%v", revision, err)
+		}
+	}
 	_, err = s.DraftWorkflowPlan(staleMain, "main", workflowProject, spec)
 	if err != domain.Denied {
 		t.Fatalf("stale main draft: %v", err)
@@ -235,6 +241,12 @@ func TestWorkflowPlanApprovalScopesAndHistory(t *testing.T) {
 		t.Fatalf("drafts and refused approvals materialized %d issues", count)
 	}
 	approved := approveWorkflowPlanFixture(t, s, selected)
+	if missing, err := s.WorkflowPlan(ctx, "owner", workflowProject, newer.Revision+1); err != domain.Missing || !reflect.DeepEqual(missing, domain.WorkflowPlan{}) {
+		t.Fatalf("owner read of absent version: %v", err)
+	}
+	if got, err := s.WorkflowPlan(ctx, "owner", workflowProject, selected.Revision); err != nil || !reflect.DeepEqual(got, approved) {
+		t.Fatalf("owner read after missing version: %+v (%v)", got, err)
+	}
 	if replay := approveWorkflowPlanFixture(t, s, selected); !reflect.DeepEqual(approved, replay) {
 		t.Fatalf("approval replay changed its receipt: %+v vs %+v", approved, replay)
 	}

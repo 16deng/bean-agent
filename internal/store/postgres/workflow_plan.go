@@ -62,8 +62,35 @@ func (s *Store) WorkflowPlan(ctx context.Context, actor, projectID string, revis
 	if !domain.ValidProjectID(projectID) || revision < 1 || revision > math.MaxInt32 {
 		return domain.WorkflowPlan{}, domain.Invalid
 	}
+	opts := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
+	// Only an owner without a main credential has no fence to check before the read.
+	// Send BEGIN and SELECT together, but commit only after validating the receipt.
+	if actor == "owner" && ctx.Value(mainCredentialKey{}) == nil {
+		var batch pgx.Batch
+		batch.BeginTx(opts)
+		batch.Queue(workflowPlanQuery, projectID, revision)
+		results := s.Pool.SendBatch(ctx, &batch)
+		tx := results.Tx()
+		defer tx.Rollback(ctx)
+		if _, err := results.Exec(); err != nil { // BEGIN
+			_ = results.Close()
+			return domain.WorkflowPlan{}, err
+		}
+		plan, readErr := scanWorkflowPlan(results.QueryRow())
+		// A failed final sync takes precedence over a missing or invalid receipt.
+		if err := results.Close(); err != nil {
+			return domain.WorkflowPlan{}, err
+		}
+		if readErr != nil {
+			return domain.WorkflowPlan{}, readErr
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return domain.WorkflowPlan{}, err
+		}
+		return plan, nil
+	}
 	var plan domain.WorkflowPlan
-	err := pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err := pgx.BeginTxFunc(ctx, s.Pool, opts, func(tx pgx.Tx) error {
 		if err := checkMainFence(ctx, tx); err != nil {
 			return err
 		}
