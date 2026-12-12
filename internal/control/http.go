@@ -65,6 +65,7 @@ func NewWithWorkflowAdmission(s *postgres.Store, owner, main, worker string, hos
 	mux.HandleFunc("PUT /v2/projects/{project_id}/runs/{run_id}/attempts/{attempt}/review-start", h.route(http.StatusOK, true, h.startWorkflowReview))
 	mux.HandleFunc("PUT /v2/projects/{project_id}/runs/{run_id}/attempts/{attempt}/review-heartbeat", h.route(http.StatusOK, true, h.heartbeatWorkflowReview))
 	mux.HandleFunc("PUT /v2/projects/{project_id}/runs/{run_id}/attempts/{attempt}/start", h.route(http.StatusOK, true, h.startWorkflowExecute))
+	mux.HandleFunc("POST /v2/projects/{project_id}/runs/{run_id}/attempts/{attempt}/execute-upstream-patches", h.route(http.StatusOK, true, h.readWorkflowExecuteUpstreamPatches))
 	mux.HandleFunc("PUT /v2/projects/{project_id}/runs/{run_id}/attempts/{attempt}/heartbeat", h.route(http.StatusOK, true, h.heartbeatWorkflowExecute))
 	mux.HandleFunc("PUT /v2/projects/{project_id}/runs/{run_id}/attempts/{attempt}/execute-retry", h.auth(http.StatusOK, h.retryWorkflowExecute))
 	mux.HandleFunc("PUT /v2/projects/{project_id}/runs/{run_id}/attempts/{attempt}/completion-requests/{key}", h.route(http.StatusOK, true, h.completeWorkflowExecute))

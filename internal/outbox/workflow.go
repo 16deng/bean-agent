@@ -33,12 +33,25 @@ type workflowCopyStore interface {
 
 // SaveWorkflowCompletion makes the exact V2 request durable before transmission.
 func (b *Box) SaveWorkflowCompletion(completion domain.WorkflowExecuteCompletion) (WorkflowKey, error) {
-	key := WorkflowKey{ProjectID: completion.ProjectID, RunID: completion.RunID, Attempt: completion.Attempt}
-	dir, err := key.dir()
+	_, _, digest, err := completion.Digests()
 	if err != nil {
 		return WorkflowKey{}, err
 	}
-	_, _, digest, err := completion.Digests()
+	return b.saveWorkflow(WorkflowKey{completion.ProjectID, completion.RunID, completion.Attempt}, digest, completion)
+}
+
+// SaveWorkflowReviewCompletion seals the decision and its exact delivery target
+// under the same one-payload-per-attempt rule as execution.
+func (b *Box) SaveWorkflowReviewCompletion(completion domain.WorkflowReviewCompletion) (WorkflowKey, error) {
+	digest, err := completion.Digest()
+	if err != nil {
+		return WorkflowKey{}, err
+	}
+	return b.saveWorkflow(WorkflowKey{completion.ProjectID, completion.RunID, completion.Attempt}, digest, completion)
+}
+
+func (b *Box) saveWorkflow(key WorkflowKey, digest string, completion any) (WorkflowKey, error) {
+	dir, err := key.dir()
 	if err != nil {
 		return WorkflowKey{}, err
 	}
@@ -60,46 +73,85 @@ func (b *Box) SaveWorkflowCompletion(completion domain.WorkflowExecuteCompletion
 	return key, nil
 }
 
-// ResendWorkflowCompletion retains pending bytes until DeviceClient verifies
-// the exact control receipt. A transport error leaves the request available.
-func (b *Box) ResendWorkflowCompletion(ctx context.Context, worker client.DeviceClient, key WorkflowKey) (domain.WorkflowCompletionReceipt, error) {
+type workflowCopy struct {
+	store   workflowCopyStore
+	path    string
+	payload []byte
+	digest  string
+}
+
+func (b *Box) loadWorkflow(key WorkflowKey, completion any) (workflowCopy, error) {
 	dir, err := key.dir()
 	if err != nil {
-		return domain.WorkflowCompletionReceipt{}, err
+		return workflowCopy{}, err
 	}
 	copies, ok := b.files.(workflowCopyStore)
 	if !ok {
-		return domain.WorkflowCompletionReceipt{}, domain.Unavailable
+		return workflowCopy{}, domain.Unavailable
 	}
 	digest, err := b.files.ReadCopy(dir + "/sha256")
 	if err != nil {
-		return domain.WorkflowCompletionReceipt{}, err
+		return workflowCopy{}, err
 	}
 	if !domain.ValidDigest(string(digest)) {
-		return domain.WorkflowCompletionReceipt{}, domain.BadArtifact
+		return workflowCopy{}, domain.BadArtifact
 	}
 	path := dir + "/completion.json"
 	payload, err := copies.ReadWorkflowCopy(path, string(digest))
 	if err != nil {
-		return domain.WorkflowCompletionReceipt{}, err
+		return workflowCopy{}, err
 	}
 	if domain.Hash(payload) != string(digest) {
-		return domain.WorkflowCompletionReceipt{}, domain.Changed
+		return workflowCopy{}, domain.Changed
 	}
+	if json.Unmarshal(payload, completion) != nil {
+		return workflowCopy{}, domain.BadArtifact
+	}
+	return workflowCopy{copies, path, payload, string(digest)}, nil
+}
+
+func (c workflowCopy) confirm() error {
+	err := c.store.RemoveWorkflowCopy(c.path, c.payload)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+// ResendWorkflowCompletion retains pending bytes until DeviceClient verifies
+// the exact control receipt. A transport error leaves the request available.
+func (b *Box) ResendWorkflowCompletion(ctx context.Context, worker client.DeviceClient, key WorkflowKey) (domain.WorkflowCompletionReceipt, error) {
 	var completion domain.WorkflowExecuteCompletion
-	if json.Unmarshal(payload, &completion) != nil || completion.ProjectID != key.ProjectID ||
-		completion.RunID != key.RunID || completion.Attempt != key.Attempt {
-		return domain.WorkflowCompletionReceipt{}, domain.BadArtifact
+	saved, err := b.loadWorkflow(key, &completion)
+	if err != nil {
+		return domain.WorkflowCompletionReceipt{}, err
 	}
-	if _, _, canonical, err := completion.Digests(); err != nil || canonical != string(digest) {
+	if _, _, canonical, err := completion.Digests(); err != nil || canonical != saved.digest ||
+		completion.ProjectID != key.ProjectID || completion.RunID != key.RunID || completion.Attempt != key.Attempt {
 		return domain.WorkflowCompletionReceipt{}, domain.BadArtifact
 	}
 	receipt, err := worker.CompleteWorkflowExecute(ctx, completion)
 	if err != nil {
 		return domain.WorkflowCompletionReceipt{}, err
 	}
-	if err := copies.RemoveWorkflowCopy(path, payload); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return receipt, err
+	return receipt, saved.confirm()
+}
+
+// ResendWorkflowReviewCompletion sends only the saved decision. An archived
+// receipt records late evidence for the original attempt and is returned as is.
+func (b *Box) ResendWorkflowReviewCompletion(ctx context.Context, worker client.DeviceClient, key WorkflowKey) (domain.WorkflowReviewCompletionReceipt, error) {
+	var completion domain.WorkflowReviewCompletion
+	saved, err := b.loadWorkflow(key, &completion)
+	if err != nil {
+		return domain.WorkflowReviewCompletionReceipt{}, err
 	}
-	return receipt, nil
+	if canonical, err := completion.Digest(); err != nil || canonical != saved.digest ||
+		completion.ProjectID != key.ProjectID || completion.RunID != key.RunID || completion.Attempt != key.Attempt {
+		return domain.WorkflowReviewCompletionReceipt{}, domain.BadArtifact
+	}
+	receipt, err := worker.CompleteWorkflowReview(ctx, completion)
+	if err != nil {
+		return domain.WorkflowReviewCompletionReceipt{}, err
+	}
+	return receipt, saved.confirm()
 }
