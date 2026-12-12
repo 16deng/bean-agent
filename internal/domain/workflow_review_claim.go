@@ -15,14 +15,18 @@ type WorkflowReviewClaimRequest struct {
 
 func (r *WorkflowReviewClaimRequest) UnmarshalJSON(raw []byte) error {
 	var request WorkflowReviewClaimRequest
-	if err := decodeWorkflowFields(raw, map[string]any{
-		"revision": &request.Revision, "digest": &request.Digest, "harness": &request.Harness,
-		"delivery_id": &request.DeliveryID, "delivery_digest": &request.DeliveryDigest,
-	}); err != nil {
+	if err := decodeWorkflowFields(raw, workflowReviewClaimFields(&request)); err != nil {
 		return err
 	}
 	*r = request
 	return nil
+}
+
+func workflowReviewClaimFields(request *WorkflowReviewClaimRequest) map[string]any {
+	return map[string]any{
+		"revision": &request.Revision, "digest": &request.Digest, "harness": &request.Harness,
+		"delivery_id": &request.DeliveryID, "delivery_digest": &request.DeliveryDigest,
+	}
 }
 
 func (r WorkflowReviewClaimRequest) Validate() error {

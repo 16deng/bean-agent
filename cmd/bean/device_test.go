@@ -14,6 +14,7 @@ import (
 
 	"github.com/16deng/bean-agent/internal/client"
 	"github.com/16deng/bean-agent/internal/domain"
+	"github.com/16deng/bean-agent/internal/workerengine"
 )
 
 func TestDevicePairingHTTP(t *testing.T) {
@@ -72,6 +73,9 @@ func TestDevicePairingHTTP(t *testing.T) {
 	var session domain.DeviceSession
 	if err != nil || json.Unmarshal(raw, &session) != nil || session.Thread != domain.Thread || session.Device != "laptop" || session.Generation != p.Generation || !domain.ValidDigest(session.Ticket) || session.Ticket == p.Generation || bytes.Contains(raw, []byte(p.Code)) {
 		t.Fatal("invalid local identity")
+	}
+	if loaded, err := workerengine.LoadSession(state); err != nil || loaded != session {
+		t.Fatal("saved identity could not be loaded")
 	}
 	var status map[string]string
 	if json.Unmarshal(output.Bytes(), &status) != nil || len(status) != 3 || status["device"] != "laptop" || status["thread_id"] != domain.Thread || status["path"] != file || bytes.Contains(output.Bytes(), []byte(p.Code)) || bytes.Contains(output.Bytes(), []byte(session.Ticket)) {

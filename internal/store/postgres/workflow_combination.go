@@ -25,40 +25,47 @@ func (s *Store) WorkflowCombination(ctx context.Context, actor, projectID string
 		if err := lockWorkflowProject(ctx, tx, projectID); err != nil {
 			return err
 		}
-		plan, err := scanWorkflowPlan(tx.QueryRow(ctx, workflowPlanQuery, projectID, revision))
-		if errors.Is(err, domain.Missing) {
-			return domain.Stale
-		}
-		if err != nil {
-			return err
-		}
-		if plan.Status != "approved" || plan.Digest != digest || plan.ApprovedBy == nil || *plan.ApprovedBy != "owner" {
-			return domain.Stale
-		}
-		if plan.Spec.Reviewer == "" {
-			return domain.ReviewRequired
-		}
-		issues, err := plan.Spec.ExecutionOrder()
-		if err != nil {
-			return domain.BadArtifact
-		}
-		snapshot = domain.WorkflowCombination{
-			ProjectID: projectID, PlanRevision: revision, PlanDigest: digest, BaseCommit: plan.Spec.BaseCommit,
-			ChecksResolved: plan.Spec.ChecksResolved, Inputs: make([]domain.WorkflowCombinationInput, 0, len(issues)),
-		}
-		previous := make(map[string]domain.WorkflowDelivery, len(issues))
-		for _, issue := range issues {
-			input, err := workflowCombinationInput(ctx, tx, plan, issue, previous)
-			if err != nil {
-				return err
-			}
-			snapshot.Inputs = append(snapshot.Inputs, input)
-			previous[issue.IssueKey] = input.Delivery
-		}
-		return nil
+		var err error
+		snapshot, err = workflowCombinationSnapshot(ctx, tx, projectID, revision, digest)
+		return err
 	})
 	if err != nil {
 		return domain.WorkflowCombination{}, err
+	}
+	return snapshot, nil
+}
+
+// The caller holds the project lock through the read and any dependent write.
+func workflowCombinationSnapshot(ctx context.Context, tx pgx.Tx, projectID string, revision int, digest string) (domain.WorkflowCombination, error) {
+	plan, err := scanWorkflowPlan(tx.QueryRow(ctx, workflowPlanQuery, projectID, revision))
+	if errors.Is(err, domain.Missing) {
+		return domain.WorkflowCombination{}, domain.Stale
+	}
+	if err != nil {
+		return domain.WorkflowCombination{}, err
+	}
+	if plan.Status != "approved" || plan.Digest != digest || plan.ApprovedBy == nil || *plan.ApprovedBy != "owner" {
+		return domain.WorkflowCombination{}, domain.Stale
+	}
+	if plan.Spec.Reviewer == "" {
+		return domain.WorkflowCombination{}, domain.ReviewRequired
+	}
+	issues, err := plan.Spec.ExecutionOrder()
+	if err != nil {
+		return domain.WorkflowCombination{}, domain.BadArtifact
+	}
+	snapshot := domain.WorkflowCombination{
+		ProjectID: projectID, PlanRevision: revision, PlanDigest: digest, BaseCommit: plan.Spec.BaseCommit,
+		ChecksResolved: plan.Spec.ChecksResolved, Inputs: make([]domain.WorkflowCombinationInput, 0, len(issues)),
+	}
+	previous := make(map[string]domain.WorkflowDelivery, len(issues))
+	for _, issue := range issues {
+		input, err := workflowCombinationInput(ctx, tx, plan, issue, previous)
+		if err != nil {
+			return domain.WorkflowCombination{}, err
+		}
+		snapshot.Inputs = append(snapshot.Inputs, input)
+		previous[issue.IssueKey] = input.Delivery
 	}
 	return snapshot, nil
 }
