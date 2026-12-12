@@ -59,7 +59,7 @@ func TestMCPWorkflowDraftPlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	spec := domain.WorkflowPlanSpec{
-		Goal: "给安装步骤补示例", BaseCommit: base, Acceptor: "owner",
+		Goal: "给安装步骤补示例 \ufffd 🚀", BaseCommit: base, Acceptor: "owner",
 		ChecksResolved: domain.WorkflowChecks{{"go", "test", "./..."}},
 		Issues: []domain.WorkflowIssueSpec{
 			{IssueKey: "docs", Title: "补示例", Role: "developer", WritePaths: []string{"docs/install.md"}},
@@ -78,7 +78,21 @@ func TestMCPWorkflowDraftPlan(t *testing.T) {
 	const forcedStatus = `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"bean_draft_plan","arguments":{"project_id":"proj_mcp_plan","spec":{"status":"approved"}}}}`
 	badPlan := spec
 	badPlan.ChecksResolved = domain.WorkflowChecks{{""}}
-	replies := runMCP(t, f.addr, f.main, mcpInitialize, listCall, draftCall(id, spec),
+	// Match the HTTP Unicode cases using original JSON text, before Go can replace it.
+	draft := strings.Replace(draftCall(id, spec), "🚀", `\ud83d\ude80`, 1)
+	frames := []string{mcpInitialize}
+	for _, invalid := range []string{`\ud800`, `\udfff`, "\xff"} {
+		frames = append(frames, strings.Replace(draft, "\ufffd", invalid, 1))
+	}
+	rejected := runMCP(t, f.addr, f.main, frames...)
+	if len(rejected) != len(frames) {
+		t.Fatalf("expected %d MCP replies, got %d", len(frames), len(rejected))
+	}
+	for _, reply := range rejected[1:] {
+		reply.check(t, string(domain.Invalid))
+	}
+	requireWorkflowDrafts(t, f.dsn, id, 0)
+	replies := runMCP(t, f.addr, f.main, mcpInitialize, listCall, draft,
 		forcedApproval, forcedStatus, draftCall("proj_missing", spec), draftCall(id, badPlan))
 	if len(replies) != 7 {
 		t.Fatalf("wrong number of MCP replies: %d", len(replies))
@@ -125,7 +139,7 @@ func TestMCPWorkflowDraftPlan(t *testing.T) {
 	replies[6].check(t, string(domain.Invalid))
 	runMCP(t, f.addr, "unrecognized-fixture", mcpInitialize, draftCall(id, spec))[1].check(t, "unauthenticated")
 	read, err := owner.WorkflowPlan(ctx, id, 1)
-	if err != nil || read.Digest != digest || read.Status != "draft" {
+	if err != nil || read.Digest != digest || read.Status != "draft" || read.Spec.Goal != spec.Goal {
 		t.Fatalf("stored draft readback: %+v (%v)", read, err)
 	}
 	t.Run("lost reply after commit does not redraft", func(t *testing.T) {
@@ -177,7 +191,7 @@ func TestMCPWorkflowDraftPlan(t *testing.T) {
 			read.Status != "draft" || read.CreatedBy != "main" || read.ApprovedAt != nil || read.ApprovedBy != nil {
 			t.Fatalf("owner could not recover the exact unapproved draft: %+v (%v)", read, err)
 		}
-		requireOnlyWorkflowDraft(t, f.dsn, lossID)
+		requireWorkflowDrafts(t, f.dsn, lossID, 1)
 	})
 	if _, err := owner.Call(ctx, "POST", "/v1/threads/ledger/main", domain.MainHandoff{
 		ExpectedEpoch: 1, Name: "new-fixture-main", Digest: domain.Hash([]byte("new-fixture-main-credential-9284")),
@@ -185,10 +199,10 @@ func TestMCPWorkflowDraftPlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	runMCP(t, f.addr, f.main, mcpInitialize, draftCall(id, spec))[1].check(t, "unauthenticated")
-	requireOnlyWorkflowDraft(t, f.dsn, id)
+	requireWorkflowDrafts(t, f.dsn, id, 1)
 }
 
-func requireOnlyWorkflowDraft(t *testing.T, dsn, id string) {
+func requireWorkflowDrafts(t *testing.T, dsn, id string, want int) {
 	t.Helper()
 	ctx := t.Context()
 	conn, err := pgx.Connect(ctx, dsn)
@@ -202,7 +216,7 @@ func requireOnlyWorkflowDraft(t *testing.T, dsn, id string) {
 		(SELECT count(*) FROM bean_v2_plans WHERE project_id=$1 AND status='approved'),
 		(SELECT count(*) FROM bean_v2_issues WHERE project_id=$1),
 		(SELECT count(*) FROM bean_v2_runs r JOIN bean_v2_issues i ON i.issue_id=r.issue_id WHERE i.project_id=$1)`, id).
-		Scan(&drafts, &approved, &issues, &runs); err != nil || drafts != 1 || approved != 0 || issues != 0 || runs != 0 {
-		t.Fatalf("expected one draft, zero approved/Issue/Run: %d, %d, %d, %d (%v)", drafts, approved, issues, runs, err)
+		Scan(&drafts, &approved, &issues, &runs); err != nil || drafts != want || approved != 0 || issues != 0 || runs != 0 {
+		t.Fatalf("expected %d drafts, zero approved/Issue/Run: %d, %d, %d, %d (%v)", want, drafts, approved, issues, runs, err)
 	}
 }

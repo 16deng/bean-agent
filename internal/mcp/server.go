@@ -198,7 +198,8 @@ func callTool(ctx context.Context, c client.Client, name string, raw json.RawMes
 			ProjectID string                   `json:"project_id"`
 			Spec      *domain.WorkflowPlanSpec `json:"spec"`
 		}
-		if !decodeArguments(raw, &a) || a.Spec == nil {
+		// Check the original text before decoding can replace malformed input with U+FFFD.
+		if !domain.ValidWorkflowJSONText(raw) || !decodeArguments(raw, &a) || a.Spec == nil {
 			return toolError(domain.Invalid), nil
 		}
 		value, err = c.DraftWorkflowPlan(ctx, a.ProjectID, *a.Spec)
