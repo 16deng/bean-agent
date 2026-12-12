@@ -98,8 +98,8 @@ func run(args []string) error {
 	if e != nil {
 		return e
 	}
-	if len(args) == 1 && args[0] == "serve" {
-		return serve(a)
+	if args[0] == "serve" {
+		return serve(a, args[1:]...)
 	}
 	token := os.Getenv("BEAN_TOKEN")
 	if token == "" {
@@ -505,7 +505,10 @@ func readHandoffDigest(r io.Reader) (string, error) {
 	return domain.Hash([]byte(token)), nil
 }
 
-func serve(a string) error {
+func serve(a string, args ...string) error {
+	if !validLocalWorkers(args) {
+		return errors.New(localWorkerUsage)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	initCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -536,7 +539,11 @@ func serve(a string) error {
 		}
 	}
 	mainToken := os.Getenv("BEAN_MAIN_TOKEN")
-	h, e := control.NewWithFollowObserver(s, os.Getenv("BEAN_OWNER_TOKEN"), mainToken, os.Getenv("BEAN_WORKER_TOKEN"), host, observer)
+	admit, e := localWorkflowAdmission(initCtx, s, a, args)
+	if e != nil {
+		return e
+	}
+	h, e := control.NewWithWorkflowAdmission(s, os.Getenv("BEAN_OWNER_TOKEN"), mainToken, os.Getenv("BEAN_WORKER_TOKEN"), host, observer, admit)
 	if e != nil {
 		return e
 	}

@@ -89,7 +89,7 @@ bean
 
 Codex、Claude Code 和外部命令适配器都使用同一套执行与模型查询接口。讨论、拟稿、开发、审查和汇总通过请求中的 `role` 表明当前职责。开发请求交接本工单获准的文件版本，审查请求交接候选的补丁、摘要和测试结果。适配器回传原生会话编号和答复，工作台负责校验候选、执行项目检查和记录签收。外部命令应在成功时只向标准输出写一份 `{"session":"…","text":"…"}`，失败时以非零退出。每次调用在独立的临时目录运行。
 
-把一个已安装的适配器登记为 Agent。下面的 `reviewer.json` 以 [Antigravity 审查适配器](https://github.com/16deng/bean-agent/pull/63) 为例，将路径换成本机的实际路径。
+把一个已安装的适配器登记为 Agent。下面的 `reviewer.json` 以 [Antigravity 审查适配器](workspace-antigravity-review.md) 为例，将路径换成本机的实际路径。
 
 ```json
 {
