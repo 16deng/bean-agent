@@ -47,22 +47,8 @@ func (s *Store) RecordWorkflowCombination(ctx context.Context, actor string, evi
 		if err != nil {
 			return err
 		}
-		if snapshot.BaseCommit != evidence.BaseCommit || len(snapshot.Inputs) != len(evidence.Sources) {
-			return domain.Stale
-		}
-		for i, input := range snapshot.Inputs {
-			if evidence.Sources[i] != input.Source() {
-				return domain.Stale
-			}
-		}
-		checks := snapshot.ChecksInOrder()
-		if len(checks) != len(evidence.Checks) {
-			return domain.BadArtifact
-		}
-		for i, argv := range checks {
-			if !slices.Equal(argv, evidence.Checks[i].Argv) {
-				return domain.BadArtifact
-			}
+		if err := verifyWorkflowCombinationEvidence(evidence, snapshot); err != nil {
+			return err
 		}
 		return tx.QueryRow(ctx, `INSERT INTO bean_v2_combination_evidence
 			(project_id, plan_revision, evidence_sha256, evidence_json, checks_passed, recorded_by, recorded_at)
@@ -74,4 +60,25 @@ func (s *Store) RecordWorkflowCombination(ctx context.Context, actor string, evi
 	}
 	receipt.RecordedAt = receipt.RecordedAt.UTC()
 	return receipt, nil
+}
+
+func verifyWorkflowCombinationEvidence(evidence domain.WorkflowCombinationEvidence, snapshot domain.WorkflowCombination) error {
+	if snapshot.BaseCommit != evidence.BaseCommit || len(snapshot.Inputs) != len(evidence.Sources) {
+		return domain.Stale
+	}
+	for i, input := range snapshot.Inputs {
+		if evidence.Sources[i] != input.Source() {
+			return domain.Stale
+		}
+	}
+	checks := snapshot.ChecksInOrder()
+	if len(checks) != len(evidence.Checks) {
+		return domain.BadArtifact
+	}
+	for i, argv := range checks {
+		if !slices.Equal(argv, evidence.Checks[i].Argv) {
+			return domain.BadArtifact
+		}
+	}
+	return nil
 }
