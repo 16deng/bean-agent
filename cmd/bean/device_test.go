@@ -7,15 +7,113 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	"github.com/16deng/bean-agent/internal/client"
 	"github.com/16deng/bean-agent/internal/domain"
 	"github.com/16deng/bean-agent/internal/workerengine"
 )
+
+func TestWorkerPairStatePath(t *testing.T) {
+	prog, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := domain.DeviceSession{Device: "fixture", Thread: domain.Thread,
+		Ticket: domain.Hash([]byte("synthetic ticket")), Generation: domain.Hash([]byte("synthetic generation"))}
+	envelope, err := json.Marshal(domain.PairCode{Device: want.Device, Generation: want.Generation, Code: domain.Hash([]byte("synthetic code"))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/pairings/redeem" {
+			t.Error("unexpected pairing request")
+		}
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(want)
+	}))
+	defer server.Close()
+
+	for _, tc := range []struct {
+		name, state, expected string
+	}{
+		{"ordinary", "./真 目录//中文 状态/.", "真 目录/中文 状态"},
+		{"relative", "入口/../中文 状态", "真 目录/中文 状态"},
+		{"absolute", "入口/../中文 状态/", "真 目录/中文 状态"},
+		{"occupied", "入口/../中文 状态", ""},
+		{"missing", "不存在/../中文 状态", ""},
+		{"dangling", "断 链/../中文 状态", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			t.Chdir(root)
+			if err := os.MkdirAll("真 目录/下一层", 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("真 目录/下一层", "入口"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("不存在", "断 链"); err != nil {
+				t.Fatal(err)
+			}
+			if tc.name == "occupied" {
+				if err := os.Mkdir("真 目录/中文 状态", 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			state := tc.state
+			if tc.name == "absolute" {
+				state = root + "/" + state // filepath.Join would remove 入口/.. before the CLI sees it.
+			}
+			before := requests.Load()
+			cmd := exec.CommandContext(t.Context(), prog, "worker", "pair", "--url", server.URL, "--state", state)
+			cmd.Env = []string{"BEAN_TEST_CLI=1"}
+			cmd.Stdin = bytes.NewReader(envelope)
+			out, err := cmd.Output()
+			if _, statErr := os.Lstat("中文 状态"); !os.IsNotExist(statErr) {
+				t.Error("state created under the lexically cleaned parent")
+			}
+			if tc.expected == "" {
+				var exit *exec.ExitError
+				if !errors.As(err, &exit) || exit.ExitCode() != 1 || len(out) != 0 || requests.Load() != before {
+					t.Fatal("invalid state must fail before redemption without a receipt")
+				}
+				if tc.name == "occupied" {
+					if entries, err := os.ReadDir("真 目录/中文 状态"); err != nil || len(entries) != 0 {
+						t.Fatal("existing state was changed")
+					}
+				}
+				return
+			}
+			if err != nil || requests.Load() != before+1 {
+				t.Fatal("pairing did not redeem exactly once")
+			}
+			var receipt map[string]string
+			if json.Unmarshal(out, &receipt) != nil || len(receipt) != 3 || receipt["device"] != want.Device || receipt["thread_id"] != want.Thread {
+				t.Fatal("invalid worker receipt")
+			}
+			expected := filepath.Join(tc.expected, workerengine.SessionFile)
+			if tc.name == "ordinary" && receipt["path"] != expected {
+				t.Fatal("ordinary pairing receipt no longer uses a clean path")
+			}
+			file, fileErr := os.Stat(expected)
+			reported, pathErr := os.Stat(receipt["path"])
+			if fileErr != nil || pathErr != nil || !os.SameFile(file, reported) {
+				t.Fatal("receipt did not identify the file under the requested parent")
+			}
+			if got, err := workerengine.LoadSession(state); err != nil || got != want {
+				t.Fatal("could not reload worker identity using the original state path")
+			}
+		})
+	}
+}
 
 func TestDevicePairingHTTP(t *testing.T) {
 	f := titleProject(t)

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/16deng/bean-agent/internal/coding"
@@ -108,6 +109,45 @@ func TestPendingCodeSurvivesUntilMatchingReceipt(t *testing.T) {
 		t.Fatal("duplicate receipt", err)
 	}
 	t.Logf("reopened Run 1/%s at %s; unsuitable receipts retained the bytes; confirmed %s removed only the candidate", p.Attempt, p.Hash, ack.State)
+}
+
+func TestLoadKeepsUnpublishedCandidate(t *testing.T) {
+	root := t.TempDir()
+	box, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer box.Close()
+	key := Key{Run: 1, Attempt: "interrupted"}
+	dir, err := key.dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := []byte("package ledger\n")
+	if err := box.files.SaveCopy(dir+"/sha256", []byte(domain.Hash(code))); err != nil {
+		t.Fatal(err)
+	}
+	const stage = ".saving-candidate.go"
+	if _, err := box.Load(key); !errors.Is(err, os.ErrNotExist) || strings.Contains(err.Error(), stage) {
+		t.Fatalf("ordinary missing candidate = %v", err)
+	}
+	path := filepath.Join(root, dir, stage)
+	for _, data := range [][]byte{code[:4], code} {
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		p, err := box.Load(key)
+		if !errors.Is(err, os.ErrNotExist) || p.Code != nil || !strings.Contains(err.Error(), stage) ||
+			!strings.Contains(err.Error(), "may be incomplete") || !strings.Contains(err.Error(), "compare") {
+			t.Fatalf("load with %d staged bytes = %v", len(data), err)
+		}
+		if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, data) {
+			t.Fatalf("changed staged copy: %v", err)
+		}
+		if _, err := os.Lstat(filepath.Join(root, dir, "candidate.go")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("published staged copy: %v", err)
+		}
+	}
 }
 
 func TestInterruptedLocalWritesAndCleanup(t *testing.T) {

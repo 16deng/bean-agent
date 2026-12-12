@@ -153,7 +153,16 @@ func (h *Host) ReadCopy(path string) ([]byte, error) {
 	if err = prepareCopy(dir, name, domain.MaxReport); err != nil {
 		return nil, err
 	}
-	return read(dir, name)
+	data, err := read(dir, name)
+	if name == "candidate.go" && errors.Is(err, unix.ENOENT) {
+		stage := ".saving-" + name
+		if file, _, stageErr := openReport(dir, stage); stageErr == nil {
+			_ = file.Close()
+			return nil, fmt.Errorf("candidate.go is missing (%w) and %s may be incomplete. "+
+				"Keep it and compare it with the original before retrying", err, stage)
+		}
+	}
+	return data, err
 }
 
 func (h *Host) ReadWorkflowCopy(path, digest string) ([]byte, error) {

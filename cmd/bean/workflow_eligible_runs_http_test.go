@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -13,7 +16,77 @@ import (
 	"github.com/16deng/bean-agent/internal/control"
 	"github.com/16deng/bean-agent/internal/domain"
 	"github.com/16deng/bean-agent/internal/store/postgres"
+	"github.com/16deng/bean-agent/internal/workerengine"
 )
+
+func workerSelectorState(t *testing.T, session domain.DeviceSession) string {
+	t.Helper()
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("private worker sessions require Linux or macOS")
+	}
+	state := filepath.Join(t.TempDir(), "worker")
+	raw, err := json.Marshal(session)
+	if err != nil || os.Mkdir(state, 0700) != nil || os.WriteFile(filepath.Join(state, workerengine.SessionFile), raw, 0600) != nil {
+		t.Fatal("could not seed private worker state")
+	}
+	return state
+}
+
+func TestWorkerEligibleRunsRejectsUnsafeInputAndReplies(t *testing.T) {
+	session := domain.DeviceSession{Device: "fixture", Thread: domain.Thread,
+		Ticket: domain.Hash([]byte("synthetic ticket")), Generation: domain.Hash([]byte("synthetic generation"))}
+	state := workerSelectorState(t, session)
+	trap := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("worker followed a redirect or sent an invalid request")
+	}))
+	defer trap.Close()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var scope domain.WorkflowEligibleRunsRequest
+		if json.NewDecoder(r.Body).Decode(&scope) != nil || r.Header.Get("Authorization") != "Device "+session.Ticket {
+			t.Error("invalid discovery request")
+			return
+		}
+		switch scope.Role {
+		case "redirect":
+			http.Redirect(w, r, trap.URL, http.StatusSeeOther)
+		case "fault":
+			http.Error(w, session.Ticket, http.StatusForbidden)
+		default:
+			echo := session.Ticket
+			if scope.Role == "digest" {
+				echo = domain.Hash([]byte(echo))
+			} else if scope.Role == "generation" {
+				echo = session.Generation
+			}
+			_ = json.NewEncoder(w).Encode([]domain.WorkflowEligibleRun{{
+				ProjectID: "project", PlanRevision: 1, PlanDigest: domain.Hash([]byte("plan")),
+				IssueID: "issue_" + domain.Hash([]byte("issue")), IssueKey: "issue", RunID: "run_" + echo, Attempt: 1, Kind: "execute",
+			}})
+		}
+	}))
+	defer server.Close()
+	args := []string{"--url", trap.URL, "--state", state, "--project", "project", "--harness", "fixture", "--role", "developer", "--kind", "execute"}
+	reject := func(args []string) {
+		t.Helper()
+		var out bytes.Buffer
+		err := listWorkerEligibleRuns(t.Context(), args, &out)
+		if err == nil || out.Len() != 0 || strings.Contains(err.Error(), session.Ticket) ||
+			strings.Contains(err.Error(), session.Generation) || strings.Contains(err.Error(), domain.Hash([]byte(session.Ticket))) {
+			t.Fatal("worker accepted unsafe input or disclosed private data")
+		}
+	}
+	reject(args[2:])
+	for index, value := range map[int]string{1: trap.URL + "/path", 3: t.TempDir(), 5: "../other", 7: "", 9: "", 11: "claim"} {
+		bad := append([]string(nil), args...)
+		bad[index] = value
+		reject(bad)
+	}
+	args[1] = server.URL
+	for _, role := range []string{"redirect", "fault", "ticket", "digest", "generation"} {
+		args[9] = role
+		reject(args)
+	}
+}
 
 func TestRD02WorkflowEligibleRunsHTTP(t *testing.T) {
 	ctx := t.Context()
@@ -99,6 +172,24 @@ func TestRD02WorkflowEligibleRunsHTTP(t *testing.T) {
 	}
 	executorSession, executor := pair("fixture-executor")
 	reviewerSession, reviewer := pair("fixture-reviewer")
+	checkCLI := func(name, origin string, session domain.DeviceSession, scope domain.WorkflowEligibleRunsRequest, wantErr error, want ...domain.WorkflowEligibleRun) {
+		t.Run("worker/"+name, func(t *testing.T) {
+			state := workerSelectorState(t, session)
+			// A worker must use only the supplied loopback URL and paired Device identity.
+			out, stderr, err := runBeanCLI(t, &fixture{addr: "unused.invalid:80"}, state, "", "worker", "eligible-runs",
+				"--url", origin, "--state", state, "--project", project, "--harness", scope.Harness, "--role", scope.Role, "--kind", scope.Kind)
+			if wantErr != nil {
+				if err == nil || stderr != wantErr.Error() || out != "" {
+					t.Fatal("worker did not return just the expected failure")
+				}
+				return
+			}
+			expected, _ := json.Marshal(append([]domain.WorkflowEligibleRun{}, want...))
+			if err != nil || stderr != "" || out != string(expected) {
+				t.Fatal("worker did not return exactly the eligible selectors")
+			}
+		})
+	}
 	request := domain.WorkflowEligibleRunsRequest{Harness: harness, Role: "developer", Kind: "execute", Limit: 1}
 	path := "/v2/projects/" + project + "/eligible-runs"
 	raw, err := json.Marshal(request)
@@ -180,6 +271,8 @@ func TestRD02WorkflowEligibleRunsHTTP(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(runs, []domain.WorkflowEligibleRun{want}) {
 		t.Fatalf("execute selectors: %+v (%v)", runs, err)
 	}
+	checkCLI("default-denied", withoutAdmission.URL, executorSession, request, domain.Denied)
+	checkCLI("execute", server.URL, executorSession, request, nil, want)
 	reply := send(server.URL, path, authorization, string(raw), http.StatusOK)
 	for _, private := range []string{base, "guide-private.txt", "doc-private.txt", executorSession.Ticket, executorSession.Generation, foreign.RunID, otherRole.RunID} {
 		if bytes.Contains(reply, []byte(private)) {
@@ -236,6 +329,8 @@ func TestRD02WorkflowEligibleRunsHTTP(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(runs, []domain.WorkflowEligibleRun{reviewWant}) {
 		t.Fatalf("review selectors: %+v (%v)", runs, err)
 	}
+	checkCLI("review", server.URL, reviewerSession, reviewRequest, nil, reviewWant)
+	checkCLI("own-review-hidden", server.URL, executorSession, reviewRequest, nil)
 	if runs, err := executor.ListWorkflowEligibleRuns(ctx, project, reviewRequest); err != nil ||
 		!reflect.DeepEqual(runs, []domain.WorkflowEligibleRun{}) {
 		t.Fatalf("executor saw its own review selector: %+v (%v)", runs, err)
@@ -266,4 +361,5 @@ func TestRD02WorkflowEligibleRunsHTTP(t *testing.T) {
 	if runs, err := reviewer.ListWorkflowEligibleRuns(ctx, project, reviewRequest); err != domain.InvalidDeviceTicket || runs != nil {
 		t.Fatalf("revoked discovery: %+v (%v)", runs, err)
 	}
+	checkCLI("revoked", server.URL, reviewerSession, reviewRequest, domain.InvalidDeviceTicket)
 }
