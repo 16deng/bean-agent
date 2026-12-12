@@ -40,26 +40,7 @@ type registrationIntent struct {
 // common directory and preserves the requested identity before contacting control.
 func RegisterRepository(ctx context.Context, dir, name, controlAddr string, registry Registry) (domain.Project, error) {
 	var zero domain.Project
-	absDir, err := filepath.Abs(dir)
-	if err != nil {
-		return zero, err
-	}
-	top, err := gitWTRunContext(ctx, absDir, "", nil, "rev-parse", "--show-toplevel")
-	if err != nil {
-		if ctx.Err() != nil {
-			return zero, ctx.Err()
-		}
-		return zero, fmt.Errorf("not a git repository: %s", absDir)
-	}
-	worktree, err := filepath.EvalSymlinks(strings.TrimSuffix(string(top), "\n"))
-	if err != nil {
-		return zero, err
-	}
-	common, err := gitWTRunContext(ctx, worktree, "", nil, "rev-parse", "--path-format=absolute", "--git-common-dir")
-	if err != nil {
-		return zero, err
-	}
-	gitDir, err := filepath.EvalSymlinks(strings.TrimSuffix(string(common), "\n"))
+	worktree, gitDir, err := repositoryBindingDirectories(ctx, dir)
 	if err != nil {
 		return zero, err
 	}
@@ -81,8 +62,7 @@ func RegisterRepository(ctx context.Context, dir, name, controlAddr string, regi
 	case resuming && doc.Pending == nil:
 		return zero, fmt.Errorf("project already initialized (%s exists)", filepath.Join(gitDir, BindingFile))
 	case errors.Is(err, os.ErrNotExist):
-		_, port, splitErr := net.SplitHostPort(controlAddr)
-		if n, err := strconv.ParseUint(port, 10, 16); splitErr != nil || err != nil || n == 0 {
+		if !validBindingAddress(controlAddr) {
 			return zero, errors.New("BEAN_ADDR must include a numeric control port")
 		}
 		registration, err := registrationFromGit(ctx, worktree, name)
@@ -158,6 +138,132 @@ func WithGitWorktreeRegistration(ctx context.Context, gitDir string, change func
 	return change()
 }
 
+func validBindingAddress(addr string) bool {
+	_, port, splitErr := net.SplitHostPort(addr)
+	n, err := strconv.ParseUint(port, 10, 16)
+	return splitErr == nil && err == nil && n != 0
+}
+
+func repositoryBindingDirectories(ctx context.Context, dir string) (string, string, error) {
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return "", "", err
+	}
+	top, err := gitWTRunContext(ctx, absDir, "", nil, "rev-parse", "--show-toplevel")
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", "", ctx.Err()
+		}
+		return "", "", fmt.Errorf("not a git repository: %s", absDir)
+	}
+	worktree, err := filepath.EvalSymlinks(strings.TrimSuffix(string(top), "\n"))
+	if err != nil {
+		return "", "", err
+	}
+	gitDir, err := repositoryCommonDirectory(ctx, worktree)
+	if err != nil {
+		return "", "", err
+	}
+	return worktree, gitDir, nil
+}
+
+func repositoryCommonDirectory(ctx context.Context, dir string) (string, error) {
+	common, err := gitWTRunContext(ctx, dir, "", nil, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(strings.TrimSuffix(string(common), "\n"))
+}
+
+// ReadRepositoryBinding reads a completed binding shared by associated Git
+// worktrees, and returns the canonical root of the selected worktree.
+// Callers must match the binding to their project and verify the plan base.
+func ReadRepositoryBinding(ctx context.Context, dir string) (string, domain.ProjectBinding, error) {
+	var zero domain.ProjectBinding
+	if err := ctx.Err(); err != nil {
+		return "", zero, err
+	}
+	if dir == "" {
+		return "", zero, domain.Invalid
+	}
+	// Resolve links before filepath.Abs cleans ".." across a worktree boundary.
+	dir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", zero, domain.Invalid
+	}
+	worktree, gitDir, err := repositoryBindingDirectories(ctx, dir)
+	if err == nil && dir != worktree {
+		// core.worktree can redirect --show-toplevel to a different repository.
+		if selected, e := repositoryCommonDirectory(ctx, dir); e != nil || selected != gitDir {
+			err = domain.Invalid
+		}
+	}
+	if ctx.Err() != nil {
+		return "", zero, ctx.Err()
+	}
+	if err != nil {
+		return "", zero, domain.Invalid
+	}
+	host, err := Open(gitDir)
+	if err != nil {
+		return "", zero, domain.Unavailable
+	}
+	defer host.Close()
+	doc, body, err := readBindingDocument(host.root)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", zero, domain.Missing
+	}
+	if err != nil || !validBindingFields(body) {
+		return "", zero, domain.BadArtifact
+	}
+	if doc.Pending != nil {
+		return "", zero, domain.Pending
+	}
+	if doc.ProjectBinding == nil {
+		return "", zero, domain.BadArtifact
+	}
+	binding := *doc.ProjectBinding
+	registration := domain.ProjectRegistration{ProjectID: binding.ProjectID, Name: binding.Name, InitialCommit: binding.InitialCommit}
+	if !validBindingAddress(binding.ControlAddr) || !domain.ValidProjectID(binding.ProjectID) || registration.Validate() != nil {
+		return "", zero, domain.BadArtifact
+	}
+	return worktree, binding, nil
+}
+
+// The typed decoder checks the document shape, but encoding/json also accepts
+// duplicate or case-folded keys and replaces malformed Unicode. Reject these
+// ambiguities on verification without changing registration recovery.
+func validBindingFields(body []byte) bool {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	if token, err := dec.Token(); err != nil || token != json.Delim('{') {
+		return false
+	}
+	seen := make(map[string]bool)
+	for dec.More() {
+		token, err := dec.Token()
+		name, ok := token.(string)
+		var raw json.RawMessage
+		if err != nil || !ok || seen[name] || dec.Decode(&raw) != nil {
+			return false
+		}
+		seen[name] = true
+		switch name {
+		case "pending", "request":
+			if !validBindingFields(raw) {
+				return false
+			}
+		case "project_id", "name", "control_addr", "initial_commit", "git_remote":
+			if _, err := domain.DecodeWorkflowStoppedEvidence(raw); err != nil {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	token, err := dec.Token()
+	return err == nil && token == json.Delim('}')
+}
+
 func lockRegistration(ctx context.Context, fd int) error {
 	for {
 		if err := ctx.Err(); err != nil {
@@ -207,26 +313,31 @@ func registrationFromGit(ctx context.Context, worktree, name string) (domain.Pro
 }
 
 func readBinding(dir *os.File) (bindingDocument, error) {
+	doc, _, err := readBindingDocument(dir)
+	return doc, err
+}
+
+func readBindingDocument(dir *os.File) (bindingDocument, []byte, error) {
 	var doc bindingDocument
 	f, info, err := openReport(dir, BindingFile)
 	if err != nil {
-		return doc, err
+		return doc, nil, err
 	}
 	defer f.Close()
 	body, err := readReport(f, maxBindingBytes)
 	if err != nil {
-		return doc, err
+		return doc, nil, err
 	}
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
 	if dec.Decode(&doc) != nil || dec.Decode(new(any)) != io.EOF {
-		return bindingDocument{}, errors.New("invalid Git project binding")
+		return bindingDocument{}, nil, errors.New("invalid Git project binding")
 	}
 	if doc.Pending != nil && (doc.ProjectBinding != nil || info.Mode&0077 != 0 || int(info.Uid) != os.Geteuid() ||
 		doc.Pending.ControlAddr == "" || !domain.ValidProjectID(doc.Pending.Request.ProjectID) || doc.Pending.Request.Validate() != nil) {
-		return bindingDocument{}, errors.New("invalid pending Git project binding")
+		return bindingDocument{}, nil, errors.New("invalid pending Git project binding")
 	}
-	return doc, nil
+	return doc, body, nil
 }
 
 func finishBinding(dir *os.File, intent registrationIntent, found domain.Project) (domain.Project, error) {
