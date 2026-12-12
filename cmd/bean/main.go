@@ -68,6 +68,11 @@ func run(args []string) error {
 		return terminal.Shell()
 	}
 	if args[0] == "worker" {
+		if len(args) > 1 && args[1] == "run-once" {
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			return runWorkerOnce(ctx, args[2:], os.Stdout)
+		}
 		if len(args) > 1 && args[1] == "eligible-runs" {
 			return listWorkerEligibleRuns(context.Background(), args[2:], os.Stdout)
 		}
