@@ -26,18 +26,7 @@ func (s *Store) DelegateWorkflowRework(ctx context.Context, actor, projectID str
 		PreviousDeliveryID: request.DeliveryID, PreviousDeliveryDigest: request.DeliveryDigest,
 	}
 	err := pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		if actor == "main" {
-			if err := lockThread(ctx, tx); err != nil {
-				return err
-			}
-		}
-		if err := lockWorkflowProject(ctx, tx, projectID); err != nil {
-			return err
-		}
-		plan, err := scanWorkflowPlan(tx.QueryRow(ctx, workflowPlanQuery, projectID, request.Revision))
-		if errors.Is(err, domain.Missing) || (err == nil && plan.Status == "draft") {
-			return domain.Stale
-		}
+		plan, err := lockAndReadReviewOrReworkPlan(ctx, tx, actor, projectID, request.Revision)
 		if err != nil {
 			return err
 		}
