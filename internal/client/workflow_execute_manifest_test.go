@@ -20,7 +20,7 @@ func TestWorkflowExecuteManifestExactReply(t *testing.T) {
 		WorkflowStartReceipt: domain.WorkflowStartReceipt{ProjectID: "project-a", PlanRevision: request.Revision, PlanDigest: request.Digest,
 			RunID: request.RunID, IssueID: "issue_" + domain.Hash([]byte("issue")), Attempt: request.Attempt,
 			Harness: request.Harness, BaseCommit: request.BaseCommit, Status: "running"},
-		IssueKey: "build", Title: "Build the requested change", Role: "developer", WritePaths: []string{"src/main.go"},
+		IssueKey: "build", Title: "Build the requested change 🧪", Role: "developer", WritePaths: []string{"src/main.go"},
 		ChecksResolved: domain.WorkflowChecks{{"go", "test", "./src"}},
 		KnowledgeManifest: &domain.KnowledgeManifest{BudgetBytes: 128, Entries: []domain.KnowledgeEntry{{
 			KnowledgeChoice: domain.KnowledgeChoice{ProjectMarkdownReceipt: domain.ProjectMarkdownReceipt{Alias: "guide", Version: 1,
@@ -43,10 +43,14 @@ func TestWorkflowExecuteManifestExactReply(t *testing.T) {
 		{"invalid write path", `"src/main.go"`, `"../main.go"`},
 		{"self upstream", `"issue_key":"source"`, `"issue_key":"build"`},
 		{"invalid knowledge budget", `"budget_bytes":128,"entries":`, `"budget_bytes":0,"entries":`},
+		{"null summary", `"alias":"guide"`, `"alias":"guide","summary_sha256":null`},
+		{"empty summary", `"alias":"guide"`, `"alias":"guide","summary_sha256":""`},
+		{"unpaired high in checks", `"./src"`, `".\ud800/src"`},
+		{"unpaired low in paths", `"src/main.go"`, `"src/\udfff.go"`},
 		{"nested disclosure", `"alias":"guide"`, `"alias":"guide","text":"unexpected body"`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			reply := string(raw)
+			reply := strings.Replace(string(raw), "🧪", `\ud83e\uddea`, 1)
 			if tt.field != "" {
 				if !strings.Contains(reply, tt.field) {
 					t.Fatal("could not alter fixture")

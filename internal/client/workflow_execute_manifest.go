@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"unicode/utf8"
 
 	"github.com/16deng/bean-agent/internal/domain"
 )
@@ -23,7 +22,7 @@ func (d DeviceClient) ReadWorkflowExecuteManifest(ctx context.Context, projectID
 	fields := workflowExecutionReceiptFields(&manifest.WorkflowStartReceipt)
 	fields["issue_key"], fields["title"], fields["role"] = &manifest.IssueKey, &manifest.Title, &manifest.Role
 	fields["write_paths"], fields["checks_resolved"], fields["upstream_deliveries"] = &manifest.WritePaths, &checks, &upstream
-	if !utf8.Valid(raw) || !receiptFields(raw, fields, map[string]any{"knowledge_manifest": &knowledge}) ||
+	if !domain.ValidWorkflowJSONText(raw) || !receiptFields(raw, fields, map[string]any{"knowledge_manifest": &knowledge}) ||
 		!validWorkflowExecutionReceipt(manifest.WorkflowStartReceipt, projectID, request) || upstream == nil || checks == nil {
 		return domain.WorkflowExecuteManifest{}, invalidReply
 	}
@@ -60,10 +59,14 @@ func decodeWorkflowManifestKnowledge(raw []byte) (*domain.KnowledgeManifest, err
 	manifest.Entries = make([]domain.KnowledgeEntry, len(entries))
 	for i, rawEntry := range entries {
 		entry := &manifest.Entries[i]
+		var summary json.RawMessage
 		if !receiptFields(rawEntry, map[string]any{
 			"alias": &entry.Alias, "version": &entry.Version, "sha256": &entry.Digest,
 			"reason": &entry.Reason, "title_sha256": &entry.TitleHash,
-		}, map[string]any{"summary_sha256": &entry.SummaryHash}) {
+		}, map[string]any{"summary_sha256": &summary}) {
+			return nil, invalidReply
+		}
+		if summary != nil && (json.Unmarshal(summary, &entry.SummaryHash) != nil || !domain.ValidDigest(entry.SummaryHash)) {
 			return nil, invalidReply
 		}
 	}
