@@ -68,6 +68,9 @@ func run(args []string) error {
 		return terminal.Shell()
 	}
 	if args[0] == "worker" {
+		if len(args) > 1 && args[1] == "eligible-runs" {
+			return listWorkerEligibleRuns(context.Background(), args[2:], os.Stdout)
+		}
 		return pairWorker(context.Background(), args[1:], os.Stdin, os.Stdout)
 	}
 	switch args[0] {
