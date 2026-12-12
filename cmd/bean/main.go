@@ -21,6 +21,7 @@ import (
 	"github.com/16deng/bean-agent/internal/domain"
 	fixed "github.com/16deng/bean-agent/internal/fixture"
 	"github.com/16deng/bean-agent/internal/followlocal"
+	"github.com/16deng/bean-agent/internal/mux"
 	"github.com/16deng/bean-agent/internal/project"
 	"github.com/16deng/bean-agent/internal/store/postgres"
 	"github.com/16deng/bean-agent/internal/terminal"
@@ -28,7 +29,7 @@ import (
 	"github.com/16deng/bean-agent/internal/workspace"
 )
 
-const usage = "bean workspace | version | shell | tui | serve | draft TITLE main|owner [version] | draft-code main|owner [--knowledge-stdin|--review-owner|--knowledge-version NAME VERSION SHA256 [--review-owner]] | show REV | approve REV SHA256 | live-code REV SHA256 [--scripted] | main | handoff EPOCH NAME < NEW_TOKEN | comment TEXT | delegate REV SHA256 [--key KEY] | review-input RUN ATTEMPT SHA | review RUN ATTEMPT SHA VERDICT REASON EVIDENCE | review-status RUN | rework RUN ATTEMPT SHA | review-versions RUN | status | events [AFTER] | desk | comments | native-sessions [LAUNCH_ID] | native-run --cli LABEL -- /absolute/program [args...] | native-handshake | inbox | delivery RUN | conflicts RUN | conflict RUN ATTEMPT SHA256 | open RUN | diff RUN | knowledge-open REV SHA256 | export RUN ISSUE ATTEMPT REV SHA256 OUTDIR | rehearse RUN ISSUE ATTEMPT REV SHA256 REPO COMMIT PARENT | accept RUN SHA256 | publish RUN | fixture-main REV SHA256 | fixture-worker RUN"
+const usage = "bean workspace | mux | version | shell | tui | serve | draft TITLE main|owner [version] | draft-code main|owner [--knowledge-stdin|--review-owner|--knowledge-version NAME VERSION SHA256 [--review-owner]] | show REV | approve REV SHA256 | live-code REV SHA256 [--scripted] | main | handoff EPOCH NAME < NEW_TOKEN | comment TEXT | delegate REV SHA256 [--key KEY] | review-input RUN ATTEMPT SHA | review RUN ATTEMPT SHA VERDICT REASON EVIDENCE | review-status RUN | rework RUN ATTEMPT SHA | review-versions RUN | status | events [AFTER] | desk | comments | native-sessions [LAUNCH_ID] | native-run --cli LABEL -- /absolute/program [args...] | native-handshake | inbox | delivery RUN | conflicts RUN | conflict RUN ATTEMPT SHA256 | open RUN | diff RUN | knowledge-open REV SHA256 | export RUN ISSUE ATTEMPT REV SHA256 OUTDIR | rehearse RUN ISSUE ATTEMPT REV SHA256 REPO COMMIT PARENT | accept RUN SHA256 | publish RUN | fixture-main REV SHA256 | fixture-worker RUN"
 
 func main() {
 	if e := run(os.Args[1:]); e != nil {
@@ -54,12 +55,28 @@ func address() (string, error) {
 	}
 	return a, nil
 }
+func commandClient(addr string) (client.Client, error) {
+	token := os.Getenv("BEAN_TOKEN")
+	if token == "" {
+		return client.Client{}, errors.New("set BEAN_TOKEN for this client")
+	}
+	return client.Client{Addr: addr, Token: token}, nil
+}
 func run(args []string) error {
 	if len(args) == 0 {
 		return workspace.OpenProject(os.Stdin, os.Stdout, os.Stderr)
 	}
 	if args[0] == "workspace" {
 		return workspace.Command(args[1:], os.Stdin, os.Stdout, os.Stderr)
+	}
+	if args[0] == "mux" {
+		return mux.CommandWithControl(args[1:], os.Stdin, os.Stdout, os.Stderr, func() (client.Client, error) {
+			addr, err := address()
+			if err != nil {
+				return client.Client{}, err
+			}
+			return commandClient(addr)
+		})
 	}
 	if args[0] == "shell" {
 		if len(args) != 1 {
@@ -98,11 +115,10 @@ func run(args []string) error {
 	if len(args) == 1 && args[0] == "serve" {
 		return serve(a)
 	}
-	token := os.Getenv("BEAN_TOKEN")
-	if token == "" {
-		return errors.New("set BEAN_TOKEN for this client")
+	c, e := commandClient(a)
+	if e != nil {
+		return e
 	}
-	c := client.Client{Addr: a, Token: token}
 	if args[0] == "devices" {
 		return manageDevice(context.Background(), c, args[1:], os.Stdout)
 	}
