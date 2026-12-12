@@ -75,6 +75,7 @@ type packet struct {
 	Params json.RawMessage `json:"params"`
 	Result json.RawMessage `json:"result"`
 	Error  json.RawMessage `json:"error"`
+	readAt time.Time
 }
 type Session struct {
 	SelectedHash                  string
@@ -82,6 +83,7 @@ type Session struct {
 	cmd                           *exec.Cmd
 	in                            io.WriteCloser
 	enc                           *json.Encoder
+	metrics                       *sessionMetrics
 	rx                            chan packet
 	pending                       []packet
 	seq                           int
@@ -94,6 +96,9 @@ type Options struct {
 	Tools                      []Tool
 	Executable                 string
 	Model                      string
+
+	// ObserveTurnMetrics runs on the caller's goroutine when an attempted turn returns.
+	ObserveTurnMetrics func(TurnMetrics)
 }
 
 func (s *Session) Close() {
@@ -246,7 +251,7 @@ func Open(ctx context.Context, o Options) (s *Session, err error) {
 	if e != nil {
 		return nil, e
 	}
-	sess.enc = json.NewEncoder(sess.in)
+	sess.setEncoder(sess.in, o.ObserveTurnMetrics)
 	// Diagnostics may contain local account paths or private model material.
 	sess.cmd.Stderr = io.Discard
 	if e = sess.cmd.Start(); e != nil {
@@ -258,6 +263,9 @@ func Open(ctx context.Context, o Options) (s *Session, err error) {
 		scan.Buffer(make([]byte, 16384), 2<<20)
 		for scan.Scan() {
 			var p packet
+			if sess.metrics != nil {
+				p.readAt = time.Now()
+			}
 			if json.Unmarshal(scan.Bytes(), &p) != nil {
 				continue
 			}
@@ -310,8 +318,12 @@ func (s *Session) receive(ctx context.Context) (packet, error) {
 func (s *Session) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	s.seq++
 	id := s.seq
-	if e := s.enc.Encode(map[string]any{"method": method, "id": id, "params": params}); e != nil {
-		return nil, e
+	err := s.enc.Encode(map[string]any{"method": method, "id": id, "params": params})
+	if s.metrics != nil {
+		s.metrics.finishRequest(method, err == nil)
+	}
+	if err != nil {
+		return nil, err
 	}
 	for {
 		p, e := s.receive(ctx)
@@ -349,6 +361,10 @@ func (s *Session) TurnWithInbox(ctx context.Context, text string, handle Handler
 }
 
 func (s *Session) runTurn(ctx context.Context, text string, handle Handler, observe func(TurnUpdate), inbox TurnInbox) (string, error) {
+	measurement := s.metrics.beginTurn(text)
+	if measurement != nil {
+		defer func() { s.metrics.observe(measurement.report) }()
+	}
 	result, e := s.call(ctx, "turn/start", map[string]any{"threadId": s.ID, "input": []any{map[string]string{"type": "text", "text": text}}, "environments": []any{}})
 	if e != nil {
 		return "", e
@@ -404,6 +420,10 @@ func (s *Session) runTurn(ctx context.Context, text string, handle Handler, obse
 				continue
 			}
 		}
+		if measurement != nil && p.Method == "thread/tokenUsage/updated" && len(p.ID) == 0 {
+			measurement.recordTokenUsage(p.Params, s.ID, t.Turn.ID)
+			continue
+		}
 		switch p.Method {
 		case "item/tool/call":
 			var a struct {
@@ -431,11 +451,18 @@ func (s *Session) runTurn(ctx context.Context, text string, handle Handler, obse
 				return "", e
 			}
 		case "item/agentMessage/delta":
+			if observe == nil && measurement == nil {
+				continue
+			}
+			var d struct{ ThreadID, TurnID, ItemID, Delta string }
+			if json.Unmarshal(p.Params, &d) != nil || d.ThreadID != s.ID || d.TurnID != t.Turn.ID || d.ItemID == "" || d.Delta == "" {
+				continue
+			}
+			if measurement != nil && len(p.ID) == 0 {
+				measurement.firstDelta(p)
+			}
 			if observe != nil {
-				var d struct{ ThreadID, TurnID, ItemID, Delta string }
-				if json.Unmarshal(p.Params, &d) == nil && d.ThreadID == s.ID && d.TurnID == t.Turn.ID && d.ItemID != "" && d.Delta != "" {
-					observe(TurnUpdate{ItemID: d.ItemID, Delta: d.Delta})
-				}
+				observe(TurnUpdate{ItemID: d.ItemID, Delta: d.Delta})
 			}
 		case "item/started", "item/completed":
 			completed := p.Method == "item/completed"
