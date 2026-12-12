@@ -13,7 +13,7 @@ func (c Client) WorkflowDelivery(ctx context.Context, projectID, deliveryID stri
 		return domain.WorkflowDelivery{}, domain.Invalid
 	}
 	path := "/v2/projects/" + url.PathEscape(projectID) + "/deliveries/" + url.PathEscape(deliveryID)
-	raw, err := c.call(ctx, http.MethodGet, path, nil, http.StatusOK)
+	raw, err := c.requestWithReplyLimit(ctx, http.MethodGet, path, nil, http.StatusOK, "Bearer "+c.Token, true, nil, domain.MaxWorkflowDeliveryJSON)
 	if err != nil {
 		return domain.WorkflowDelivery{}, err
 	}

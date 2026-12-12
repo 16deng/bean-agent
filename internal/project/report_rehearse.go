@@ -121,7 +121,10 @@ func RehearseReport(root, commit, parent string, s IssueExportSelection, v domai
 		return result, err
 	}
 	defer func() {
-		_, cleanup := gitWTRun(root, "", nil, "worktree", "remove", "--force", "--", checkout)
+		common, cleanup := gitWTRun(root, "", nil, "rev-parse", "--path-format=absolute", "--git-common-dir")
+		if cleanup == nil {
+			cleanup = removeGitWorktree(root, strings.TrimSuffix(string(common), "\n"), checkout)
+		}
 		if cleanup == nil {
 			cleanup = os.Remove(filepath.Dir(checkout))
 		}

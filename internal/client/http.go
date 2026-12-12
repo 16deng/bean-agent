@@ -40,6 +40,14 @@ type replyStatus int
 func (s replyStatus) Error() string { return fmt.Sprintf("BeanAgent returned HTTP %d", int(s)) }
 
 func (c Client) request(ctx context.Context, method, path string, body any, wantStatus int, authorization string, exposeFault bool, status *int) (json.RawMessage, error) {
+	return c.requestWithReplyLimit(ctx, method, path, body, wantStatus, authorization, exposeFault, status, maxReply)
+}
+
+func (c Client) requestWithReplyLimit(ctx context.Context, method, path string, body any, wantStatus int, authorization string, exposeFault bool, status *int, replyLimit int) (json.RawMessage, error) {
+	return c.sendRequest(ctx, method, path, body, wantStatus, authorization, exposeFault, status, replyLimit, true)
+}
+
+func (c Client) sendRequest(ctx context.Context, method, path string, body any, wantStatus int, authorization string, exposeFault bool, status *int, replyLimit int, rewindBody bool) (json.RawMessage, error) {
 	timeout := 10 * time.Second
 	if (method == "POST" || method == "PUT") && strings.HasPrefix(path, "/v1/runs/") && strings.HasSuffix(path, "/complete") {
 		timeout = 160 * time.Second
@@ -56,6 +64,9 @@ func (c Client) request(ctx context.Context, method, path string, body any, want
 	if e != nil {
 		return nil, e
 	}
+	if !rewindBody {
+		req.GetBody = nil
+	}
 	if authorization != "" {
 		req.Header.Set("Authorization", authorization)
 	}
@@ -71,9 +82,9 @@ func (c Client) request(ctx context.Context, method, path string, body any, want
 	if !exposeFault && res.StatusCode/100 != 2 {
 		return nil, replyStatus(res.StatusCode)
 	}
-	raw, e := io.ReadAll(io.LimitReader(res.Body, maxReply+1))
+	raw, e := io.ReadAll(io.LimitReader(res.Body, int64(replyLimit)+1))
 	if res.StatusCode/100 != 2 {
-		if e != nil || len(raw) > maxReply {
+		if e != nil || len(raw) > replyLimit {
 			return nil, fmt.Errorf("BeanAgent returned HTTP %d with an incomplete error response", res.StatusCode)
 		}
 		var f struct {
@@ -84,7 +95,7 @@ func (c Client) request(ctx context.Context, method, path string, body any, want
 		}
 		return nil, errors.New("invalid BeanAgent error response")
 	}
-	if len(raw) > maxReply || (wantStatus != 0 && res.StatusCode != wantStatus) {
+	if len(raw) > replyLimit || (wantStatus != 0 && res.StatusCode != wantStatus) {
 		return nil, invalidReply
 	}
 	if e != nil {
