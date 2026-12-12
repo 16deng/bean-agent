@@ -64,43 +64,57 @@ func runChecks(ctx context.Context, c Config, w *workspaceTree, names []string) 
 	if len(names) == 0 {
 		names = sortedKeys(c.Checks)
 	}
+	if err := probeCheckSandbox(ctx, c, w); err != nil {
+		return nil, err
+	}
+	results := make([]TestResult, 0, len(names))
+	for _, name := range names {
+		result, err := runCheck(ctx, c, w, c.Checks[name].Argv)
+		if err != nil {
+			return nil, err
+		}
+		result.Name = name
+		results = append(results, result)
+	}
+	return results, nil
+}
+
+func probeCheckSandbox(ctx context.Context, c Config, w *workspaceTree) error {
 	// Verify the launcher and isolation before running any project-supplied code.
 	probe, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
 	cmd, err := sandboxCommand(probe, c, w, []string{"/bin/sh", "-c", "test -d /work && test -c /work/.git"})
 	if err == nil {
 		err = cmd.Run()
 	}
-	cancel()
 	if err != nil {
-		return nil, fmt.Errorf("project check sandbox unavailable: %w", err)
+		return fmt.Errorf("project check sandbox unavailable: %w", err)
 	}
-	results := make([]TestResult, 0, len(names))
-	for _, name := range names {
-		checkCtx, finished := context.WithTimeout(ctx, 3*time.Minute)
-		cmd, err := sandboxCommand(checkCtx, c, w, c.Checks[name].Argv)
-		if err != nil {
-			finished()
-			return nil, err
-		}
-		output := &limitedBuffer{Limit: 16 << 10}
-		cmd.Stdout, cmd.Stderr = output, output
-		err = cmd.Run()
-		cause := checkCtx.Err()
-		finished()
-		result := TestResult{Name: name, Output: output.String()}
-		var exit *exec.ExitError
-		switch {
-		case cause != nil:
-			return nil, cause
-		case errors.As(err, &exit):
-			result.Exit = exit.ExitCode()
-		case err != nil:
-			return nil, err
-		}
-		if output.Truncated {
-			result.Output += "\n[output truncated]\n"
-		}
-		results = append(results, result)
+	return nil
+}
+
+func runCheck(ctx context.Context, c Config, w *workspaceTree, argv []string) (TestResult, error) {
+	checkCtx, finished := context.WithTimeout(ctx, 3*time.Minute)
+	defer finished()
+	cmd, err := sandboxCommand(checkCtx, c, w, argv)
+	if err != nil {
+		return TestResult{}, err
 	}
-	return results, nil
+	output := &limitedBuffer{Limit: 16 << 10}
+	cmd.Stdout, cmd.Stderr = output, output
+	err = cmd.Run()
+	result := TestResult{Output: output.String()}
+	var exit *exec.ExitError
+	switch {
+	case checkCtx.Err() != nil:
+		return TestResult{}, checkCtx.Err()
+	case errors.As(err, &exit):
+		result.Exit = exit.ExitCode()
+	case err != nil:
+		return TestResult{}, err
+	}
+	if output.Truncated {
+		result.Output += "\n[output truncated]\n"
+	}
+	return result, nil
 }
