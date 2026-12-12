@@ -18,20 +18,16 @@ func (s *Store) StartWorkflowReview(ctx context.Context, ticket, projectID strin
 	}
 	var receipt domain.WorkflowReviewStartReceipt
 	err := pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		review, err := lockWorkflowReview(ctx, tx, ticket, projectID, request.Claim, request.BaseCommit, admit)
+		review, err := lockAssignedWorkflowReview(ctx, tx, ticket, projectID, request, admit)
 		if err != nil {
 			return err
 		}
-		if !review.assignedToCaller() {
-			return domain.Denied
-		}
-		claim := review.receipt
 		switch {
-		case review.runStatus == "running" && review.hasHeartbeat:
+		case review.running():
 			// An exact replay preserves the heartbeat already on the Run.
 		case review.runStatus == "claimed" && !review.hasHeartbeat:
 			updated, err := tx.Exec(ctx, `UPDATE bean_v2_runs SET status='running',last_heartbeat_at=statement_timestamp()
-				WHERE run_id=$1`, claim.RunID)
+				WHERE run_id=$1`, review.receipt.RunID)
 			if err != nil {
 				return err
 			}
@@ -41,19 +37,40 @@ func (s *Store) StartWorkflowReview(ctx context.Context, ticket, projectID strin
 		default:
 			return domain.WrongState
 		}
-		receipt = domain.WorkflowReviewStartReceipt{
-			WorkflowStartReceipt: domain.WorkflowStartReceipt{
-				ProjectID: projectID, PlanRevision: claim.PlanRevision, PlanDigest: claim.PlanDigest, IssueID: claim.IssueID,
-				RunID: claim.RunID, Attempt: claim.Attempt, Harness: claim.Harness, BaseCommit: claim.BaseCommit, Status: "running",
-			},
-			TargetDeliveryID: claim.TargetDeliveryID, TargetDeliveryDigest: claim.TargetDeliveryDigest,
-			TargetRunID: claim.TargetRunID, TargetAttempt: claim.TargetAttempt,
-			WritePaths: claim.WritePaths, UpstreamDeliveries: claim.UpstreamDeliveries,
-		}
+		receipt = review.startReceipt()
 		return nil
 	})
 	if err != nil {
 		return domain.WorkflowReviewStartReceipt{}, err
 	}
 	return receipt, nil
+}
+
+// Start and heartbeat use the same live authority checks for the assignment.
+func lockAssignedWorkflowReview(ctx context.Context, tx pgx.Tx, ticket, projectID string, request domain.WorkflowReviewStartRequest, admit func(domain.WorkflowClaimScope) bool) (lockedWorkflowReview, error) {
+	review, err := lockWorkflowReview(ctx, tx, ticket, projectID, request.Claim, request.BaseCommit, admit)
+	if err != nil {
+		return lockedWorkflowReview{}, err
+	}
+	if !review.assignedToCaller() {
+		return lockedWorkflowReview{}, domain.Denied
+	}
+	return review, nil
+}
+
+func (r lockedWorkflowReview) running() bool {
+	return r.runStatus == "running" && r.hasHeartbeat
+}
+
+func (r lockedWorkflowReview) startReceipt() domain.WorkflowReviewStartReceipt {
+	claim := r.receipt
+	return domain.WorkflowReviewStartReceipt{
+		WorkflowStartReceipt: domain.WorkflowStartReceipt{
+			ProjectID: claim.ProjectID, PlanRevision: claim.PlanRevision, PlanDigest: claim.PlanDigest, IssueID: claim.IssueID,
+			RunID: claim.RunID, Attempt: claim.Attempt, Harness: claim.Harness, BaseCommit: claim.BaseCommit, Status: "running",
+		},
+		TargetDeliveryID: claim.TargetDeliveryID, TargetDeliveryDigest: claim.TargetDeliveryDigest,
+		TargetRunID: claim.TargetRunID, TargetAttempt: claim.TargetAttempt,
+		WritePaths: claim.WritePaths, UpstreamDeliveries: claim.UpstreamDeliveries,
+	}
 }

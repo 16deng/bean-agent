@@ -16,15 +16,9 @@ func (d DeviceClient) ClaimWorkflowReview(ctx context.Context, projectID string,
 	if !domain.ValidProjectID(projectID) || request.Validate() != nil {
 		return domain.WorkflowReviewClaimReceipt{}, domain.Invalid
 	}
-	if d.addr == "" || !domain.ValidDigest(d.ticket) {
-		return domain.WorkflowReviewClaimReceipt{}, domain.InvalidDeviceTicket
-	}
-	path := fmt.Sprintf("/v2/projects/%s/runs/%s/attempts/%d/review-claim", url.PathEscape(projectID), url.PathEscape(request.RunID), request.Attempt)
-	var status int
-	// Let callers decide when to repeat an uncertain claim, including transport failures.
-	raw, err := (Client{Addr: d.addr}).sendRequest(ctx, http.MethodPut, path, request, http.StatusOK, "Device "+d.ticket, true, &status, maxReply, false)
+	raw, err := d.requestWorkflowReview(ctx, projectID, request.RunID, request.Attempt, "review-claim", request)
 	if err != nil {
-		return domain.WorkflowReviewClaimReceipt{}, workflowDeviceTransitionError(status, err)
+		return domain.WorkflowReviewClaimReceipt{}, err
 	}
 	var receipt domain.WorkflowReviewClaimReceipt
 	var upstream []json.RawMessage
@@ -49,4 +43,18 @@ func (d DeviceClient) ClaimWorkflowReview(ctx context.Context, projectID string,
 		return domain.WorkflowReviewClaimReceipt{}, invalidReply
 	}
 	return receipt, nil
+}
+
+func (d DeviceClient) requestWorkflowReview(ctx context.Context, projectID, runID string, attempt int, action string, request any) (json.RawMessage, error) {
+	if d.addr == "" || !domain.ValidDigest(d.ticket) {
+		return nil, domain.InvalidDeviceTicket
+	}
+	path := fmt.Sprintf("/v2/projects/%s/runs/%s/attempts/%d/%s", url.PathEscape(projectID), url.PathEscape(runID), attempt, action)
+	var status int
+	// Leave replay after a transport failure to the caller.
+	raw, err := (Client{Addr: d.addr}).sendRequest(ctx, http.MethodPut, path, request, http.StatusOK, "Device "+d.ticket, true, &status, maxReply, false)
+	if err != nil {
+		return nil, workflowDeviceTransitionError(status, err)
+	}
+	return raw, nil
 }

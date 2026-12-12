@@ -12,6 +12,7 @@ import (
 
 	"github.com/16deng/bean-agent/internal/client"
 	"github.com/16deng/bean-agent/internal/domain"
+	"github.com/16deng/bean-agent/internal/workerengine"
 )
 
 const deviceUsage = "devices pair DEVICE [TTL] | devices revoke DEVICE GENERATION | worker pair --url URL --state NEW_DIRECTORY"
@@ -84,7 +85,7 @@ func pairWorker(ctx context.Context, args []string, in io.Reader, out io.Writer)
 		return errors.New("cannot create new worker state directory")
 	}
 	var tmp string
-	file := filepath.Join(state, "worker.json")
+	file := filepath.Join(state, workerengine.SessionFile)
 	linked, committed := false, false
 	defer func() {
 		if !committed {

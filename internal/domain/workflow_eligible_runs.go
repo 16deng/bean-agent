@@ -11,6 +11,17 @@ type WorkflowEligibleRunsRequest struct {
 	Limit   int    `json:"limit"`
 }
 
+func (r *WorkflowEligibleRunsRequest) UnmarshalJSON(raw []byte) error {
+	var request WorkflowEligibleRunsRequest
+	if err := decodeWorkflowFields(raw, map[string]any{
+		"harness": &request.Harness, "role": &request.Role, "kind": &request.Kind, "limit": &request.Limit,
+	}); err != nil || request.Validate() != nil {
+		return Invalid
+	}
+	*r = request
+	return nil
+}
+
 func (r WorkflowEligibleRunsRequest) Validate() error {
 	if !ValidRequestKey(r.Harness) || !ValidRequestKey(r.Role) || (r.Kind != "execute" && r.Kind != "review") ||
 		r.Limit < 1 || r.Limit > MaxWorkflowEligibleRuns {
