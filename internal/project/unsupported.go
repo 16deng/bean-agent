@@ -29,6 +29,10 @@ func RegisterRepository(context.Context, string, string, string, Registry) (doma
 func WithGitWorktreeRegistration(context.Context, string, func() error) error {
 	return domain.Unavailable
 }
+
+func ReadRepositoryBinding(context.Context, string) (string, domain.ProjectBinding, error) {
+	return "", domain.ProjectBinding{}, domain.Unavailable
+}
 func WorkflowPatchPaths(context.Context, string) ([]string, error) {
 	return nil, domain.Unavailable
 }
