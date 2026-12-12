@@ -184,7 +184,12 @@ func CommandWithControl(args []string, input *os.File, output, diagnostics io.Wr
 		focus:         focusTerminal,
 		redrawCh:      make(chan struct{}, 1),
 	}
-	if bindingErr != nil && !app.localDispatch {
+	switch {
+	case errors.Is(bindingErr, domain.Pending):
+		app.statusMsg = "project registration is pending. Retry bean init"
+	case errors.Is(bindingErr, domain.BadArtifact):
+		app.statusMsg = "invalid Git project binding"
+	case bindingErr != nil && !app.localDispatch:
 		app.statusMsg = "project binding unavailable: " + bindingErr.Error()
 	}
 	return app.run(mainLabel, mainArgv, workers)
