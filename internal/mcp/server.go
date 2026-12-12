@@ -179,6 +179,7 @@ var tools = []tool{
 			"after": {"string", "Decimal cursor as an exact string. Use 0 initially or the previous page's next_after."},
 		},
 	}},
+	workflowNoteSearchTool,
 	{"bean_knowledge_search", "Find exact project note versions visible to this credential. Returns selectors for later explicit use.", objectSchema{
 		Type: "object", Properties: map[string]schema{
 			"query": {"string", "Literal text to search in the note alias or Markdown. Omit to list."},
@@ -238,6 +239,12 @@ func callTool(ctx context.Context, c client.Client, name string, raw json.RawMes
 		var page domain.EventPage
 		page, err = c.Events(ctx, after)
 		value = eventWirePage(page)
+	case "bean_search_workflow_notes":
+		project, query, ok := decodeWorkflowNoteSearch(raw)
+		if !ok {
+			return toolError(domain.Invalid), nil
+		}
+		value, err = c.SearchWorkflowNotes(ctx, project, query)
 	case "bean_knowledge_search":
 		var query domain.ProjectMarkdownSearch
 		if len(raw) != 0 && !decodeArguments(raw, &query) {

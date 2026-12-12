@@ -29,6 +29,10 @@ func TestMCPStdioHandshake(t *testing.T) {
 		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"bean_approve"}}`,
 		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"bean_get_run","arguments":{"run_id":-1}}}`,
 	)
+	// Check the V2 search capability separately without relaxing the legacy tool list.
+	if len(replies) > 3 {
+		replies[3].Result = withoutWorkflowNoteSearchTool(t, replies[3].Result)
+	}
 	if len(replies) != 6 || replies[0].Error.Code != -32700 || replies[1].Error.Code != -32002 {
 		t.Fatalf("unexpected reply frames: %+v", replies)
 	}

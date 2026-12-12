@@ -16,6 +16,74 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+func TestRD02WorkflowReviewReworkTargetHTTP(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	owner := client.Client{Addr: f.addr, Token: f.owner}
+	main := client.Client{Addr: f.addr, Token: f.main}
+	const project = "dispatch-target"
+	base := strings.Repeat("a", 40)
+	if _, err := owner.RegisterProject(ctx, domain.ProjectRegistration{ProjectID: project, Name: project, InitialCommit: base}); err != nil {
+		t.Fatal(err)
+	}
+	draft, err := main.DraftWorkflowPlan(ctx, project, domain.WorkflowPlanSpec{
+		Goal: "Check dispatch targets", BaseCommit: base, Acceptor: "owner", Reviewer: "reviewer",
+		Issues: []domain.WorkflowIssueSpec{{IssueKey: "prepare", Title: "Prepare", Role: "developer"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Send both requests through the server, bypassing client-side validation.
+	checkBoth := func(projectID, revision, issue string, body any, want domain.Fault) {
+		t.Helper()
+		for _, action := range []string{"review", "rework"} {
+			path := fmt.Sprintf("/v2/projects/%s/plans/%s/issues/%s/%s-requests/probe", projectID, revision, issue, action)
+			if _, err := main.Call(ctx, http.MethodPut, path, body); !errors.Is(err, want) {
+				t.Fatalf("PUT %s: got %v, want %v", path, err, want)
+			}
+		}
+	}
+	target := domain.WorkflowDeliverySelection{PlanDigest: draft.Digest, DeliveryID: "absent", DeliveryDigest: strings.Repeat("b", 64)}
+	checkBoth(project, "1", "prepare", target, domain.Stale)
+	if _, err := owner.ApproveWorkflowPlan(ctx, project, draft.Revision, draft.Digest); err != nil {
+		t.Fatal(err)
+	}
+	invalid := target
+	invalid.DeliveryID = "bad/id"
+	duplicate := json.RawMessage(fmt.Sprintf(`{"digest":%q,"delivery_id":"a","delivery_id":"b","delivery_digest":%q}`, draft.Digest, target.DeliveryDigest))
+	checkBoth("absent", "1", "prepare", invalid, domain.Invalid)
+	checkBoth("absent", "1", "prepare", duplicate, domain.Invalid)
+	checkBoth("absent", "1", "prepare", target, domain.Missing)
+	checkBoth(project, "bad", "prepare", target, domain.Invalid)
+	checkBoth(project, "2", "absent", target, domain.Stale)
+	checkBoth(project, "1", "absent", target, domain.Missing)
+	checkBoth(project, "1", "prepare", target, domain.Stale)
+	stale := target
+	stale.PlanDigest = strings.Repeat("c", 64)
+	checkBoth(project, "1", "absent", stale, domain.Stale)
+
+	// An existing key must take precedence even when the plan digest is stale.
+	run, err := main.DelegateWorkflowRun(ctx, project, domain.WorkflowRunRequest{
+		Revision: draft.Revision, Digest: draft.Digest, IssueKey: "prepare", IdempotencyKey: "probe",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkBoth(project, "1", "prepare", stale, domain.KeyConflict)
+
+	conn, err := pgx.Connect(ctx, f.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	var unchanged bool
+	if err := conn.QueryRow(ctx, `SELECT count(*)=1 AND bool_and(r.run_id=$1 AND r.status='queued'
+		AND i.status='ready' AND i.current_delivery_id IS NULL) FROM bean_v2_runs r JOIN bean_v2_issues i USING (issue_id)`,
+		run.RunID).Scan(&unchanged); err != nil || !unchanged {
+		t.Fatalf("rejected dispatch changed the issue or original queue: %v", err)
+	}
+}
+
 func TestRD02WorkflowReviewHTTP(t *testing.T) {
 	f := setup(t)
 	ctx := t.Context()
@@ -165,6 +233,15 @@ func TestRD02WorkflowReviewHTTP(t *testing.T) {
 	if _, err := owner.AcceptWorkflowDelivery(ctx, projectID, first.DeliveryID, first.DeliveryDigest); !errors.Is(err, domain.WrongState) {
 		t.Fatalf("queueing a review must not permit sign-off: %v", err)
 	}
+	reworkRequest := domain.WorkflowReworkRequest{
+		WorkflowRunRequest: domain.WorkflowRunRequest{
+			Revision: draft.Revision, Digest: draft.Digest, IssueKey: "prepare", IdempotencyKey: "approve-then-rework",
+		},
+		DeliveryID: first.DeliveryID, DeliveryDigest: first.DeliveryDigest,
+	}
+	if _, err := main.DelegateWorkflowRework(ctx, projectID, reworkRequest); !errors.Is(err, domain.WrongState) {
+		t.Fatalf("rework attempted before the review decision: %v", err)
+	}
 
 	reviewerCode, err := owner.PairDevice(ctx, "independent-http-reviewer", 300)
 	if err != nil {
@@ -247,15 +324,56 @@ func TestRD02WorkflowReviewHTTP(t *testing.T) {
 		t.Fatalf("review completion changed the exact acceptance gate: %+v (%v)", reviewed, err)
 	}
 
-	const replacementRun = "fixture-rework"
-	exec(`INSERT INTO bean_v2_runs (run_id,issue_id,attempt,kind,idempotency_key,request_payload_sha256,
-		worker_device,harness,status) VALUES ($1,$2,3,'execute',$1,$3,$4,'fixture','running')`,
-		replacementRun, execution.IssueID, draft.Digest, lifecycle)
-	second := complete(replacementRun, 3, "Replacement candidate")
+	wrongRework := reworkRequest
+	wrongRework.DeliveryDigest = strings.Repeat("e", 64)
+	if _, err := main.DelegateWorkflowRework(ctx, projectID, wrongRework); !errors.Is(err, domain.Stale) {
+		t.Fatalf("rework with altered delivery: %v", err)
+	}
+	reworkPath := "/v2/projects/" + projectID + "/plans/1/issues/prepare/rework-requests/" + reworkRequest.IdempotencyKey
+	forbiddenRework, err := http.NewRequestWithContext(ctx, http.MethodPut, origin+reworkPath, bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	forbiddenRework.Header.Set("Authorization", "Device "+worker.Ticket)
+	forbiddenRework.Header.Set("Content-Type", "application/json")
+	res, err = http.DefaultClient.Do(forbiddenRework)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("Device rework got HTTP %d", res.StatusCode)
+	}
+	var reworks [4]domain.WorkflowReworkReceipt
+	for i, caller := range []client.Client{owner, main, owner, main} {
+		group.Go(func() { reworks[i], failures[i] = caller.DelegateWorkflowRework(ctx, projectID, reworkRequest) })
+	}
+	group.Wait()
+	for i, r := range reworks {
+		if failures[i] != nil || !reflect.DeepEqual(r, reworks[0]) || r.Attempt != 3 || r.Kind != "execute" ||
+			r.PreviousDeliveryID != first.DeliveryID || r.PreviousDeliveryDigest != first.DeliveryDigest {
+			t.Fatalf("rework receipt %d: %+v (%v)", i, r, failures[i])
+		}
+	}
+	if _, err := main.DelegateWorkflowRework(ctx, projectID, wrongRework); !errors.Is(err, domain.KeyConflict) {
+		t.Fatalf("rework idempotency conflict: %v", err)
+	}
+	if _, err := owner.AcceptWorkflowDelivery(ctx, projectID, first.DeliveryID, first.DeliveryDigest); !errors.Is(err, domain.WrongState) {
+		t.Fatalf("the queued replacement must block A1 sign-off: %v", err)
+	}
+	replacement := reworks[0]
+	// Only the Worker claim/start state is supplied by the fixture.
+	exec(`UPDATE bean_v2_runs SET status='running',worker_device=$2,harness='fixture' WHERE run_id=$1`, replacement.RunID, lifecycle)
+	second := complete(replacement.RunID, replacement.Attempt, "Replacement candidate")
 	if _, err := owner.AcceptWorkflowDelivery(ctx, projectID, first.DeliveryID, first.DeliveryDigest); !errors.Is(err, domain.Stale) {
 		t.Fatalf("old candidate must be stale after replacement: %v", err)
 	}
 	expect(duplicate, domain.Stale)
+	staleRework := reworkRequest
+	staleRework.IdempotencyKey = "replace-old-after-new-delivery"
+	if _, err := owner.DelegateWorkflowRework(ctx, projectID, staleRework); !errors.Is(err, domain.Stale) {
+		t.Fatalf("rework of a replaced candidate: %v", err)
+	}
 	replay, err := main.DelegateWorkflowReview(ctx, projectID, request)
 	if err != nil || !reflect.DeepEqual(replay, receipts[0]) {
 		t.Fatalf("old key must still return the original receipt: %+v (%v)", replay, err)
@@ -285,6 +403,9 @@ func TestRD02WorkflowReviewHTTP(t *testing.T) {
 	newKey := next
 	newKey.IdempotencyKey = "superseded-plan-review"
 	expect(newKey, domain.Stale)
+	if archivedRework, err := owner.DelegateWorkflowRework(ctx, projectID, reworkRequest); err != nil || !reflect.DeepEqual(archivedRework, replacement) {
+		t.Fatalf("plan supersession changed the rework receipt: %+v (%v)", archivedRework, err)
+	}
 	archivedReview, err := owner.DelegateWorkflowReview(ctx, projectID, next)
 	if err != nil || !reflect.DeepEqual(archivedReview, review) {
 		t.Fatalf("plan supersession changed an existing receipt: %+v (%v)", archivedReview, err)

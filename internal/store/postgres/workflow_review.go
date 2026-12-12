@@ -25,19 +25,7 @@ func (s *Store) DelegateWorkflowReview(ctx context.Context, actor, projectID str
 		ProjectID: projectID, PlanRevision: request.Revision, IssueKey: request.IssueKey, IdempotencyKey: request.IdempotencyKey,
 	}}
 	err := pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		// Keep the same Main handoff and project lock ordering as execute dispatch.
-		if actor == "main" {
-			if err := lockThread(ctx, tx); err != nil {
-				return err
-			}
-		}
-		if err := lockWorkflowProject(ctx, tx, projectID); err != nil {
-			return err
-		}
-		plan, err := scanWorkflowPlan(tx.QueryRow(ctx, workflowPlanQuery, projectID, request.Revision))
-		if errors.Is(err, domain.Missing) || (err == nil && plan.Status == "draft") {
-			return domain.Stale
-		}
+		plan, err := lockAndReadReviewOrReworkPlan(ctx, tx, actor, projectID, request.Revision)
 		if err != nil {
 			return err
 		}
@@ -130,4 +118,23 @@ func (s *Store) DelegateWorkflowReview(ctx context.Context, actor, projectID str
 	}
 	receipt.CreatedAt = receipt.CreatedAt.UTC()
 	return receipt, nil
+}
+
+// Take the Main handoff lock before the project lock, as in execute dispatch.
+// A superseded plan can still replay a receipt. Each caller checks approval
+// and the digest before queuing a new run.
+func lockAndReadReviewOrReworkPlan(ctx context.Context, tx pgx.Tx, actor, projectID string, revision int) (domain.WorkflowPlan, error) {
+	if actor == "main" {
+		if err := lockThread(ctx, tx); err != nil {
+			return domain.WorkflowPlan{}, err
+		}
+	}
+	if err := lockWorkflowProject(ctx, tx, projectID); err != nil {
+		return domain.WorkflowPlan{}, err
+	}
+	plan, err := scanWorkflowPlan(tx.QueryRow(ctx, workflowPlanQuery, projectID, revision))
+	if errors.Is(err, domain.Missing) || (err == nil && plan.Status == "draft") {
+		return domain.WorkflowPlan{}, domain.Stale
+	}
+	return plan, err
 }

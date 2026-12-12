@@ -68,6 +68,9 @@ func run(args []string) error {
 		return terminal.Shell()
 	}
 	if args[0] == "worker" {
+		if len(args) > 1 && args[1] == "eligible-runs" {
+			return listWorkerEligibleRuns(context.Background(), args[2:], os.Stdout)
+		}
 		return pairWorker(context.Background(), args[1:], os.Stdin, os.Stdout)
 	}
 	switch args[0] {
@@ -585,6 +588,16 @@ func serve(a string) error {
 	}
 	go func() { <-ctx.Done(); _ = srv.Close() }()
 	fmt.Fprintln(os.Stderr, "BeanAgent listening on", ln.Addr().String())
+	lossCtx, cancelLossMonitor := context.WithCancel(ctx)
+	lossDone := make(chan struct{})
+	go func() {
+		defer close(lossDone)
+		runWorkflowLossMonitor(lossCtx, s)
+	}()
+	defer func() {
+		cancelLossMonitor()
+		<-lossDone
+	}()
 	if e = srv.Serve(ln); errors.Is(e, http.ErrServerClosed) {
 		return nil
 	}
