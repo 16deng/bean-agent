@@ -174,6 +174,12 @@ var tools = []tool{
 			"after": {"string", "Exclusive alias cursor from the previous page's next_after."},
 		},
 	}},
+	{"bean_get_delivery", "Read one exact V2 delivery and its verified evidence by project and delivery ID. This does not sign off, run checks, or apply a patch.", objectSchema{
+		Type: "object", Required: []string{"project_id", "delivery_id"}, Properties: map[string]schema{
+			"project_id":  {"string", "The registered project ID."},
+			"delivery_id": {"string", "The exact delivery ID; no latest-delivery fallback."},
+		},
+	}},
 }
 
 func callTool(ctx context.Context, c client.Client, name string, raw json.RawMessage) (any, *rpcError) {
@@ -230,6 +236,15 @@ func callTool(ctx context.Context, c client.Client, name string, raw json.RawMes
 			return toolError(domain.Invalid), nil
 		}
 		value, err = c.SearchProjectMarkdown(ctx, query)
+	case "bean_get_delivery":
+		var a struct {
+			ProjectID  string `json:"project_id"`
+			DeliveryID string `json:"delivery_id"`
+		}
+		if !decodeArguments(raw, &a) {
+			return toolError(domain.Invalid), nil
+		}
+		value, err = c.WorkflowDelivery(ctx, a.ProjectID, a.DeliveryID)
 	default:
 		return nil, &rpcError{-32602, "unknown tool"}
 	}

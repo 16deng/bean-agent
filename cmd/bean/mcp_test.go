@@ -45,10 +45,10 @@ func TestMCPStdioHandshake(t *testing.T) {
 		}
 	}
 	if err := json.Unmarshal(replies[3].Result, &list); err != nil ||
-		string(replies[3].ID) != `"list"` || len(list.Tools) != 5 ||
+		string(replies[3].ID) != `"list"` || len(list.Tools) != 6 ||
 		list.Tools[0].Name != "bean_delegate" || list.Tools[1].Name != "bean_inbox" ||
 		list.Tools[2].Name != "bean_get_run" || list.Tools[3].Name != "bean_events" ||
-		list.Tools[4].Name != "bean_knowledge_search" {
+		list.Tools[4].Name != "bean_knowledge_search" || list.Tools[5].Name != "bean_get_delivery" {
 		t.Fatalf("unexpected tool list: %s", replies[3].Result)
 	}
 	if replies[4].Error.Code != -32602 {
@@ -204,6 +204,34 @@ func TestMCPEventsPreservesLargeCursor(t *testing.T) {
 	tail := read(page["next_after"].(string))
 	if tail["next_after"] != large || len(tail["events"].([]any)) != 0 {
 		t.Fatalf("unexpected events after exact continuation: %+v", tail)
+	}
+}
+
+func TestMCPWorkflowDeliveryRejectsInvalidSelectorsLocally(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("malformed delivery tool input reached the control service: %s %s", r.Method, r.URL.Path)
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer server.Close()
+	frames := []string{mcpInitialize}
+	for _, arguments := range []string{
+		`{}`,
+		`{"project_id":"proj_fixture"}`,
+		`{"delivery_id":"delivery-fixture"}`,
+		`{"project_id":"proj_fixture","delivery_id":3}`,
+		`{"project_id":"proj_fixture","delivery_id":"delivery-fixture","accept":true}`,
+		`{"project_id":"proj_fixture","delivery_id":"delivery/other"}`,
+		`{"project_id":"project/other","delivery_id":"delivery-fixture"}`,
+	} {
+		id := strconv.Itoa(len(frames))
+		frames = append(frames, `{"jsonrpc":"2.0","id":`+id+`,"method":"tools/call","params":{"name":"bean_get_delivery","arguments":`+arguments+`}}`)
+	}
+	replies := runMCP(t, server.Listener.Addr().String(), "synthetic", frames...)
+	if len(replies) != len(frames) {
+		t.Fatalf("expected %d replies, got %d", len(frames), len(replies))
+	}
+	for _, reply := range replies[1:] {
+		reply.check(t, string(domain.Invalid))
 	}
 }
 

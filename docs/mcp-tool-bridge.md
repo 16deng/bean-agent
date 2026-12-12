@@ -23,6 +23,12 @@
 - `bean_events` 分页读取原讨论的事件标识。首次传入字符串 `"0"` 作为 `after`，之后保存并原样使用上一页 `next_after`。游标、水位及事件序号都使用十进制字符串。`more_events` 为 `true` 时继续翻页。交付事件中的 `run_id` 可以传给 `bean_get_run`。事件页只含标识和类型。
 - `bean_knowledge_search` 检索本项目可见笔记的版本回执。传入可选的 `query` 做字面匹配，翻页时用 `after` 传上一页的 `next_after`。当前主会话只会找到 owner 在获批方案中共享过的版本。符合任务笔记规则的版本可以用返回的回执显式选入任务。[项目知识用法](project-markdown.md#find-a-note)
 
+### 读取指定的 V2 交付
+
+`bean_get_delivery` 接受 `{"project_id":"proj_example","delivery_id":"delivery-example"}`。它按两个 ID 从控制端读取同一份已核验的原始补丁、检查证据与摘要，`current` 区分当前交付与历史交付。请求错误项目、失效凭据或损坏证据时返回错误，不会改读最新版本。运行 stdio 桥时使用当前 main 凭据；控制端仍负责身份判定。该工具不会签收、执行检查、应用补丁或向旧账本写入。
+
 先从 BeanAgent 审批确切的计划版本，再让已接入的 CLI 派工。派工是异步的，结果由工作机会话完成后在原讨论读取。工作机执行和签收仍使用已有入口。
 
 用 `sh scripts/test-postgres.sh go test -count=1 -run '^TestMCP' ./cmd/bean` 可验证 stdio 协商、工具列表、审批、身份、幂等重放和同一讨论读回。该测试使用真实 BeanAgent CLI、控制端和临时 PostgreSQL。不同厂商 CLI 和模型完成同一任务的实测另见 [V1 台账](https://github.com/16deng/bean-agent/issues/47)。
+
+使用 `sh scripts/test-postgres.sh go test -count=1 -run '^(TestMCPWorkflowDeliveryRejectsInvalidSelectorsLocally|TestRD02WorkflowDeliveryHTTP)$' ./cmd/bean` 复跑 V2 的实际 stdio、控制端与 PostgreSQL 测试。交付为合成夹具，不调用编程模型。
