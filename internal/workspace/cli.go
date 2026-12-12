@@ -69,7 +69,7 @@ func command(args []string, input *os.File, output, diagnostics io.Writer, curre
 			return err
 		}
 		var config Config
-		if err = decode(b, &config); err != nil {
+		if err = decodeInitConfig(b, &config); err != nil {
 			return fmt.Errorf("invalid workspace configuration: %w", err)
 		}
 		s, err := initStore(ctx, args[1], *dir, config)
