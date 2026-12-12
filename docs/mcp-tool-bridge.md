@@ -2,6 +2,8 @@
 
 `bean mcp` 使用标准输入和标准输出接收 MCP 消息。把它登记为本地 stdio 服务，可以让支持 MCP 的 CLI 在同一个 BeanAgent 控制端派工和查询结果。启动前由本机启动器设置 `BEAN_ADDR` 和当前主会话的 `BEAN_TOKEN`。凭据权限以控制端的当前记录为准。
 
+**V2 知识选择器：** `bean_search_workflow_notes` 要求明确的 `project_id`，例：`{"project_id":"proj_fixture","query":"安装"}`。可省略 `query` 以列出第一页，翻页时给相同项目与检索词传上页的 `next_after` 作为 `after`。主客户端应只注入当前 main 凭据，控制端按已批准共享的版本搜索。服务端可对当前凭据可见的笔记正文做字面匹配；结果只有 alias、version、sha256 和可选分页游标。本工具不返回正文，也不提供单篇正文读取、发布或导入，不消耗 Worker 的分层读取配额。旧 `bean_knowledge_search` 不变。
+
 ```json
 {
   "mcpServers": {
