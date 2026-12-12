@@ -51,7 +51,8 @@ func cleanEnvironment(prefix string) []string {
 	return result
 }
 
-func repository(ctx context.Context, dir string) (string, error) {
+// Repository locates the canonical root of the current Git worktree.
+func Repository(ctx context.Context, dir string) (string, error) {
 	out, err := git(ctx, dir, nil, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return "", err

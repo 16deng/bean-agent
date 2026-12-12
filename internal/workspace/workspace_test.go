@@ -228,7 +228,7 @@ func TestQueuedWorkChecksExecutionProjectBeforeClaiming(t *testing.T) {
 		}
 	}
 	initRepo()
-	canonical, err := repository(ctx, repo)
+	canonical, err := Repository(ctx, repo)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -21,6 +21,7 @@ import (
 	"github.com/16deng/bean-agent/internal/domain"
 	fixed "github.com/16deng/bean-agent/internal/fixture"
 	"github.com/16deng/bean-agent/internal/followlocal"
+	"github.com/16deng/bean-agent/internal/mux"
 	"github.com/16deng/bean-agent/internal/project"
 	"github.com/16deng/bean-agent/internal/store/postgres"
 	"github.com/16deng/bean-agent/internal/terminal"
@@ -60,6 +61,9 @@ func run(args []string) error {
 	}
 	if args[0] == "workspace" {
 		return workspace.Command(args[1:], os.Stdin, os.Stdout, os.Stderr)
+	}
+	if args[0] == "mux" {
+		return mux.Command(args[1:], os.Stdin, os.Stdout)
 	}
 	if args[0] == "shell" {
 		if len(args) != 1 {

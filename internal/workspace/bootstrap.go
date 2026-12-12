@@ -16,7 +16,7 @@ import (
 )
 
 func bootstrapProject(ctx context.Context, repo, dir string, input *os.File, output io.Writer) error {
-	root, err := repository(ctx, repo)
+	root, err := Repository(ctx, repo)
 	if err != nil {
 		return fmt.Errorf("open bean in a Git working tree: %w", err)
 	}
