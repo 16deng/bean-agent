@@ -13,6 +13,7 @@ func (h handler) registerWorkflowPlans(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v2/projects/{project_id}/plans", h.auth(http.StatusCreated, h.draftWorkflowPlan))
 	mux.HandleFunc("GET /v2/projects/{project_id}/plans/{revision}", h.auth(http.StatusOK, h.workflowPlan))
 	mux.HandleFunc("POST /v2/projects/{project_id}/plans/{revision}/approve", h.auth(http.StatusOK, h.approveWorkflowPlan))
+	mux.HandleFunc("POST /v2/projects/{project_id}/plans/{revision}/combination-evidence/{evidence_digest}/accept", h.auth(http.StatusOK, h.acceptWorkflowCombination))
 }
 
 func (h handler) draftWorkflowPlan(w http.ResponseWriter, r *http.Request, actor string) (any, error) {
