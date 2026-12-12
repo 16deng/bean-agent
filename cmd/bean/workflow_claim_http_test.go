@@ -157,6 +157,16 @@ func TestRD02WorkflowExecuteClaimHTTP(t *testing.T) {
 	start := domain.WorkflowStartRequest{
 		RunID: claim.RunID, Attempt: claim.Attempt, Revision: plan.Revision, Digest: plan.Digest, Harness: claim.Harness, BaseCommit: base,
 	}
+	expectManifest := func(device client.DeviceClient, r domain.WorkflowStartRequest, want error) {
+		t.Helper()
+		got, err := device.ReadWorkflowExecuteManifest(ctx, projectID, r)
+		if !errors.Is(err, want) || !reflect.DeepEqual(got, domain.WorkflowExecuteManifest{}) {
+			t.Fatalf("manifest disclosed a result or returned %v, want %v", err, want)
+		}
+	}
+	expectManifest(admitted, start, domain.WrongState)
+	expectManifest(defaultWorker, start, domain.Denied)
+	expectManifest(unadmitted, start, domain.Denied)
 	expectStart := func(device client.DeviceClient, r domain.WorkflowStartRequest, want error) {
 		t.Helper()
 		if _, err := device.StartWorkflowExecute(ctx, projectID, r); !errors.Is(err, want) {
@@ -199,6 +209,44 @@ func TestRD02WorkflowExecuteClaimHTTP(t *testing.T) {
 		WHERE r.run_id=$1 AND r.status='running' AND i.status='running'`, run.RunID).Scan(&heartbeat); err != nil || heartbeat.IsZero() {
 		t.Fatalf("start must persist both running states and heartbeat: %v (%v)", heartbeat, err)
 	}
+	wantManifest := domain.WorkflowExecuteManifest{
+		WorkflowStartReceipt: started, IssueKey: claim.IssueKey, Title: "Prepare", Role: "developer",
+		WritePaths: claim.WritePaths, ChecksResolved: domain.WorkflowChecks{}, UpstreamDeliveries: claim.UpstreamDeliveries,
+	}
+	for range 2 {
+		if manifest, err := admitted.ReadWorkflowExecuteManifest(ctx, projectID, start); err != nil || !reflect.DeepEqual(manifest, wantManifest) {
+			t.Fatalf("missing exact approved manifest (%v)", err)
+		}
+	}
+	expectManifest(unadmitted, start, domain.Denied)
+	badManifest := start
+	badManifest.BaseCommit = strings.Repeat("e", 40)
+	expectManifest(admitted, badManifest, domain.Stale)
+	manifestPath := strings.TrimSuffix(startPath, "/start") + "/execute-input-manifest"
+	for _, test := range []struct {
+		auth   string
+		body   []byte
+		status int
+	}{
+		{"Device " + worker.Ticket, startBody, http.StatusOK},
+		{"Bearer " + f.main, startBody, http.StatusForbidden},
+		{"Device " + worker.Ticket, append(bytes.Clone(startBody[:len(startBody)-1]), `,"harness":"fixture-harness"}`...), http.StatusBadRequest},
+	} {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, manifestPath, bytes.NewReader(test.body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", test.auth)
+		req.Header.Set("Content-Type", "application/json")
+		reply, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reply.Body.Close()
+		if reply.StatusCode != test.status || reply.Header.Get("Cache-Control") != "no-store" {
+			t.Fatalf("manifest HTTP status %d, want %d, or response may be cached", reply.StatusCode, test.status)
+		}
+	}
 	if replay, err := admitted.StartWorkflowExecute(ctx, projectID, start); err != nil || replay != started {
 		t.Fatalf("exact start replay: %+v (%v)", replay, err)
 	}
@@ -233,6 +281,7 @@ func TestRD02WorkflowExecuteClaimHTTP(t *testing.T) {
 	}
 	expectHeartbeat(admitted, start, domain.WrongState)
 	expectStart(admitted, start, domain.WrongState)
+	expectManifest(admitted, start, domain.WrongState)
 	if err := pool.QueryRow(ctx, `SELECT r.last_heartbeat_at FROM bean_v2_runs r JOIN bean_v2_issues i USING(issue_id)
 		WHERE r.run_id=$1 AND r.status='needs_check' AND i.status='needs_check'`, run.RunID).Scan(&persisted); err != nil || !persisted.Equal(beat.LastHeartbeatAt) {
 		t.Fatalf("late signal changed the held attempt: %v (%v)", persisted, err)

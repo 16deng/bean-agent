@@ -29,10 +29,21 @@ func (r *WorkflowExecuteRetryRequest) UnmarshalJSON(raw []byte) error {
 // rejecting malformed Unicode escapes that encoding/json would replace.
 func DecodeWorkflowStoppedEvidence(raw []byte) (string, error) {
 	var text string
-	if len(raw) == 0 || raw[0] != '"' || !utf8.Valid(raw) || json.Unmarshal(raw, &text) != nil {
+	if len(raw) == 0 || raw[0] != '"' || !ValidWorkflowJSONText(raw) || json.Unmarshal(raw, &text) != nil {
 		return "", Invalid
 	}
-	for i := 1; i < len(raw)-1; i++ {
+	return text, nil
+}
+
+// ValidWorkflowJSONText rejects malformed text before encoding/json can
+// silently replace it in approved paths, check arguments or evidence.
+func ValidWorkflowJSONText(raw []byte) bool {
+	if !utf8.Valid(raw) || !json.Valid(raw) {
+		return false
+	}
+	// Given a valid JSON document, backslashes occur only in strings and
+	// each Unicode escape has exactly four hex digits.
+	for i := 0; i < len(raw); i++ {
 		if raw[i] != '\\' {
 			continue
 		}
@@ -44,17 +55,17 @@ func DecodeWorkflowStoppedEvidence(raw []byte) (string, error) {
 		i += 4
 		switch {
 		case code >= 0xdc00 && code <= 0xdfff:
-			return "", Invalid
+			return false
 		case code >= 0xd800 && code <= 0xdbff:
 			if i+6 >= len(raw) || raw[i+1] != '\\' || raw[i+2] != 'u' {
-				return "", Invalid
+				return false
 			}
 			trailing, _ := strconv.ParseUint(string(raw[i+3:i+7]), 16, 16)
 			if trailing < 0xdc00 || trailing > 0xdfff {
-				return "", Invalid
+				return false
 			}
 			i += 6
 		}
 	}
-	return text, nil
+	return true
 }
