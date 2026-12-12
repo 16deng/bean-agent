@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"time"
 	"unicode/utf8"
 
 	"github.com/16deng/bean-agent/internal/domain"
@@ -10,17 +11,42 @@ import (
 
 // StartWorkflowReview starts the exact read-only assignment returned by Claim.
 func (d DeviceClient) StartWorkflowReview(ctx context.Context, projectID string, request domain.WorkflowReviewStartRequest) (domain.WorkflowReviewStartReceipt, error) {
-	if !domain.ValidProjectID(projectID) || request.Validate() != nil {
-		return domain.WorkflowReviewStartReceipt{}, domain.Invalid
-	}
-	claim := request.Claim
-	raw, err := d.requestWorkflowReview(ctx, projectID, claim.RunID, claim.Attempt, "review-start", request)
+	raw, err := d.requestAssignedWorkflowReview(ctx, projectID, request, "review-start")
 	if err != nil {
 		return domain.WorkflowReviewStartReceipt{}, err
 	}
+	return decodeRunningWorkflowReview(raw, projectID, request, nil)
+}
+
+// HeartbeatWorkflowReview refreshes an already running read-only assignment.
+func (d DeviceClient) HeartbeatWorkflowReview(ctx context.Context, projectID string, request domain.WorkflowReviewStartRequest) (domain.WorkflowReviewHeartbeatReceipt, error) {
+	raw, err := d.requestAssignedWorkflowReview(ctx, projectID, request, "review-heartbeat")
+	if err != nil {
+		return domain.WorkflowReviewHeartbeatReceipt{}, err
+	}
+	var receipt domain.WorkflowReviewHeartbeatReceipt
+	receipt.WorkflowReviewStartReceipt, err = decodeRunningWorkflowReview(raw, projectID, request, &receipt.LastHeartbeatAt)
+	if err != nil || receipt.LastHeartbeatAt.IsZero() {
+		return domain.WorkflowReviewHeartbeatReceipt{}, invalidReply
+	}
+	return receipt, nil
+}
+
+func (d DeviceClient) requestAssignedWorkflowReview(ctx context.Context, projectID string, request domain.WorkflowReviewStartRequest, action string) (json.RawMessage, error) {
+	if !domain.ValidProjectID(projectID) || request.Validate() != nil {
+		return nil, domain.Invalid
+	}
+	return d.requestWorkflowReview(ctx, projectID, request.Claim.RunID, request.Claim.Attempt, action, request)
+}
+
+func decodeRunningWorkflowReview(raw json.RawMessage, projectID string, request domain.WorkflowReviewStartRequest, heartbeat *time.Time) (domain.WorkflowReviewStartReceipt, error) {
+	claim := request.Claim
 	var receipt domain.WorkflowReviewStartReceipt
 	var upstream []json.RawMessage
 	fields := workflowExecutionReceiptFields(&receipt.WorkflowStartReceipt)
+	if heartbeat != nil {
+		fields["last_heartbeat_at"] = heartbeat
+	}
 	fields["target_delivery_id"] = &receipt.TargetDeliveryID
 	fields["target_delivery_sha256"] = &receipt.TargetDeliveryDigest
 	fields["target_run_id"] = &receipt.TargetRunID
@@ -36,16 +62,17 @@ func (d DeviceClient) StartWorkflowReview(ctx context.Context, projectID string,
 		return domain.WorkflowReviewStartReceipt{}, invalidReply
 	}
 	deliveryID, _ := (domain.WorkflowExecuteCompletion{RunID: receipt.TargetRunID}).EvidenceIDs()
-	receipt.UpstreamDeliveries, err = decodeWorkflowUpstreamDeliveries(upstream)
+	pins, err := decodeWorkflowUpstreamDeliveries(upstream)
 	if err != nil || deliveryID != receipt.TargetDeliveryID {
 		return domain.WorkflowReviewStartReceipt{}, invalidReply
 	}
 	seen := map[string]bool{deliveryID: true}
-	for _, pin := range receipt.UpstreamDeliveries {
+	for _, pin := range pins {
 		if seen[pin.DeliveryID] {
 			return domain.WorkflowReviewStartReceipt{}, invalidReply
 		}
 		seen[pin.DeliveryID] = true
 	}
+	receipt.UpstreamDeliveries = pins
 	return receipt, nil
 }
