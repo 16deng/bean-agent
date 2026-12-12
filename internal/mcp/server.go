@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 
 	"github.com/16deng/bean-agent/internal/client"
 	"github.com/16deng/bean-agent/internal/domain"
@@ -113,7 +114,7 @@ func dispatch(ctx context.Context, c client.Client, req request, initialized *bo
 	}
 	switch req.Method {
 	case "tools/list":
-		return map[string]any{"tools": tools}, nil
+		return map[string]any{"tools": append(slices.Clone(tools), workflowPlanDraftTool)}, nil
 	case "tools/call":
 		var p struct {
 			Name      string          `json:"name"`
@@ -144,6 +145,17 @@ type objectSchema struct {
 type schema struct {
 	Type        string `json:"type"`
 	Description string `json:"description"`
+}
+
+var workflowPlanDraftTool = tool{
+	Name:        "bean_draft_plan",
+	Description: "Create a V2 plan draft only. The owner must separately approve the returned revision and digest. Do not automatically repeat a draft with an unknown outcome.",
+	InputSchema: objectSchema{
+		Type: "object", Required: []string{"project_id", "spec"}, Properties: map[string]schema{
+			"project_id": {"string", "The exact registered project ID."},
+			"spec":       {"object", "The V2 plan: goal, base_commit, acceptor (owner or main), issues, and optional reviewer and checks_resolved. Each issue has issue_key, title, and role, with optional write_paths, depends_on, parent_issue_key, checks_resolved and knowledge_manifest."},
+		},
+	},
 }
 
 var tools = []tool{
@@ -181,6 +193,16 @@ func callTool(ctx context.Context, c client.Client, name string, raw json.RawMes
 	var value any
 	var err error
 	switch name {
+	case "bean_draft_plan":
+		var a struct {
+			ProjectID string                   `json:"project_id"`
+			Spec      *domain.WorkflowPlanSpec `json:"spec"`
+		}
+		// Check the original text before decoding can replace malformed input with U+FFFD.
+		if !domain.ValidWorkflowJSONText(raw) || !decodeArguments(raw, &a) || a.Spec == nil {
+			return toolError(domain.Invalid), nil
+		}
+		value, err = c.DraftWorkflowPlan(ctx, a.ProjectID, *a.Spec)
 	case "bean_delegate":
 		var a struct {
 			Revision int    `json:"revision"`

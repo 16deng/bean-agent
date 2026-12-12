@@ -36,6 +36,8 @@ func TestMCPStdioHandshake(t *testing.T) {
 	if len(replies) != 6 || replies[0].Error.Code != -32700 || replies[1].Error.Code != -32002 {
 		t.Fatalf("unexpected reply frames: %+v", replies)
 	}
+	// The V2 draft capability is asserted in its own discovery test.
+	replies[3].Result = withoutWorkflowDraftTool(t, replies[3].Result)
 	if string(replies[2].ID) != `"init"` || !bytes.Contains(replies[2].Result, []byte(`"protocolVersion":"2024-11-05"`)) {
 		t.Fatalf("unexpected initialization: %s", replies[2].Result)
 	}
