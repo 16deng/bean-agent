@@ -14,9 +14,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-
-	"github.com/16deng/bean-agent/internal/domain"
-	"github.com/16deng/bean-agent/internal/project"
 )
 
 const muxSocketEnv = "BEAN_MUX_SOCKET"
@@ -237,28 +234,6 @@ func dispatchCommand(args []string, input io.Reader, output io.Writer) error {
 		return err
 	}
 	return json.NewEncoder(output).Encode(submitted)
-}
-
-// LoadProjectBinding reads the RD-01 project binding from the repository's Git common dir.
-func LoadProjectBinding(repoDir string) (domain.ProjectBinding, bool) {
-	cmd := exec.Command("git", "-C", repoDir, "rev-parse", "--path-format=absolute", "--git-common-dir")
-	out, err := cmd.Output()
-	if err != nil {
-		return domain.ProjectBinding{}, false
-	}
-	commonDir := strings.TrimSuffix(string(out), "\n")
-	if commonDir == "" {
-		return domain.ProjectBinding{}, false
-	}
-	raw, err := os.ReadFile(filepath.Join(commonDir, project.BindingFile))
-	if err != nil {
-		return domain.ProjectBinding{}, false
-	}
-	var binding domain.ProjectBinding
-	if err := json.Unmarshal(raw, &binding); err != nil || !domain.ValidProjectID(binding.ProjectID) {
-		return domain.ProjectBinding{}, false
-	}
-	return binding, true
 }
 
 // CreateTaskWorktree creates an isolated detached Git worktree for a worker task
