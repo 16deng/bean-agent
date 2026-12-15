@@ -134,6 +134,24 @@ func (s *Store) Device(ctx context.Context, ticket string) (domain.DeviceIdentit
 	return out, nil
 }
 
+func lockWorkflowDevice(ctx context.Context, tx pgx.Tx, ticket string) (device, generation string, err error) {
+	if err = lockDeviceLedger(ctx, tx); err != nil {
+		return "", "", err
+	}
+	err = tx.QueryRow(ctx, `SELECT device,generation FROM bean_devices
+		WHERE hash=$1 AND thread_id=$2 AND revoked_at IS NULL`, domain.Hash([]byte(ticket)), domain.Thread).Scan(&device, &generation)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", domain.InvalidDeviceTicket
+	}
+	if err != nil {
+		return "", "", err
+	}
+	if !domain.ValidRequestKey(device) || !domain.ValidDigest(generation) || device == ticket || generation == ticket {
+		return "", "", domain.InvalidDeviceTicket
+	}
+	return device, generation, nil
+}
+
 // A known generation stays addressable after revocation or replacement.
 func (s *Store) RevokeDevice(ctx context.Context, actor, device, generation string) error {
 	if actor != "owner" {

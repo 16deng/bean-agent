@@ -12,6 +12,7 @@ const deskReset = "\x1b[0m"
 type deskAppearance struct {
 	color   bool
 	pending int
+	layout  *deskDetailLayout
 }
 
 func (a deskAppearance) style(text, code string) string {
@@ -64,7 +65,32 @@ type deskDetail struct {
 	text, patch string
 }
 
+// Only the currently open, immutable detail owns a cached layout.
+// The live ledger, row labels, confirmation checks and terminal paints are unchanged.
+type deskDetailLayout struct {
+	source  deskDetail
+	columns int
+	color   bool
+	rows    []string
+}
+
 func (d deskDetail) lines(columns int, a deskAppearance) []string {
+	cache := a.layout
+	if cache == nil {
+		return d.layoutLines(columns, a)
+	}
+	if cache.rows != nil && cache.source == d && cache.columns == columns && cache.color == a.color {
+		return cache.rows
+	}
+	*cache = deskDetailLayout{}
+	rows := d.layoutLines(columns, a)
+	if len(d.text)+len(d.patch) <= 1<<20 && len(rows) <= 32768 {
+		*cache = deskDetailLayout{source: d, columns: columns, color: a.color, rows: rows}
+	}
+	return rows
+}
+
+func (d deskDetail) layoutLines(columns int, a deskAppearance) []string {
 	lines := detailLines(d.text, columns)
 	if d.patch == "" {
 		return lines
