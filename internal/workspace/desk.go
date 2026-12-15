@@ -103,6 +103,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 	}()
 	keys()
 	page, selected, offset := 0, 0, 0
+	var selectedIssue int
 	menuSelection, menuNotice := -1, ""
 	menuWide := false
 	conversationsHidden := false
@@ -138,6 +139,11 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 	}
 	openComposer(0)
 	for {
+		if detail.patch == "" {
+			appearance.layout = nil // Release formatted rows when leaving the patch.
+		} else if appearance.layout == nil {
+			appearance.layout = &deskDetailLayout{}
+		}
 		columns, height, _ := term.GetSize(int(out.Fd()))
 		var confirmationResize <-chan os.Signal
 		signaledResize := false
@@ -180,6 +186,17 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 				items = inboxItems
 			} else {
 				items = s.rows(state, issue, page)
+			}
+			// New issues can move an explicitly selected issue to a different row.
+			if selectedIssue != 0 && (selected >= len(items) || items[selected].issueNumber != selectedIssue) {
+				number := selectedIssue
+				selectedIssue = 0
+				for index, item := range items {
+					if item.issueNumber == number {
+						selected, selectedIssue = index, number
+						break
+					}
+				}
 			}
 			if selected >= len(items) && len(items) != 0 {
 				selected = len(items) - 1
@@ -345,6 +362,10 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 							break
 						}
 					}
+					selectedIssue = 0
+					if destination == 1 && discussion != nil {
+						selectedIssue = discussion.number
+					}
 					discussion, confirmation = nil, nil
 					page, selected, offset, detail, notice = destination, 0, 0, deskDetail{}, ""
 					menuSelection = -1
@@ -427,12 +448,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 					if discussion.plan {
 						discussion.plan = false
 					} else {
-						for index, item := range items {
-							if item.issueNumber == discussion.number {
-								selected = index
-								break
-							}
-						}
+						selectedIssue = discussion.number
 						discussion = nil
 						notice = ""
 					}
@@ -493,6 +509,9 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 					offset = max(0, min(len(detail.lines(max(12, contentColumns)-1, appearance))-1, offset+delta))
 				} else {
 					selected = max(0, min(len(items)-1, selected+delta))
+					if page == 1 && len(items) != 0 {
+						selectedIssue = items[selected].issueNumber
+					}
 				}
 			case 'q':
 				if detail == (deskDetail{}) {
@@ -501,6 +520,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 				detail, offset, confirmation = deskDetail{}, 0, nil
 			case '\t':
 				page, selected, detail, offset = (page+1)%len(sections), 0, deskDetail{}, 0
+				selectedIssue = 0
 				confirmation = nil
 				if page == 0 {
 					openComposer(0)
@@ -528,6 +548,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 					display = deskRenderer{}
 				case len(items) != 0 && detail == (deskDetail{}) && items[selected].issueNumber != 0:
 					number := items[selected].issueNumber
+					selectedIssue = 0
 					discussion = issueViews[number]
 					if discussion == nil {
 						discussion = &issueDiscussionView{number: number}

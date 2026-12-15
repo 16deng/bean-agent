@@ -1,5 +1,10 @@
 ## 本次要解决的问题
 
+<!--
+请在正文贴出 https://github.com/16deng/bean-agent/issues/31 中本项认领回复的永久链接，并链接原验收条件。
+涉及产品验收时，注明 https://github.com/16deng/bean-agent/issues/47 中对应的具体条目。
+-->
+
 填写闭环编号、使用场景和本 PR 要交出的一个结果。
 
 ## 边界与禁区

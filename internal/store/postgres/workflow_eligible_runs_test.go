@@ -134,6 +134,70 @@ func TestWorkflowEligibleRunsFiltersProjectAndRoleBeforeLimit(t *testing.T) {
 	requireWorkflowEligibleRuns(t, s, device.Ticket, workflowProject, request, admit, want[1:], nil)
 }
 
+func TestWorkflowEligibleRunsSkipsAttemptHistory(t *testing.T) {
+	s := newWorkflowPlanStore(t)
+	plan := approveWorkflowPlanFixture(t, s, draftWorkflowPlanFixture(t, s, workflowProject, workflowPlanFixture()))
+	other := approveWorkflowPlanFixture(t, s, draftWorkflowPlanFixture(t, s, otherWorkflowProject, workflowPlanFixture()))
+	target, _ := queueWorkflowClaim(t, s, plan, "z-root")
+	foreign, _ := queueWorkflowClaim(t, s, other, "z-root")
+	device := pairWorkflowClaimDevice(t, s, "eligible-history")
+	request := domain.WorkflowEligibleRunsRequest{Harness: "codex", Role: "developer", Kind: "execute", Limit: 1}
+	allow := func(domain.WorkflowClaimScope) bool { return true }
+
+	// Keep one queued Run per project. Add synthetic terminal attempts first
+	// to the other project, then to the selected Issue itself.
+	for _, run := range []*domain.WorkflowRunReceipt{&foreign, &target} {
+		run.Attempt = 10001
+		workflowRunExec(t, s, `UPDATE bean_v2_runs SET attempt=$2 WHERE run_id=$1`, run.RunID, run.Attempt)
+		workflowRunExec(t, s, `INSERT INTO bean_v2_runs
+			(run_id,issue_id,attempt,kind,idempotency_key,request_payload_sha256,status,worker_device,harness,last_heartbeat_at)
+			SELECT 'run_'||encode(sha256(convert_to($1||':'||n::text,'UTF8')),'hex'),$1,n,'execute','old-'||n::text,
+				repeat('a',64),'completed','retired:'||repeat('b',64),'codex',now()
+			FROM generate_series(1,$2::int-1) n`, run.IssueID, run.Attempt)
+		workflowRunExec(t, s, `ANALYZE bean_v2_runs, bean_v2_issues, bean_v2_plans`)
+		requireWorkflowEligibleRuns(t, s, device.Ticket, workflowProject, request, allow,
+			[]domain.WorkflowEligibleRun{eligibleWorkflowSelector(target)}, nil)
+
+		// Compare work to a single heap scan without pinning a particular
+		// planner node, cache state, or execution time.
+		var report []struct {
+			Plan struct {
+				Hits  int `json:"Shared Hit Blocks"`
+				Reads int `json:"Shared Read Blocks"`
+			}
+		}
+		err := s.Pool.QueryRow(t.Context(), `EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) `+eligibleWorkflowRunsQuery,
+			workflowProject, plan.Revision, plan.Digest, request.Kind, request.Role, device.Device, request.Limit).Scan(&report)
+		if err != nil || len(report) != 1 {
+			t.Fatalf("explain eligible Runs: %+v, %v", report, err)
+		}
+		blocks := report[0].Plan.Hits + report[0].Plan.Reads
+		pages := workflowPlanCount(t, s, `SELECT pg_relation_size('bean_v2_runs') / current_setting('block_size')::bigint`)
+		t.Logf("history added to %s: query shared blocks=%d, Runs heap pages=%d", run.ProjectID, blocks, pages)
+		if blocks == 0 || blocks >= pages {
+			t.Errorf("expected discovery to access fewer blocks than a full scan of Run history")
+		}
+	}
+}
+
+func TestWorkflowEligibleRunsNewerExecuteHidesQueuedReview(t *testing.T) {
+	s := newWorkflowPlanStore(t)
+	fixture := seedWorkflowReviewClaim(t, s)
+	worker := pairWorkflowClaimDevice(t, s, "eligible-reviewer")
+	request := domain.WorkflowEligibleRunsRequest{Harness: fixture.request.Harness, Role: fixture.plan.Spec.Reviewer, Kind: "review", Limit: 1}
+	allow := func(domain.WorkflowClaimScope) bool { return true }
+	listed, err := s.ListWorkflowEligibleRuns(t.Context(), worker.Ticket, workflowProject, request, allow)
+	if err != nil || len(listed) != 1 || listed[0].RunID != fixture.review.RunID {
+		t.Fatalf("expected queued review before newer attempt: %+v, %v", listed, err)
+	}
+	// Attempt order is shared by both kinds and independent of creation time.
+	workflowRunExec(t, s, `INSERT INTO bean_v2_runs
+		(run_id,issue_id,attempt,kind,idempotency_key,request_payload_sha256,status,created_at)
+		VALUES ('run_'||repeat('9',64),$1,$2,'execute','newer-execute',repeat('a',64),'failed',now()-interval '1 hour')`,
+		fixture.review.IssueID, fixture.review.Attempt+1)
+	requireWorkflowEligibleRuns(t, s, worker.Ticket, workflowProject, request, allow, []domain.WorkflowEligibleRun{}, nil)
+}
+
 func TestWorkflowEligibleRunsReviewMatchesCurrentIndependentTarget(t *testing.T) {
 	s := newWorkflowPlanStore(t)
 	ctx := t.Context()

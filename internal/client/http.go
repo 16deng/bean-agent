@@ -48,6 +48,14 @@ func (c Client) requestWithReplyLimit(ctx context.Context, method, path string, 
 }
 
 func (c Client) sendRequest(ctx context.Context, method, path string, body any, wantStatus int, authorization string, exposeFault bool, status *int, replyLimit int, rewindBody bool) (json.RawMessage, error) {
+	return withResponse(ctx, c.Addr, method, path, body, authorization, rewindBody, func(res *http.Response) (json.RawMessage, error) {
+		return readReply(res, wantStatus, exposeFault, status, replyLimit)
+	})
+}
+
+// Keep the request deadline and body alive until the reader finishes.
+func withResponse[T any](ctx context.Context, addr, method, path string, body any, authorization string, rewindBody bool, read func(*http.Response) (T, error)) (T, error) {
+	var zero T
 	timeout := 10 * time.Second
 	if (method == "POST" || method == "PUT") && strings.HasPrefix(path, "/v1/runs/") && strings.HasSuffix(path, "/complete") {
 		timeout = 160 * time.Second
@@ -57,12 +65,12 @@ func (c Client) sendRequest(ctx context.Context, method, path string, body any, 
 	var b bytes.Buffer
 	if body != nil {
 		if e := json.NewEncoder(&b).Encode(body); e != nil {
-			return nil, e
+			return zero, e
 		}
 	}
-	req, e := http.NewRequestWithContext(ctx, method, "http://"+c.Addr+path, &b)
+	req, e := http.NewRequestWithContext(ctx, method, "http://"+addr+path, &b)
 	if e != nil {
-		return nil, e
+		return zero, e
 	}
 	if !rewindBody {
 		req.GetBody = nil
@@ -73,9 +81,13 @@ func (c Client) sendRequest(ctx context.Context, method, path string, body any, 
 	req.Header.Set("Content-Type", "application/json")
 	res, e := httpClient.Do(req)
 	if e != nil {
-		return nil, ErrNoReply
+		return zero, ErrNoReply
 	}
 	defer res.Body.Close()
+	return read(res)
+}
+
+func readReply(res *http.Response, wantStatus int, exposeFault bool, status *int, replyLimit int) (json.RawMessage, error) {
 	if status != nil {
 		*status = res.StatusCode
 	}

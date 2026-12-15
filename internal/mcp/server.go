@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 
 	"github.com/16deng/bean-agent/internal/client"
 	"github.com/16deng/bean-agent/internal/domain"
@@ -72,7 +73,7 @@ func ServeWithReady(ctx context.Context, c client.Client, in io.Reader, out io.W
 			reply.Error = &rpcError{-32600, "invalid request ID"}
 		default:
 			reply.ID = req.ID
-			reply.Result, reply.Error = dispatch(ctx, c, req, &initialized)
+			reply.Result, reply.Error = dispatch(ctx, c, req, line, &initialized)
 		}
 		if err := writer.Encode(reply); err != nil {
 			return err
@@ -85,7 +86,7 @@ func ServeWithReady(ctx context.Context, c client.Client, in io.Reader, out io.W
 	return scanner.Err()
 }
 
-func dispatch(ctx context.Context, c client.Client, req request, initialized *bool) (any, *rpcError) {
+func dispatch(ctx context.Context, c client.Client, req request, raw []byte, initialized *bool) (any, *rpcError) {
 	switch req.Method {
 	case "initialize":
 		var p struct {
@@ -113,7 +114,7 @@ func dispatch(ctx context.Context, c client.Client, req request, initialized *bo
 	}
 	switch req.Method {
 	case "tools/list":
-		return map[string]any{"tools": tools}, nil
+		return map[string]any{"tools": append(slices.Clone(tools), workflowPlanDraftTool)}, nil
 	case "tools/call":
 		var p struct {
 			Name      string          `json:"name"`
@@ -121,6 +122,9 @@ func dispatch(ctx context.Context, c client.Client, req request, initialized *bo
 		}
 		if json.Unmarshal(req.Params, &p) != nil {
 			return nil, &rpcError{-32602, "invalid tool call"}
+		}
+		if p.Name == workflowIssueDispatchTool.Name && !exactWorkflowDispatchEnvelope(raw) {
+			return toolError(domain.Invalid), nil
 		}
 		return callTool(ctx, c, p.Name, p.Arguments)
 	default:
@@ -146,6 +150,17 @@ type schema struct {
 	Description string `json:"description"`
 }
 
+var workflowPlanDraftTool = tool{
+	Name:        "bean_draft_plan",
+	Description: "Create a V2 plan draft only. The owner must separately approve the returned revision and digest. Do not automatically repeat a draft with an unknown outcome.",
+	InputSchema: objectSchema{
+		Type: "object", Required: []string{"project_id", "spec"}, Properties: map[string]schema{
+			"project_id": {"string", "The exact registered project ID."},
+			"spec":       {"object", "The V2 plan: goal, base_commit, acceptor (owner or main), issues, and optional reviewer and checks_resolved. Each issue has issue_key, title, and role, with optional write_paths, depends_on, parent_issue_key, checks_resolved and knowledge_manifest."},
+		},
+	},
+}
+
 var tools = []tool{
 	{"bean_delegate", "Queue an already approved revision. Reuse the same key and inputs if a reply is lost.", objectSchema{
 		Type: "object", Required: []string{"revision", "sha256", "key"}, Properties: map[string]schema{
@@ -157,20 +172,29 @@ var tools = []tool{
 	{"bean_inbox", "List runs visible to this credential in the original discussion.", objectSchema{
 		Type: "object", Properties: map[string]schema{},
 	}},
+	workflowIssueDispatchTool,
 	{"bean_get_run", "Read a run and its available delivery in the original discussion.", objectSchema{
 		Type: "object", Required: []string{"run_id"}, Properties: map[string]schema{
 			"run_id": {"integer", "The run ID returned by delegation or the inbox."},
 		},
 	}},
+	workflowPlanReadTool,
 	{"bean_events", "Read one page of event identifiers from the original discussion.", objectSchema{
 		Type: "object", Required: []string{"after"}, Properties: map[string]schema{
 			"after": {"string", "Decimal cursor as an exact string. Use 0 initially or the previous page's next_after."},
 		},
 	}},
+	workflowNoteSearchTool,
 	{"bean_knowledge_search", "Find exact project note versions visible to this credential. Returns selectors for later explicit use.", objectSchema{
 		Type: "object", Properties: map[string]schema{
 			"query": {"string", "Literal text to search in the note alias or Markdown. Omit to list."},
 			"after": {"string", "Exclusive alias cursor from the previous page's next_after."},
+		},
+	}},
+	{"bean_get_delivery", "Read one exact V2 delivery and its verified evidence by project and delivery ID. This does not sign off, run checks, or apply a patch.", objectSchema{
+		Type: "object", Required: []string{"project_id", "delivery_id"}, Properties: map[string]schema{
+			"project_id":  {"string", "The registered project ID."},
+			"delivery_id": {"string", "The exact delivery ID; no latest-delivery fallback."},
 		},
 	}},
 }
@@ -180,6 +204,16 @@ func callTool(ctx context.Context, c client.Client, name string, raw json.RawMes
 	var value any
 	var err error
 	switch name {
+	case "bean_draft_plan":
+		var a struct {
+			ProjectID string                   `json:"project_id"`
+			Spec      *domain.WorkflowPlanSpec `json:"spec"`
+		}
+		// Check the original text before decoding can replace malformed input with U+FFFD.
+		if !domain.ValidWorkflowJSONText(raw) || !decodeArguments(raw, &a) || a.Spec == nil {
+			return toolError(domain.Invalid), nil
+		}
+		value, err = c.DraftWorkflowPlan(ctx, a.ProjectID, *a.Spec)
 	case "bean_delegate":
 		var a struct {
 			Revision int    `json:"revision"`
@@ -195,6 +229,12 @@ func callTool(ctx context.Context, c client.Client, name string, raw json.RawMes
 			return toolError(domain.Invalid), nil
 		}
 		value, err = c.Call(ctx, http.MethodGet, inbox, nil)
+	case "bean_dispatch_issue":
+		project, request, ok := decodeWorkflowIssueDispatch(raw)
+		if !ok {
+			return toolError(domain.Invalid), nil
+		}
+		value, err = c.DelegateWorkflowRun(ctx, project, request)
 	case "bean_get_run":
 		var a struct {
 			Run int `json:"run_id"`
@@ -203,6 +243,12 @@ func callTool(ctx context.Context, c client.Client, name string, raw json.RawMes
 			return toolError(domain.Invalid), nil
 		}
 		value, err = c.Call(ctx, http.MethodGet, fmt.Sprintf("%s/%d", inbox, a.Run), nil)
+	case "bean_get_plan":
+		project, revision, ok := decodeWorkflowPlanSelection(raw)
+		if !ok {
+			return toolError(domain.Invalid), nil
+		}
+		value, err = c.WorkflowPlan(ctx, project, revision)
 	case "bean_events":
 		var a struct {
 			After string `json:"after"`
@@ -217,12 +263,27 @@ func callTool(ctx context.Context, c client.Client, name string, raw json.RawMes
 		var page domain.EventPage
 		page, err = c.Events(ctx, after)
 		value = eventWirePage(page)
+	case "bean_search_workflow_notes":
+		project, query, ok := decodeWorkflowNoteSearch(raw)
+		if !ok {
+			return toolError(domain.Invalid), nil
+		}
+		value, err = c.SearchWorkflowNotes(ctx, project, query)
 	case "bean_knowledge_search":
 		var query domain.ProjectMarkdownSearch
 		if len(raw) != 0 && !decodeArguments(raw, &query) {
 			return toolError(domain.Invalid), nil
 		}
 		value, err = c.SearchProjectMarkdown(ctx, query)
+	case "bean_get_delivery":
+		var a struct {
+			ProjectID  string `json:"project_id"`
+			DeliveryID string `json:"delivery_id"`
+		}
+		if !decodeArguments(raw, &a) {
+			return toolError(domain.Invalid), nil
+		}
+		value, err = c.WorkflowDelivery(ctx, a.ProjectID, a.DeliveryID)
 	default:
 		return nil, &rpcError{-32602, "unknown tool"}
 	}

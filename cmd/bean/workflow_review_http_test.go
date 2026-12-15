@@ -16,6 +16,74 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+func TestRD02WorkflowReviewReworkTargetHTTP(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	owner := client.Client{Addr: f.addr, Token: f.owner}
+	main := client.Client{Addr: f.addr, Token: f.main}
+	const project = "dispatch-target"
+	base := strings.Repeat("a", 40)
+	if _, err := owner.RegisterProject(ctx, domain.ProjectRegistration{ProjectID: project, Name: project, InitialCommit: base}); err != nil {
+		t.Fatal(err)
+	}
+	draft, err := main.DraftWorkflowPlan(ctx, project, domain.WorkflowPlanSpec{
+		Goal: "Check dispatch targets", BaseCommit: base, Acceptor: "owner", Reviewer: "reviewer",
+		Issues: []domain.WorkflowIssueSpec{{IssueKey: "prepare", Title: "Prepare", Role: "developer"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Send both requests through the server, bypassing client-side validation.
+	checkBoth := func(projectID, revision, issue string, body any, want domain.Fault) {
+		t.Helper()
+		for _, action := range []string{"review", "rework"} {
+			path := fmt.Sprintf("/v2/projects/%s/plans/%s/issues/%s/%s-requests/probe", projectID, revision, issue, action)
+			if _, err := main.Call(ctx, http.MethodPut, path, body); !errors.Is(err, want) {
+				t.Fatalf("PUT %s: got %v, want %v", path, err, want)
+			}
+		}
+	}
+	target := domain.WorkflowDeliverySelection{PlanDigest: draft.Digest, DeliveryID: "absent", DeliveryDigest: strings.Repeat("b", 64)}
+	checkBoth(project, "1", "prepare", target, domain.Stale)
+	if _, err := owner.ApproveWorkflowPlan(ctx, project, draft.Revision, draft.Digest); err != nil {
+		t.Fatal(err)
+	}
+	invalid := target
+	invalid.DeliveryID = "bad/id"
+	duplicate := json.RawMessage(fmt.Sprintf(`{"digest":%q,"delivery_id":"a","delivery_id":"b","delivery_digest":%q}`, draft.Digest, target.DeliveryDigest))
+	checkBoth("absent", "1", "prepare", invalid, domain.Invalid)
+	checkBoth("absent", "1", "prepare", duplicate, domain.Invalid)
+	checkBoth("absent", "1", "prepare", target, domain.Missing)
+	checkBoth(project, "bad", "prepare", target, domain.Invalid)
+	checkBoth(project, "2", "absent", target, domain.Stale)
+	checkBoth(project, "1", "absent", target, domain.Missing)
+	checkBoth(project, "1", "prepare", target, domain.Stale)
+	stale := target
+	stale.PlanDigest = strings.Repeat("c", 64)
+	checkBoth(project, "1", "absent", stale, domain.Stale)
+
+	// An existing key must take precedence even when the plan digest is stale.
+	run, err := main.DelegateWorkflowRun(ctx, project, domain.WorkflowRunRequest{
+		Revision: draft.Revision, Digest: draft.Digest, IssueKey: "prepare", IdempotencyKey: "probe",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkBoth(project, "1", "prepare", stale, domain.KeyConflict)
+
+	conn, err := pgx.Connect(ctx, f.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	var unchanged bool
+	if err := conn.QueryRow(ctx, `SELECT count(*)=1 AND bool_and(r.run_id=$1 AND r.status='queued'
+		AND i.status='ready' AND i.current_delivery_id IS NULL) FROM bean_v2_runs r JOIN bean_v2_issues i USING (issue_id)`,
+		run.RunID).Scan(&unchanged); err != nil || !unchanged {
+		t.Fatalf("rejected dispatch changed the issue or original queue: %v", err)
+	}
+}
+
 func TestRD02WorkflowReviewHTTP(t *testing.T) {
 	f := setup(t)
 	ctx := t.Context()

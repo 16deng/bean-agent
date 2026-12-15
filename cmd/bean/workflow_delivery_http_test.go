@@ -96,6 +96,32 @@ func TestRD02WorkflowDeliveryHTTP(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(coordinatorRead, first) {
 		t.Fatalf("main read differs from owner read: %+v (%v)", coordinatorRead, err)
 	}
+	readStdio := func(token, project, deliveryID, fault string) map[string]any {
+		t.Helper()
+		args, err := json.Marshal(map[string]string{"project_id": project, "delivery_id": deliveryID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		call := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"bean_get_delivery","arguments":` + string(args) + `}}`
+		return runMCP(t, f.addr, token, mcpInitialize, call)[1].check(t, fault)
+	}
+	assertStdio := func(delivery domain.WorkflowDelivery) {
+		t.Helper()
+		fields := readStdio(f.main, projectID, delivery.DeliveryID, "")
+		want, err := json.Marshal(delivery)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var expected map[string]any
+		if err := json.Unmarshal(want, &expected); err != nil || !reflect.DeepEqual(fields, expected) {
+			t.Fatalf("exact MCP delivery differs from the verified control response: %+v (%v)", fields, err)
+		}
+	}
+	t.Run("MCP current and wrong project", func(t *testing.T) {
+		assertStdio(first)
+		readStdio(f.main, otherID, originalID, string(domain.Missing))
+		readStdio("fixture-unauthorized", projectID, originalID, "unauthenticated")
+	})
 	if _, err := main.WorkflowDelivery(ctx, otherID, originalID); !errors.Is(err, domain.Missing) {
 		t.Fatalf("cross-project read: %v", err)
 	}
@@ -144,6 +170,10 @@ func TestRD02WorkflowDeliveryHTTP(t *testing.T) {
 		!reflect.DeepEqual(replacement.WorkflowDeliveryEvidence, newEvidence) {
 		t.Fatalf("unexpected replacement delivery: %+v (%v)", replacement, err)
 	}
+	t.Run("MCP archived and current replacement", func(t *testing.T) {
+		assertStdio(old)
+		assertStdio(replacement)
+	})
 	const nextToken = "fixture-coordinator-next-auth-token"
 	if _, err := owner.Call(ctx, http.MethodPost, "/v1/threads/ledger/main", domain.MainHandoff{
 		ExpectedEpoch: 1, Name: "next-fixture-main", Digest: domain.Hash([]byte(nextToken)),
@@ -153,6 +183,9 @@ func TestRD02WorkflowDeliveryHTTP(t *testing.T) {
 	if _, err := main.WorkflowDelivery(ctx, projectID, originalID); !errors.Is(err, domain.Fault("unauthenticated")) {
 		t.Fatalf("retired credential read: %v", err)
 	}
+	t.Run("MCP retired credential", func(t *testing.T) {
+		readStdio(f.main, projectID, originalID, "unauthenticated")
+	})
 	newMain := client.Client{Addr: f.addr, Token: nextToken}
 	if _, err := newMain.WorkflowDelivery(ctx, projectID, originalID); err != nil {
 		t.Fatalf("new coordinator read: %v", err)
@@ -173,6 +206,9 @@ func TestRD02WorkflowDeliveryHTTP(t *testing.T) {
 	if _, err := owner.WorkflowDelivery(ctx, projectID, originalID); !errors.Is(err, domain.BadArtifact) {
 		t.Fatalf("modified checks were readable: %v", err)
 	}
+	t.Run("MCP digest mismatch", func(t *testing.T) {
+		readStdio(nextToken, projectID, originalID, string(domain.BadArtifact))
+	})
 	for _, malformed := range []string{
 		`{"argv":["printf","%s",""],"output":""}`,
 		`{"argv":["printf","%s",""],"exit":null,"output":""}`,

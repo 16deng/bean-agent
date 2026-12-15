@@ -64,6 +64,8 @@ func validateWorkflowReviewAccess(ticket, projectID string, admit func(domain.Wo
 
 type lockedWorkflowReview struct {
 	receipt      domain.WorkflowReviewClaimReceipt
+	issue        domain.WorkflowIssueSpec
+	reviewer     string
 	lifecycle    string
 	runStatus    string
 	assigned     *string
@@ -151,9 +153,11 @@ func lockWorkflowReview(ctx context.Context, tx pgx.Tx, ticket, projectID string
 	}) {
 		return review, domain.Denied
 	}
-	if err := verifyFrozenWorkflowScope(plan, receipt.IssueKey, executionRole, executionWritePaths, dependencies); err != nil {
+	review.issue, err = frozenWorkflowIssue(plan, receipt.IssueKey, executionRole, executionWritePaths, dependencies)
+	if err != nil {
 		return review, err
 	}
+	review.reviewer = plan.Spec.Reviewer
 	if !slices.Equal(executionPins, receipt.UpstreamDeliveries) {
 		return review, domain.BadArtifact
 	}

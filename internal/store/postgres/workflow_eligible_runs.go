@@ -65,14 +65,21 @@ func (s *Store) ListWorkflowEligibleRuns(ctx context.Context, ticket, projectID 
 	return runs, nil
 }
 
-// Apply the role, independent review, and signed input filters before LIMIT so
-// an early ineligible attempt cannot consume the caller's result window.
+// Probe the (issue_id, attempt) index for each issue's latest attempt before
+// filtering by kind or status. A newer ineligible Run must hide older ones.
+// Branch on the requested kind ($4) so PostgreSQL can filter Issues before
+// the probe. All eligibility checks precede the caller's final LIMIT.
 const eligibleWorkflowRunsQuery = `SELECT i.project_id,i.plan_revision,p.digest,i.issue_id,i.issue_key,r.run_id,r.attempt,r.kind,
 	COALESCE(d.delivery_id,''),COALESCE(d.delivery_digest,''),COALESCE(e.run_id,''),COALESCE(e.attempt,0)
-	FROM bean_v2_runs r JOIN bean_v2_issues i USING (issue_id)
+	FROM bean_v2_issues i
 	JOIN bean_v2_plans p ON p.project_id=i.project_id AND p.revision=i.plan_revision
 	JOIN LATERAL jsonb_array_elements(p.spec_json->'issues') AS frozen(spec)
 		ON frozen.spec->>'issue_key'=i.issue_key COLLATE "C"
+	CROSS JOIN LATERAL (
+		SELECT run_id,attempt,kind,status,worker_device,harness,native_session_id,tmux_target,last_heartbeat_at,
+			target_delivery_id,target_delivery_sha256,upstream_deliveries_json,created_at
+		FROM bean_v2_runs WHERE issue_id=i.issue_id ORDER BY attempt DESC LIMIT 1
+	) r
 	LEFT JOIN bean_v2_deliveries d ON r.kind='review' AND d.issue_id=i.issue_id AND d.delivery_id=i.current_delivery_id
 		AND d.delivery_id=r.target_delivery_id AND d.delivery_digest=r.target_delivery_sha256
 	LEFT JOIN bean_v2_runs e ON e.run_id=d.run_id AND e.issue_id=d.issue_id AND e.attempt=d.attempt
@@ -81,11 +88,10 @@ const eligibleWorkflowRunsQuery = `SELECT i.project_id,i.plan_revision,p.digest,
 		AND r.kind=$4 AND r.status='queued' AND r.worker_device IS NULL AND r.harness IS NULL
 		AND r.native_session_id IS NULL AND r.tmux_target IS NULL AND r.last_heartbeat_at IS NULL
 		AND i.issue_id COLLATE "C" ~ '^issue_[0-9a-f]{64}$' AND r.run_id COLLATE "C" ~ '^run_[0-9a-f]{64}$'
-		AND NOT EXISTS (SELECT 1 FROM bean_v2_runs newer WHERE newer.issue_id=i.issue_id AND newer.attempt>r.attempt)
 		AND i.role COLLATE "C"=frozen.spec->>'role' AND to_jsonb(i.depends_on)=frozen.spec->'depends_on'
 		AND to_jsonb(i.write_paths)=frozen.spec->'write_paths'
-		AND ((r.kind='execute' AND i.status='ready' AND i.role COLLATE "C"=$5) OR
-			(r.kind='review' AND i.status='in_review' AND (p.spec_json->>'reviewer') COLLATE "C"=$5
+		AND (($4='execute' AND i.status='ready' AND i.role COLLATE "C"=$5) OR
+			($4='review' AND i.status='in_review' AND (p.spec_json->>'reviewer') COLLATE "C"=$5
 			 AND d.delivery_id COLLATE "C" ~ '^[A-Za-z0-9_-]{1,96}$' AND e.run_id COLLATE "C" ~ '^run_[0-9a-f]{64}$'
 			 AND e.worker_device COLLATE "C" ~ '^[A-Za-z0-9_-]{1,96}:[0-9a-f]{64}$' AND split_part(e.worker_device,':',1) COLLATE "C"<>$6
 			 AND d.review_run_id IS NULL AND d.review_verdict IS NULL AND d.accepted_at IS NULL

@@ -11,7 +11,7 @@ import (
 )
 
 func (d DeviceClient) StartWorkflowExecute(ctx context.Context, projectID string, request domain.WorkflowStartRequest) (domain.WorkflowStartReceipt, error) {
-	raw, err := d.requestWorkflowExecution(ctx, projectID, request, "start")
+	raw, err := d.requestWorkflowExecution(ctx, http.MethodPut, projectID, request, "start")
 	if err != nil {
 		return domain.WorkflowStartReceipt{}, err
 	}
@@ -23,7 +23,7 @@ func (d DeviceClient) StartWorkflowExecute(ctx context.Context, projectID string
 }
 
 func (d DeviceClient) HeartbeatWorkflowExecute(ctx context.Context, projectID string, request domain.WorkflowStartRequest) (domain.WorkflowHeartbeatReceipt, error) {
-	raw, err := d.requestWorkflowExecution(ctx, projectID, request, "heartbeat")
+	raw, err := d.requestWorkflowExecution(ctx, http.MethodPut, projectID, request, "heartbeat")
 	if err != nil {
 		return domain.WorkflowHeartbeatReceipt{}, err
 	}
@@ -36,7 +36,7 @@ func (d DeviceClient) HeartbeatWorkflowExecute(ctx context.Context, projectID st
 	return receipt, nil
 }
 
-func (d DeviceClient) requestWorkflowExecution(ctx context.Context, projectID string, request domain.WorkflowStartRequest, action string) (json.RawMessage, error) {
+func (d DeviceClient) requestWorkflowExecution(ctx context.Context, method, projectID string, request domain.WorkflowStartRequest, action string) (json.RawMessage, error) {
 	if !domain.ValidProjectID(projectID) || request.Validate() != nil {
 		return nil, domain.Invalid
 	}
@@ -45,7 +45,7 @@ func (d DeviceClient) requestWorkflowExecution(ctx context.Context, projectID st
 	}
 	path := fmt.Sprintf("/v2/projects/%s/runs/%s/attempts/%d/%s", url.PathEscape(projectID), url.PathEscape(request.RunID), request.Attempt, action)
 	var status int
-	raw, err := (Client{Addr: d.addr}).request(ctx, http.MethodPut, path, request, http.StatusOK, "Device "+d.ticket, true, &status)
+	raw, err := (Client{Addr: d.addr}).request(ctx, method, path, request, http.StatusOK, "Device "+d.ticket, true, &status)
 	if err != nil {
 		return nil, workflowDeviceTransitionError(status, err)
 	}

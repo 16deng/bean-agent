@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,7 +16,8 @@ import (
 	"github.com/16deng/bean-agent/internal/workerengine"
 )
 
-const deviceUsage = "devices pair DEVICE [TTL] | devices revoke DEVICE GENERATION | worker pair --url URL --state NEW_DIRECTORY"
+const deviceUsage = "devices pair DEVICE [TTL] | devices revoke DEVICE GENERATION | worker pair --url URL --state NEW_DIRECTORY | " + workerEligibleUsage
+const workerEligibleUsage = "worker eligible-runs --url URL --state DIRECTORY --project PROJECT --harness HARNESS --role ROLE --kind execute|review"
 
 func manageDevice(ctx context.Context, c client.Client, args []string, out io.Writer) error {
 	if len(args) < 2 || !domain.ValidRequestKey(args[1]) {
@@ -57,6 +59,40 @@ func manageDevice(ctx context.Context, c client.Client, args []string, out io.Wr
 	return errors.New(deviceUsage)
 }
 
+func listWorkerEligibleRuns(ctx context.Context, args []string, out io.Writer) error {
+	if len(args) != 12 || args[0] != "--url" || args[2] != "--state" || args[4] != "--project" ||
+		args[6] != "--harness" || args[8] != "--role" || args[10] != "--kind" {
+		return errors.New(workerEligibleUsage)
+	}
+	request := domain.WorkflowEligibleRunsRequest{Harness: args[7], Role: args[9], Kind: args[11], Limit: domain.MaxWorkflowEligibleRuns}
+	if !domain.ValidProjectID(args[5]) || request.Validate() != nil {
+		return domain.Invalid
+	}
+	session, err := workerengine.LoadSession(args[3])
+	if err != nil {
+		return err
+	}
+	// A paired identity does not store an origin. Require the operator's explicit loopback URL.
+	device, err := client.NewDeviceClient(args[1], session.Ticket)
+	if err != nil {
+		return err
+	}
+	runs, err := device.ListWorkflowEligibleRuns(ctx, args[5], request)
+	if err != nil {
+		return err
+	}
+	// An otherwise well-formed selector could echo a credential inside a prefixed ID.
+	raw, err := json.Marshal(runs)
+	if err != nil || bytes.Contains(raw, []byte(session.Ticket)) || bytes.Contains(raw, []byte(session.Generation)) ||
+		bytes.Contains(raw, []byte(domain.Hash([]byte(session.Ticket)))) {
+		return errors.New("invalid eligible Run selectors")
+	}
+	if _, err := out.Write(append(raw, '\n')); err != nil {
+		return errors.New("could not write eligible Run selectors")
+	}
+	return nil
+}
+
 func pairWorker(ctx context.Context, args []string, in io.Reader, out io.Writer) error {
 	if len(args) != 5 || args[0] != "pair" || args[1] != "--url" || args[3] != "--state" || args[4] == "" {
 		return errors.New(deviceUsage)
@@ -73,10 +109,15 @@ func pairWorker(ctx context.Context, args []string, in io.Reader, out io.Writer)
 	if err != nil {
 		return err
 	}
-	state := filepath.Clean(args[4])
+	state := workerengine.StateDir(args[4])
 	// The operator must choose a trusted parent directory, not a shared or
 	// attacker-writable location. Never remove anything recursively.
-	parent, err := os.Open(filepath.Dir(state))
+	// Split and append without cleaning away a symlink followed by "..".
+	parentPath, _ := filepath.Split(state)
+	if parentPath == "" {
+		parentPath = "."
+	}
+	parent, err := os.Open(parentPath)
 	if err != nil {
 		return errors.New("cannot open worker state parent")
 	}
@@ -85,7 +126,7 @@ func pairWorker(ctx context.Context, args []string, in io.Reader, out io.Writer)
 		return errors.New("cannot create new worker state directory")
 	}
 	var tmp string
-	file := filepath.Join(state, workerengine.SessionFile)
+	file := state + string(filepath.Separator) + workerengine.SessionFile
 	linked, committed := false, false
 	defer func() {
 		if !committed {
