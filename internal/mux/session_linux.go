@@ -284,23 +284,45 @@ func setPTYSize(master *os.File, rows, cols int) error {
 
 // DiscoveredCLI describes an agent CLI or shell found on PATH.
 type DiscoveredCLI struct {
+	ID    string
 	Label string
 	Path  string
+	Args  []string
+	Env   []string
 }
 
 // DiscoverCLIs scans PATH for known agent CLIs plus the user's default shell.
 func DiscoverCLIs() []DiscoveredCLI {
-	candidates := []string{"agy", "codex", "claude", "codebuddy", "pi", "opencode"}
+	return DiscoverCLIsWithRegistry(NewHarnessRegistry())
+}
+
+// DiscoverCLIsWithRegistry scans PATH for all registered harnesses plus the user's default shell.
+func DiscoverCLIsWithRegistry(reg *HarnessRegistry) []DiscoveredCLI {
+	if reg == nil {
+		reg = NewHarnessRegistry()
+	}
 	var found []DiscoveredCLI
-	for _, name := range candidates {
-		if path, err := exec.LookPath(name); err == nil {
-			found = append(found, DiscoveredCLI{Label: name, Path: path})
+	for _, item := range reg.Discover(exec.LookPath) {
+		if !item.Installed {
+			continue
 		}
+		var args []string
+		args = append(args, item.Profile.Args...)
+		if item.Profile.DefaultModel != "" && item.Profile.ModelFlag != "" {
+			args = append(args, item.Profile.ModelFlag, item.Profile.DefaultModel)
+		}
+		found = append(found, DiscoveredCLI{
+			ID:    item.Profile.ID,
+			Label: item.Profile.DisplayLabel(),
+			Path:  item.ResolvedPath,
+			Args:  args,
+			Env:   sortedEnvList(item.Profile.Env),
+		})
 	}
 	shell := os.Getenv("SHELL")
 	if shell == "" {
 		shell = "/bin/sh"
 	}
-	found = append(found, DiscoveredCLI{Label: filepath.Base(shell), Path: shell})
+	found = append(found, DiscoveredCLI{ID: "shell", Label: filepath.Base(shell), Path: shell})
 	return found
 }
