@@ -33,6 +33,44 @@ var deskMenu = []deskMenuEntry{
 }
 
 const discussionReplyPendingNotice = "Wait for the current reply before sending."
+const nothingNeedsAttentionNotice = "Nothing needs attention"
+
+type deskReturnState struct {
+	page          int
+	selected      int
+	offset        int
+	selectedIssue int
+	discussion    *issueDiscussionView
+	hadComposer   bool
+	composerIssue int
+}
+
+func attentionPriority(item row) int {
+	switch {
+	case item.status == "needs_check" || item.status == "blocked":
+		return 0
+	case item.reviewPlan != nil:
+		return 1
+	case item.acceptDelivery != nil:
+		return 2
+	default:
+		return 3
+	}
+}
+
+func selectNextAttention(pending []row) (row, int, bool) {
+	if len(pending) == 0 {
+		return row{}, -1, false
+	}
+	bestIdx := 0
+	bestPrio := attentionPriority(pending[0])
+	for i := 1; i < len(pending); i++ {
+		if p := attentionPriority(pending[i]); p < bestPrio {
+			bestIdx, bestPrio = i, p
+		}
+	}
+	return pending[bestIdx], bestIdx, true
+}
 
 type row struct {
 	label, detail  string
@@ -118,7 +156,9 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 	appearance := deskAppearance{color: os.Getenv("NO_COLOR") == ""}
 	var mainNotice string
 	var state State
+	var pendingItems []row
 	var inboxItems []row
+	var attentionReturn *deskReturnState
 	refreshState := true
 	openComposer := func(number int) {
 		var err error
@@ -163,7 +203,9 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 			if readErr == nil {
 				state = latest
 				pending, history := s.inboxEntries(state)
+				pendingItems = pending
 				appearance.pending = len(pending)
+				appearance.rollup = computeDeskRollup(state, pending)
 				inboxItems = append(pending, history...)
 			} else if composer == nil || composer.issue == 0 {
 				return readErr
@@ -235,10 +277,10 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 		} else if composer != nil && composer.issue != 0 {
 			opened, _ := state.issue(composer.issue)
 			activeDiscussion = opened
-			screen = composer.renderIssue(opened, contentColumns, height, notice)
+			screen = composer.renderIssue(opened, contentColumns, height, notice, appearance.rollupLine(max(12, contentColumns)))
 		} else if composer != nil {
 			history := mainHistory.recentLines(state.Discussion, max(12, contentColumns)-1, max(8, height))
-			screen = renderDiscussionComposer(composer.draft, state.Config.Main, history, contentColumns, height, notice, reply)
+			screen = renderDiscussionComposer(composer.draft, state.Config.Main, history, contentColumns, height, notice, reply, appearance.rollupLine(max(12, contentColumns)))
 			_, body, _ := strings.Cut(screen, "\n")
 			screen = appearance.tabs(page, max(12, contentColumns)) + "\n" + body
 		} else if confirmation != nil && confirmation.command != "" {
@@ -337,6 +379,46 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 				keys()
 				continue
 			}
+			if event.key.value == '\x0e' && menuSelection < 0 && confirmation == nil {
+				if latest, readErr := s.read(); readErr == nil {
+					state = latest
+					pending, history := s.inboxEntries(state)
+					pendingItems = pending
+					appearance.pending = len(pending)
+					appearance.rollup = computeDeskRollup(state, pending)
+					inboxItems = append(pending, history...)
+				}
+				target, targetIndex, ok := selectNextAttention(pendingItems)
+				if !ok {
+					notice = nothingNeedsAttentionNotice
+					keys()
+					continue
+				}
+				ret := &deskReturnState{
+					page:          page,
+					selected:      selected,
+					offset:        offset,
+					selectedIssue: selectedIssue,
+					discussion:    discussion,
+				}
+				if composer != nil {
+					ret.hadComposer = true
+					ret.composerIssue = composer.issue
+					if err := closeComposer(); err != nil {
+						notice = err.Error()
+						keys()
+						continue
+					}
+				}
+				if attentionReturn == nil {
+					attentionReturn = ret
+				}
+				discussion = nil
+				page, selected, offset, notice = inboxPage, targetIndex, 0, ""
+				detail, confirmation = s.openDeskDetail(target)
+				keys()
+				continue
+			}
 			if menuSelection >= 0 {
 				switch event.key.value {
 				case '\x1b':
@@ -366,7 +448,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 					if destination == 1 && discussion != nil {
 						selectedIssue = discussion.number
 					}
-					discussion, confirmation = nil, nil
+					discussion, confirmation, attentionReturn = nil, nil, nil
 					page, selected, offset, detail, notice = destination, 0, 0, deskDetail{}, ""
 					menuSelection = -1
 					if page == 0 {
@@ -488,6 +570,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 					notice, done = s.recordDeskConfirmation(ctx, *confirmation)
 					if done {
 						confirmation = nil
+						attentionReturn = nil
 					}
 				case 'n', 'q', '\x07', '\x1b':
 					confirmation.command, notice = "", ""
@@ -518,10 +601,21 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 					return nil
 				}
 				detail, offset, confirmation = deskDetail{}, 0, nil
+				if attentionReturn != nil {
+					ret := attentionReturn
+					attentionReturn = nil
+					page, selected, offset, selectedIssue = ret.page, ret.selected, ret.offset, ret.selectedIssue
+					discussion = ret.discussion
+					notice = ""
+					if ret.hadComposer {
+						openComposer(ret.composerIssue)
+					}
+				}
 			case '\t':
 				page, selected, detail, offset = (page+1)%len(sections), 0, deskDetail{}, 0
 				selectedIssue = 0
 				confirmation = nil
+				attentionReturn = nil
 				if page == 0 {
 					openComposer(0)
 				}
@@ -806,7 +900,7 @@ func (s Store) deliveryRow(i Issue, task string, attempt int, sha string) row {
 
 func (a deskAppearance) renderDesk(st State, issue *Issue, rows []row, width, height, page, selected, offset int, detail deskDetail, notice string, reply []string) string {
 	return a.renderDeskPage(st, issue, rows, width, height, page, selected, offset, detail, notice,
-		sections[page], "↑↓ Navigate  Enter Open  Tab Switch  q Back", reply)
+		sections[page], "↑↓ Navigate  Enter Open  Ctrl+N Next  Tab Switch  q Back", reply)
 }
 
 func (a deskAppearance) renderDeskPage(st State, issue *Issue, rows []row, width, height, page, selected, offset int, detail deskDetail, notice, heading, footer string, reply []string) string {
@@ -824,7 +918,11 @@ func (a deskAppearance) renderDeskPageLines(st State, issue *Issue, rows []row, 
 		title += fmt.Sprintf("  ·  #%d %s", issue.Number, issue.Phase)
 	}
 	lines := []string{deskLine(title, width), a.tabs(page, width), deskLine(heading, width)}
-	size := height - 5 - len(reply)
+	noticeRows := 0
+	if notice != "" {
+		noticeRows = 1
+	}
+	size := max(1, height-5-len(reply)-noticeRows)
 	if len(content) != 0 {
 		offset := min(offset, len(content)-1)
 		lines = append(lines, content[offset:min(len(content), offset+size)]...)
@@ -848,7 +946,7 @@ func (a deskAppearance) renderDeskPageLines(st State, issue *Issue, rows []row, 
 	if notice != "" {
 		lines = append(lines, deskLine(notice, width))
 	}
-	lines = append(lines, deskLine(footer, width))
+	lines = append(lines, a.rollupLine(width), deskLine(footer, width))
 	return strings.Join(lines, "\n")
 }
 
