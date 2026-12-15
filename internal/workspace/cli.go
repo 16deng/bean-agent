@@ -24,7 +24,8 @@ const usage = `bean workspace [--state DIR] COMMAND
   models AGENT | use-model AGENT (MODEL | --default)
   use-main AGENT | discuss MESSAGE | plan MESSAGE | approve PLAN_SHA256 | close
   comment ISSUE TASK|- MESSAGE | retry TASK EVIDENCE
-  receipt ISSUE [TASK ATTEMPT] | patch ISSUE [TASK ATTEMPT] | accept ISSUE SHA256`
+  receipt ISSUE [TASK ATTEMPT] | patch ISSUE [TASK ATTEMPT] | accept ISSUE SHA256
+  apply ISSUE [--branch NAME]`
 
 func Command(args []string, input *os.File, output, diagnostics io.Writer) error {
 	return command(args, input, output, diagnostics, false)
@@ -216,6 +217,25 @@ func command(args []string, input *os.File, output, diagnostics io.Writer, curre
 				return err
 			}
 			return s.accept(i, args[2])
+		}
+	case "apply":
+		if len(args) == 2 || (len(args) == 4 && args[2] == "--branch") {
+			i, err := positive(args[1])
+			if err != nil {
+				return err
+			}
+			branch := ""
+			if len(args) == 4 {
+				branch = args[3]
+				if branch == "" {
+					return errors.New("branch name must not be empty")
+				}
+			}
+			res, err := s.ApplyAcceptedPatch(ctx, i, "", branch)
+			if err != nil {
+				return err
+			}
+			return encode(res)
 		}
 	}
 	return errors.New(usage)

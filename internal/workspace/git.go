@@ -41,6 +41,106 @@ func git(ctx context.Context, dir string, data []byte, args ...string) ([]byte, 
 	return out, nil
 }
 
+func gitWithDetails(ctx context.Context, dir string, data []byte, args ...string) ([]byte, error) {
+	cmd := gitCommand(ctx, dir, args...)
+	if data != nil {
+		cmd.Stdin = bytes.NewReader(data)
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		detail := strings.TrimSpace(stderr.String())
+		if detail == "" {
+			detail = strings.TrimSpace(stdout.String())
+		}
+		if detail != "" {
+			detail = strings.ReplaceAll(detail, "\r\n", "\n")
+			if len(detail) > 512 {
+				detail = detail[:512] + "…"
+			}
+			return nil, fmt.Errorf("git %s: %s", args[0], detail)
+		}
+		return nil, fmt.Errorf("git %s: %w", args[0], err)
+	}
+	return stdout.Bytes(), nil
+}
+
+func validGitBranchName(ctx context.Context, dir, branch string) error {
+	if branch == "" || strings.HasPrefix(branch, "-") || strings.ContainsAny(branch, " \t\r\n") {
+		return fmt.Errorf("invalid Git branch name %q", branch)
+	}
+	for _, r := range branch {
+		if r < 0x20 || r == 0x7f {
+			return fmt.Errorf("invalid Git branch name %q", branch)
+		}
+	}
+	if _, err := git(ctx, dir, nil, "check-ref-format", "--branch", branch); err != nil {
+		return fmt.Errorf("invalid Git branch name %q", branch)
+	}
+	return nil
+}
+
+func gitBranchExists(ctx context.Context, dir, branch string) (bool, error) {
+	cmd := gitCommand(ctx, dir, "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
+	err := cmd.Run()
+	if err == nil {
+		return true, nil
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+		return false, nil
+	}
+	return false, fmt.Errorf("check branch %q: %w", branch, err)
+}
+
+func gitCurrentBranch(ctx context.Context, dir string) string {
+	if out, err := git(ctx, dir, nil, "symbolic-ref", "--short", "-q", "HEAD"); err == nil {
+		if name := strings.TrimSpace(string(out)); name != "" {
+			return name
+		}
+	}
+	if out, err := git(ctx, dir, nil, "rev-parse", "--short", "HEAD"); err == nil {
+		if sha := strings.TrimSpace(string(out)); sha != "" {
+			return sha
+		}
+	}
+	return "HEAD"
+}
+
+func gitCheckPatch(ctx context.Context, dir string, patch []byte) error {
+	_, err := gitWithDetails(ctx, dir, patch, "apply", "--check", "--whitespace=nowarn", "-")
+	return err
+}
+
+func gitApplyPatch(ctx context.Context, dir string, patch []byte) error {
+	_, err := gitWithDetails(ctx, dir, patch, "apply", "--whitespace=nowarn", "-")
+	return err
+}
+
+func gitCreateAndSwitchBranch(ctx context.Context, dir, branch string) error {
+	_, err := gitWithDetails(ctx, dir, nil, "switch", "-c", branch)
+	return err
+}
+
+func patchAffectedFiles(patch []byte) []string {
+	seen := make(map[string]bool)
+	var files []string
+	for _, line := range strings.Split(strings.ReplaceAll(string(patch), "\r\n", "\n"), "\n") {
+		if strings.HasPrefix(line, "diff --git ") {
+			parts := strings.SplitN(strings.TrimPrefix(line, "diff --git "), " b/", 2)
+			if len(parts) == 2 {
+				path := strings.Trim(parts[1], "\"")
+				if path != "" && !seen[path] {
+					seen[path] = true
+					files = append(files, path)
+				}
+			}
+		}
+	}
+	return files
+}
+
 func cleanEnvironment(prefix string) []string {
 	var result []string
 	for _, variable := range os.Environ() {

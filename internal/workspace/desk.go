@@ -294,12 +294,13 @@ func selectNextAttention(pending []row) (row, int, bool) {
 }
 
 type row struct {
-	label, detail  string
-	status         string
-	load           func() deskDetail
-	issueNumber    int
-	reviewPlan     *Issue
-	acceptDelivery *Issue
+	label, detail    string
+	status           string
+	load             func() deskDetail
+	issueNumber      int
+	reviewPlan       *Issue
+	acceptDelivery   *Issue
+	acceptedDelivery *Issue
 }
 
 func (s Store) desk(parent context.Context, input, out *os.File) (result error) {
@@ -375,6 +376,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 	issueViews := make(map[int]*issueDiscussionView)
 	var discussion *issueDiscussionView
 	var confirmation *deskConfirmation
+	var applyAction *deskApplyAction
 	defer func() {
 		if composer != nil {
 			result = errors.Join(result, composer.close())
@@ -467,7 +469,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 		}
 		issue, _ := state.current()
 		wide := columns >= deskSidebarMinColumns && height >= 8
-		showSidebar := wide && !conversationsHidden && menuSelection < 0 && confirmation == nil &&
+		showSidebar := wide && !conversationsHidden && menuSelection < 0 && confirmation == nil && (applyAction == nil || !applyAction.confirming) &&
 			(page == 0 || page == 1 || page == 3)
 		contentColumns := columns
 		if showSidebar {
@@ -510,6 +512,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 		var discussionAnchors []detailAnchor
 		var menu []deskMenuEntry
 		var confirmationAction rune
+		var applyConfirmKey rune
 		if menuSelection >= 0 {
 			var allMenu []deskMenuEntry
 			heading := "Go to / Command"
@@ -545,6 +548,8 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 			screen = appearance.tabs(page, max(12, contentColumns)) + "\n" + body
 		} else if confirmation != nil && confirmation.command != "" {
 			screen, confirmationAction = confirmation.confirmationScreen(columns, height, notice)
+		} else if applyAction != nil && applyAction.confirming {
+			screen, applyConfirmKey = applyAction.confirmationScreen(columns, height, notice)
 		} else {
 			var content []string
 			viewOffset, heading, footer := offset, "", ""
@@ -565,6 +570,9 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 			} else if confirmation != nil {
 				heading = fmt.Sprintf("#%d Delivery", confirmation.issue)
 				footer = "↑↓ Read  a Accept  q Back"
+			} else if applyAction != nil && detail != (deskDetail{}) {
+				heading = fmt.Sprintf("#%d Accepted delivery", applyAction.issue)
+				footer = "↑↓ Read  g Apply to worktree  b Apply to new branch  q Back"
 			}
 			if footer == "" {
 				screen = appearance.renderDesk(state, issue, items, contentColumns, height, page, selected, viewOffset, detail, notice, reply)
@@ -629,7 +637,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 			if event.err != nil {
 				return event.err
 			}
-			if event.key.value == '\x10' && (confirmation == nil || confirmation.command == "") {
+			if event.key.value == '\x10' && (confirmation == nil || confirmation.command == "") && (applyAction == nil || !applyAction.confirming) {
 				if menuSelection < 0 {
 					menuSelection, menuWide = 0, wide
 					menuFilter, menuNotice, menuModelAgent, menuModelEntries = "", "", "", nil
@@ -639,7 +647,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 				keys()
 				continue
 			}
-			if event.key.value == '\x0e' && menuSelection < 0 && confirmation == nil {
+			if event.key.value == '\x0e' && menuSelection < 0 && confirmation == nil && (applyAction == nil || !applyAction.confirming) {
 				if latest, readErr := s.read(); readErr == nil {
 					state = latest
 					pending, history := s.inboxEntries(state)
@@ -762,7 +770,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 					if destination == 1 && discussion != nil {
 						selectedIssue = discussion.number
 					}
-					discussion, confirmation, attentionReturn = nil, nil, nil
+					discussion, confirmation, applyAction, attentionReturn = nil, nil, nil, nil
 					page, selected, offset, detail, notice = destination, 0, 0, deskDetail{}, ""
 					closeMenu()
 					if page == 0 {
@@ -824,7 +832,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 			}
 			if event.key.value == deskMouse {
 				ev := event.key.mouse
-				if ev.release || (confirmation != nil && confirmation.command != "") {
+				if ev.release || (confirmation != nil && confirmation.command != "") || (applyAction != nil && applyAction.confirming) {
 					keys()
 					continue
 				}
@@ -1075,11 +1083,42 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 					var done bool
 					notice, done = s.recordDeskConfirmation(ctx, *confirmation)
 					if done {
+						if !confirmation.approvePlan && notice != "Delivery changed. Reopen Inbox." {
+							applyAction = &deskApplyAction{issue: confirmation.issue, digest: confirmation.digest}
+						}
 						confirmation = nil
 						attentionReturn = nil
+						refreshState = true
 					}
 				case 'n', 'q', '\x07', '\x1b':
 					confirmation.command, notice = "", ""
+				}
+				keys()
+				continue
+			}
+			if applyAction != nil && applyAction.confirming {
+				switch event.key.value {
+				case 'y':
+					if applyConfirmKey != 'y' {
+						break
+					}
+					res, err := s.ApplyAcceptedPatch(ctx, applyAction.issue, applyAction.digest, applyAction.branch)
+					applyAction.confirming = false
+					applyAction.branch = ""
+					applyAction.files = nil
+					if err != nil {
+						notice = err.Error()
+					} else if res.Created {
+						notice = fmt.Sprintf("Applied #%d to new branch %s (%d files)", res.Issue, res.Branch, res.FileCount)
+					} else {
+						notice = fmt.Sprintf("Applied #%d to %s (%d files)", res.Issue, res.Branch, res.FileCount)
+					}
+					refreshState = true
+				case 'n', 'q', '\x07', '\x1b':
+					applyAction.confirming = false
+					applyAction.branch = ""
+					applyAction.files = nil
+					notice = ""
 				}
 				keys()
 				continue
@@ -1088,6 +1127,22 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 			case 'a':
 				if confirmation != nil {
 					confirmation.command, confirmation.reviewRequired, notice = rand.Text(), false, ""
+				}
+			case 'g', 'b':
+				if confirmation == nil && applyAction != nil && detail != (deskDetail{}) {
+					branch := ""
+					if event.key.value == 'b' {
+						branch = fmt.Sprintf("bean/issue-%d", applyAction.issue)
+					}
+					res, err := s.CheckAcceptedPatch(ctx, applyAction.issue, applyAction.digest, branch)
+					if err != nil {
+						notice = err.Error()
+					} else {
+						applyAction.branch = branch
+						applyAction.files = res.Files
+						applyAction.confirming = true
+						notice = ""
+					}
 				}
 			case deskUp, deskDown:
 				delta := -1
@@ -1106,7 +1161,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 				if detail == (deskDetail{}) {
 					return nil
 				}
-				detail, offset, confirmation = deskDetail{}, 0, nil
+				detail, offset, confirmation, applyAction = deskDetail{}, 0, nil, nil
 				if attentionReturn != nil {
 					ret := attentionReturn
 					attentionReturn = nil
@@ -1120,8 +1175,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 			case '\t':
 				page, selected, detail, offset = (page+1)%len(sections), 0, deskDetail{}, 0
 				selectedIssue = 0
-				confirmation = nil
-				attentionReturn = nil
+				confirmation, applyAction, attentionReturn = nil, nil, nil
 				if page == 0 {
 					openComposer(0)
 				}
@@ -1164,6 +1218,11 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 					openComposer(number)
 				case len(items) != 0 && detail == (deskDetail{}):
 					detail, confirmation = s.openDeskDetail(items[selected])
+					applyAction = nil
+					if confirmation == nil && items[selected].acceptedDelivery != nil && detail.patch != "" {
+						acc := items[selected].acceptedDelivery
+						applyAction = &deskApplyAction{issue: acc.Number, digest: acc.Final}
+					}
 					offset, notice = 0, ""
 				}
 			}
@@ -1351,6 +1410,10 @@ func (s Store) inboxEntries(st State) (pending, history []row) {
 				final.label = fmt.Sprintf("Check integration  #%d  %s", i.Number, i.Reason)
 				pending = append(pending, final)
 			default:
+				if i.Accepted {
+					acceptedCopy := i
+					final.acceptedDelivery = &acceptedCopy
+				}
 				history = append(history, final)
 			}
 		} else if current && i.Phase == "needs_check" {
