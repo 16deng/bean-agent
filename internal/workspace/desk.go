@@ -138,6 +138,11 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 	}
 	openComposer(0)
 	for {
+		if detail.patch == "" {
+			appearance.layout = nil // Release formatted rows when leaving the patch.
+		} else if appearance.layout == nil {
+			appearance.layout = &deskDetailLayout{}
+		}
 		columns, height, _ := term.GetSize(int(out.Fd()))
 		var confirmationResize <-chan os.Signal
 		signaledResize := false
