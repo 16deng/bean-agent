@@ -555,6 +555,28 @@ def run(binary, root):
     check_reflow([*argv, "desk"], env, repo, home / "workspace.json", {1: first["digest"], 2: second["digest"]})
     check_messages([*argv, "desk"], env, repo, home, second["digest"])
     assert agent_calls.read_text().splitlines() == ["planning", "planning"]
+
+    # A second CLI adds a new issue while the user waits on the selected row.
+    with terminal([binary], {**env, "BEAN_WORKSPACE": str(home)}, 80, repo) as (_, expect, send, leave):
+        expect("Talk to lead")
+        send(b"\t")
+        expect("#1  draft  First issue")
+        send(b"\x1b[B\x1b[B")
+        expect("#1  draft  First issue", visible=("› ◉ #1  draft",))
+        bean("plan", "Third issue")
+        after_plan = (home / "workspace.json").read_bytes()
+        expect("#3  draft  Third issue")
+        expect("#1  draft  First issue")
+        expect("fixture  lead", visible=("› ◉ #1  draft",), hidden=("› ◉ #2  draft",))
+        send(b"\r")
+        expect("\x1b[18;3H", visible=("#1 Issue message", "同一任务续写 #1"))
+        send(b"\x07q")
+        expect("#1  draft  First issue", visible=("› ◉ #1  draft",))
+        send(b"\x1b[B\r")
+        expect("fixture task")
+        leave()
+    assert (home / "workspace.json").read_bytes() == after_plan
+    assert agent_calls.read_text().splitlines() == ["planning"] * 3
     assert src.read_text() == "original tracked file\n"
     assert subprocess.check_output(["git", "-C", repo, "status", "--porcelain"], env=env) == b""
 
