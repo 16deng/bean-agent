@@ -1,6 +1,7 @@
 package mux
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
@@ -37,18 +38,28 @@ func TestCollabCommentsReviewGateAndDependencyAdvancement(t *testing.T) {
 	}
 
 	// Accepting a waiting downstream task before upstream is accepted must fail.
-	if _, err := b.AcceptTask("tests", "", ""); err == nil || !strings.Contains(err.Error(), "waiting") {
+	if _, err := b.AcceptTask(sub.ID, "tests", "", "", nil); err == nil || !strings.Contains(err.Error(), "waiting") {
 		t.Fatalf("expected waiting error for tests, got %v", err)
 	}
 
 	// RequireReview=true blocks acceptance until reviewed (or toggled off).
-	if _, err := b.AcceptTask("api", "1 file", "diff"); err == nil || !strings.Contains(err.Error(), "requires review") {
+	if _, err := b.AcceptTask(sub.ID, "api", "1 file", "diff", nil); err == nil || !strings.Contains(err.Error(), "requires review") {
 		t.Fatalf("expected review gate error, got %v", err)
 	}
-	if err := b.MarkReviewed("api", "looks good"); err != nil {
+	if err := b.MarkReviewed(sub.ID, "api", "patch-api", "looks good"); err != nil {
 		t.Fatalf("MarkReviewed: %v", err)
 	}
-	downstream, err := b.AcceptTask("api", "1 file changed", "patch-api")
+	if next, err := b.AcceptTask(sub.ID, "api", "1 file changed", "patch-api", func([]string) error {
+		return errors.New("delivery is temporarily unavailable")
+	}); err == nil || len(next) != 0 {
+		t.Fatalf("failed delivery advanced downstream: %+v (%v)", next, err)
+	}
+	task, _ := b.TaskRecord("api")
+	waiting, _ := b.TaskRecord("tests")
+	if task.Phase != TaskRunning || waiting.Phase != TaskWaitingDeps {
+		t.Fatalf("failed delivery changed state: %s, %s", task.Phase, waiting.Phase)
+	}
+	downstream, err := b.AcceptTask(sub.ID, "api", "1 file changed", "patch-api", fixtureLanding)
 	if err != nil {
 		t.Fatalf("AcceptTask(api): %v", err)
 	}
@@ -60,12 +71,14 @@ func TestCollabCommentsReviewGateAndDependencyAdvancement(t *testing.T) {
 	if err := b.MarkTaskRunning("tests"); err != nil {
 		t.Fatalf("MarkTaskRunning(tests): %v", err)
 	}
-	downstream2, err := b.AcceptTask("tests", "1 file changed", "patch-tests")
+	downstream2, err := b.AcceptTask(sub.ID, "tests", "1 file changed", "patch-tests", fixtureLanding)
 	if err != nil || len(downstream2) != 0 {
 		t.Fatalf("AcceptTask(tests) = %+v, %v", downstream2, err)
 	}
 	// Double accept must fail.
-	if _, err := b.AcceptTask("tests", "", ""); err == nil {
+	if _, err := b.AcceptTask(sub.ID, "tests", "", "", nil); err == nil {
 		t.Fatal("accepted already-accepted task")
 	}
 }
+
+func fixtureLanding([]string) error { return nil }

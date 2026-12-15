@@ -3,6 +3,7 @@
 package mux
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -10,12 +11,17 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
 	"golang.org/x/term"
+
+	"github.com/16deng/bean-agent/internal/client"
+	"github.com/16deng/bean-agent/internal/domain"
+	"github.com/16deng/bean-agent/internal/project"
 )
 
 type focusMode uint8
@@ -37,6 +43,12 @@ type workerSpec struct {
 // Command runs `bean mux [--dir PATH] [--main CMD] [--worker NAME:CMD]...`
 // or the bridge subcommands `bean mux skill`, `bean mux dispatch`, and `bean mux comment`.
 func Command(args []string, input *os.File, output, diagnostics io.Writer) error {
+	return CommandWithControl(args, input, output, diagnostics, nil)
+}
+
+// CommandWithControl shows a plan or delivery. Acceptance requires an explicit
+// --accept and a separate terminal confirmation.
+func CommandWithControl(args []string, input *os.File, output, diagnostics io.Writer, workflowClient func() (client.Client, error)) error {
 	if len(args) > 0 {
 		switch args[0] {
 		case "skill":
@@ -50,25 +62,54 @@ func Command(args []string, input *os.File, output, diagnostics io.Writer) error
 	}
 	var mainCmd, dirOverride string
 	var workers []workerSpec
+	var planRevision int
+	var deliveryID string
+	var accept bool
+	// A missing value must not consume the operator's --accept flag.
+	missingValue := func(i int) bool {
+		return i+1 >= len(args) || args[i+1] == "" || args[i+1] == "--accept"
+	}
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "-h", "--help":
-			fmt.Fprintln(output, "usage: bean mux [--dir PATH] [--main COMMAND] [--worker NAME:COMMAND]... | skill | dispatch | comment")
+			fmt.Fprintln(output, "usage: bean mux [--dir PATH] [--main COMMAND] [--worker NAME:COMMAND]... | [--dir PATH] --plan-revision REV [--delivery-id ID [--accept]] | skill | dispatch | comment")
+			fmt.Fprintln(output, "Delivery view is read-only by default. --accept prompts for confirmation in the same terminal.")
 			return nil
 		case "--dir":
-			if i+1 >= len(args) {
-				return errors.New("--dir requires a directory path")
+			if missingValue(i) || dirOverride != "" {
+				return errors.New("--dir requires one directory path")
 			}
 			i++
 			dirOverride = args[i]
 		case "--main":
-			if i+1 >= len(args) {
+			if missingValue(i) || mainCmd != "" || strings.TrimSpace(args[i+1]) == "" {
 				return errors.New("--main requires a command")
 			}
 			i++
 			mainCmd = args[i]
+		case "--plan-revision":
+			if missingValue(i) || planRevision != 0 {
+				return errors.New("--plan-revision requires one positive revision number")
+			}
+			i++
+			revision, err := strconv.Atoi(args[i])
+			if err != nil || revision < 1 {
+				return errors.New("--plan-revision requires one positive revision number")
+			}
+			planRevision = revision
+		case "--delivery-id":
+			if missingValue(i) || deliveryID != "" || !domain.ValidRequestKey(args[i+1]) {
+				return errors.New("--delivery-id requires one valid delivery ID")
+			}
+			i++
+			deliveryID = args[i]
+		case "--accept":
+			if accept {
+				return errors.New("--accept may be specified only once")
+			}
+			accept = true
 		case "--worker":
-			if i+1 >= len(args) {
+			if missingValue(i) {
 				return errors.New("--worker requires NAME:COMMAND")
 			}
 			i++
@@ -81,10 +122,11 @@ func Command(args []string, input *os.File, output, diagnostics io.Writer) error
 			return fmt.Errorf("unknown bean mux argument %q", args[i])
 		}
 	}
-
-	outFile, ok := output.(*os.File)
-	if input == nil || !ok || !term.IsTerminal(int(input.Fd())) || !term.IsTerminal(int(outFile.Fd())) {
-		return errors.New("bean mux requires an interactive terminal")
+	if accept && (planRevision == 0 || deliveryID == "") {
+		return errors.New("--accept requires --plan-revision and --delivery-id")
+	}
+	if deliveryID != "" && planRevision == 0 {
+		return errors.New("--delivery-id requires --plan-revision")
 	}
 
 	dir := dirOverride
@@ -95,9 +137,24 @@ func Command(args []string, input *os.File, output, diagnostics io.Writer) error
 			return err
 		}
 	}
+	if planRevision != 0 {
+		if mainCmd != "" || len(workers) != 0 {
+			return errors.New("--plan-revision cannot be combined with --main or --worker")
+		}
+		if accept {
+			return runWorkflowAcceptance(context.Background(), dir, planRevision, deliveryID, input, output, workflowClient)
+		}
+		return showWorkflow(context.Background(), dir, planRevision, deliveryID, output, workflowClient)
+	}
+
+	outFile, ok := output.(*os.File)
+	if input == nil || !ok || !term.IsTerminal(int(input.Fd())) || !term.IsTerminal(int(outFile.Fd())) {
+		return errors.New("bean mux requires an interactive terminal")
+	}
 	projectName := filepath.Base(dir)
 	var projectID string
-	if binding, ok := LoadProjectBinding(dir); ok {
+	_, binding, bindingErr := project.ReadRepositoryBinding(context.Background(), dir)
+	if bindingErr == nil {
 		projectID = binding.ProjectID
 		if strings.TrimSpace(binding.Name) != "" {
 			projectName = binding.Name
@@ -115,31 +172,41 @@ func Command(args []string, input *os.File, output, diagnostics io.Writer) error
 	}
 
 	app := &muxApp{
-		in:         input,
-		out:        outFile,
-		dir:        dir,
-		project:    projectName,
-		projectID:  projectID,
-		branch:     gitBranch(dir),
-		discovered: discovered,
-		backend:    NewMemoryDispatchBackend(),
-		focus:      focusTerminal,
-		redrawCh:   make(chan struct{}, 1),
+		in:            input,
+		out:           outFile,
+		dir:           dir,
+		project:       projectName,
+		projectID:     projectID,
+		branch:        gitBranch(dir),
+		discovered:    discovered,
+		backend:       NewMemoryDispatchBackend(),
+		localDispatch: errors.Is(bindingErr, domain.Missing),
+		focus:         focusTerminal,
+		redrawCh:      make(chan struct{}, 1),
+	}
+	switch {
+	case errors.Is(bindingErr, domain.Pending):
+		app.statusMsg = "project registration is pending. Retry bean init"
+	case errors.Is(bindingErr, domain.BadArtifact):
+		app.statusMsg = "invalid Git project binding"
+	case bindingErr != nil && !app.localDispatch:
+		app.statusMsg = "project binding unavailable: " + bindingErr.Error()
 	}
 	return app.run(mainLabel, mainArgv, workers)
 }
 
 type muxApp struct {
-	in         *os.File
-	out        *os.File
-	dir        string
-	project    string
-	projectID  string
-	branch     string
-	discovered []DiscoveredCLI
-	backend    CollabBackend
-	bridge     *BridgeServer
-	closeWG    sync.WaitGroup
+	in            *os.File
+	out           *os.File
+	dir           string
+	project       string
+	projectID     string
+	branch        string
+	discovered    []DiscoveredCLI
+	backend       CollabBackend
+	localDispatch bool
+	bridge        *BridgeServer
+	closeWG       sync.WaitGroup
 
 	mu              sync.Mutex
 	rows            int
@@ -152,8 +219,10 @@ type muxApp struct {
 	commentTaskID   string
 	commentBuf      string
 	inspectTaskID   string
+	inspectSession  *Session
 	inspectDiffStat string
 	inspectPatch    string
+	inspectReady    bool
 	nextWorker      int
 	worktreeRoot    string
 	statusMsg       string
@@ -210,12 +279,16 @@ func (a *muxApp) run(mainLabel string, mainArgv []string, workers []workerSpec) 
 	}
 	a.rows, a.cols = rows, cols
 
-	bridge, err := StartBridgeServerWithCallbacks(a.backend, a.triggerRedraw, a.deliverCommentToSession)
-	if err != nil {
-		return fmt.Errorf("start dispatch bridge: %w", err)
+	if a.localDispatch {
+		bridge, err := StartBridgeServerWithCallbacks(a.backend, a.triggerRedraw, a.deliverCommentToSession)
+		if err != nil {
+			return fmt.Errorf("start dispatch bridge: %w", err)
+		}
+		a.bridge = bridge
+		defer bridge.Close()
+	} else if a.statusMsg == "" {
+		a.statusMsg = "registered project: read the control plan with --plan-revision"
 	}
-	a.bridge = bridge
-	defer bridge.Close()
 
 	_, _, _, paneRows, paneCols := a.paneGeometry()
 	baseEnv := a.baseSessionEnv()
@@ -478,17 +551,22 @@ func (a *muxApp) handleSidebarInputLocked(data []byte) bool {
 
 func (a *muxApp) openTaskInspectLocked(sess *Session) {
 	a.inspectTaskID = sess.ID
+	a.inspectSession = sess
 	a.inspectDiffStat = ""
 	a.inspectPatch = ""
-	if sess.Worktree != "" {
-		if stat, patch, err := WorktreeDiff(sess.Worktree); err == nil {
+	a.inspectReady = false
+	a.focus = focusInspectTask
+	if task, ok := a.backend.TaskRecord(sess.ID); !ok || task.PlanID != sess.PlanID || sess.Worktree == "" || sess.BaseCommit == "" {
+		a.inspectDiffStat = "no patch from the current task attempt"
+	} else {
+		if stat, patch, err := WorktreeDiffFrom(sess.Worktree, sess.BaseCommit); err == nil {
 			a.inspectDiffStat = stat
 			a.inspectPatch = patch
+			a.inspectReady = true
 		} else {
 			a.inspectDiffStat = "diff error: " + err.Error()
 		}
 	}
-	a.focus = focusInspectTask
 }
 
 func (a *muxApp) handleCommentTaskInputLocked(data []byte) {
@@ -538,7 +616,8 @@ func (a *muxApp) handleCommentTaskInputLocked(data []byte) {
 
 func (a *muxApp) handleInspectTaskInputLocked(data []byte) {
 	rec, ok := a.backend.TaskRecord(a.inspectTaskID)
-	if !ok {
+	if !ok || a.inspectSession == nil || a.inspectSession.PlanID != rec.PlanID {
+		a.statusMsg = "task changed; reopen its current delivery"
 		a.focus = focusSidebar
 		return
 	}
@@ -559,44 +638,76 @@ func (a *muxApp) handleInspectTaskInputLocked(data []byte) {
 			a.statusMsg = rec.Task.ID + ": review-free"
 		}
 	case "v":
-		if err := a.backend.MarkReviewed(rec.Task.ID, "operator reviewed"); err != nil {
+		if err := a.verifyInspectedPatchLocked(); err != nil {
+			a.statusMsg = err.Error()
+			return
+		}
+		if err := a.backend.MarkReviewed(rec.PlanID, rec.Task.ID, a.inspectPatch, "operator reviewed"); err != nil {
 			a.statusMsg = err.Error()
 		} else {
 			a.statusMsg = rec.Task.ID + ": marked reviewed"
 		}
 	case "y", "a":
-		// Refresh live diff before accepting so we capture the latest worktree changes.
-		for i := len(a.sessions) - 1; i >= 0; i-- {
-			s := a.sessions[i]
-			if s.ID == rec.Task.ID && s.Worktree != "" {
-				stat, patch, err := WorktreeDiff(s.Worktree)
-				if err != nil {
-					a.statusMsg = "diff error: " + err.Error()
-					return
-				}
-				a.inspectDiffStat = stat
-				a.inspectPatch = patch
-				break
-			}
+		if err := a.verifyInspectedPatchLocked(); err != nil {
+			a.statusMsg = err.Error()
+			return
 		}
-		downstream, err := a.backend.AcceptTask(rec.Task.ID, a.inspectDiffStat, a.inspectPatch)
+		var receipt DeliveryReceipt
+		downstream, err := a.backend.AcceptTask(rec.PlanID, rec.Task.ID, a.inspectDiffStat, a.inspectPatch, func(upstreamPatches []string) error {
+			landed, err := DeliverPatchSafely(a.dir, rec.PlanID, rec.Task.ID, upstreamPatches, a.inspectPatch)
+			if err != nil {
+				return fmt.Errorf("delivery error: %w", err)
+			}
+			receipt = landed
+			return nil
+		})
 		if err != nil {
 			a.statusMsg = err.Error()
 			return
 		}
+
+		receipt.DiffStat = a.inspectDiffStat
+		if len(a.sessions) > 0 {
+			summary := FormatMainDeliverySummary(receipt)
+			receipt.SummarySent = a.sessions[0].WriteInput([]byte(summary)) == nil
+		}
+		_ = a.backend.RecordDelivery(receipt)
+		deliveryNote := "no file changes"
+		switch receipt.Mode {
+		case DeliveryWorkingTree:
+			deliveryNote = "applied to working tree"
+		case DeliveryBranch:
+			deliveryNote = "saved to branch " + receipt.Branch
+		}
+
 		if len(downstream) > 0 {
 			launched, launchErr := a.launchTasksLocked(rec.PlanID, downstream)
 			if launchErr != nil {
-				a.statusMsg = fmt.Sprintf("accepted %s; downstream error: %v", rec.Task.ID, launchErr)
+				a.statusMsg = fmt.Sprintf("accepted %s (%s); downstream error: %v", rec.Task.ID, deliveryNote, launchErr)
 			} else {
-				a.statusMsg = fmt.Sprintf("accepted %s; started %d next task(s)", rec.Task.ID, launched)
+				a.statusMsg = fmt.Sprintf("accepted %s (%s); started %d next task(s)", rec.Task.ID, deliveryNote, launched)
 			}
 		} else {
-			a.statusMsg = "accepted " + rec.Task.ID
+			a.statusMsg = fmt.Sprintf("accepted %s (%s)", rec.Task.ID, deliveryNote)
 		}
 		a.focus = focusTerminal
 		a.resizeAllLocked()
 	}
+}
+
+func (a *muxApp) verifyInspectedPatchLocked() error {
+	if !a.inspectReady {
+		return errors.New("reopen the delivery to load an inspected patch")
+	}
+	sess := a.inspectSession
+	_, patch, err := WorktreeDiffFrom(sess.Worktree, sess.BaseCommit)
+	if err != nil {
+		return fmt.Errorf("verify inspected patch: %w", err)
+	}
+	if patch != a.inspectPatch {
+		return errors.New("delivery changed; reopen and inspect the new patch")
+	}
+	return nil
 }
 
 func (a *muxApp) handleConfirmPlanInputLocked(data []byte) {
@@ -677,6 +788,11 @@ func (a *muxApp) launchTasksLocked(planID string, tasks []DispatchTask) (int, er
 			RemoveTaskWorktree(a.dir, wtPath)
 			return launched, err
 		}
+		baseCommit, err := WorktreeHead(wtPath)
+		if err != nil {
+			RemoveTaskWorktree(a.dir, wtPath)
+			return launched, err
+		}
 		argv := splitCommand(task.Worker)
 		reviewVal := "0"
 		if task.RequireReview {
@@ -696,6 +812,8 @@ func (a *muxApp) launchTasksLocked(planID string, tasks []DispatchTask) (int, er
 			return launched, err
 		}
 		sess.Worktree = wtPath
+		sess.PlanID = planID
+		sess.BaseCommit = baseCommit
 		a.sessions = append(a.sessions, sess)
 		_ = a.backend.MarkTaskRunning(task.ID)
 		if launched == 0 {
@@ -943,7 +1061,7 @@ func renderInspectTaskLines(rec TaskRuntime, diffStat, patch string, rows, cols 
 	}
 	reviewLabel := "review:off"
 	if rec.Task.RequireReview {
-		if rec.Reviewed {
+		if rec.Reviewed && rec.reviewedPatchDigest == domain.Hash([]byte(patch)) {
 			reviewLabel = "review:done"
 		} else {
 			reviewLabel = "review:required"

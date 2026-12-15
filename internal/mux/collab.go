@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/16deng/bean-agent/internal/domain"
 )
 
 // TaskPhase tracks a single task's progress after plan approval.
@@ -37,6 +39,8 @@ type TaskRuntime struct {
 	Comments   []TaskComment `json:"comments,omitempty"`
 	DiffStat   string        `json:"diff_stat,omitempty"`
 	Patch      string        `json:"patch,omitempty"`
+
+	reviewedPatchDigest string
 }
 
 // CollabBackend extends DispatchBackend with per-task comments, optional review,
@@ -48,10 +52,12 @@ type CollabBackend interface {
 	TaskRecord(taskID string) (TaskRuntime, bool)
 	MarkTaskRunning(taskID string) error
 	AddComment(taskID, author, text string, delivered bool) (TaskComment, error)
-	MarkReviewed(taskID, note string) error
+	MarkReviewed(planID, taskID, patch, note string) error
 	ToggleActiveTaskReview(taskID string) (bool, error)
-	AcceptTask(taskID, diffStat, patch string) (readyDownstream []DispatchTask, err error)
+	AcceptTask(planID, taskID, diffStat, patch string, land func([]string) error) (readyDownstream []DispatchTask, err error)
 	UpstreamPatchesFor(taskID string) []string
+	RecordDelivery(receipt DeliveryReceipt) error
+	Deliveries() []DeliveryReceipt
 }
 
 // ValidateCommentText checks that a steering comment is valid UTF-8 within limits.
@@ -148,17 +154,18 @@ func (m *MemoryDispatchBackend) AddComment(taskID, author, text string, delivere
 	return c, nil
 }
 
-func (m *MemoryDispatchBackend) MarkReviewed(taskID, note string) error {
+func (m *MemoryDispatchBackend) MarkReviewed(planID, taskID, patch, note string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	tr, ok := m.tasks[taskID]
-	if !ok {
+	if !ok || tr.PlanID != planID {
 		return fmt.Errorf("unknown active task %q", taskID)
 	}
 	if tr.Phase != TaskRunning {
 		return fmt.Errorf("task %q is not running (phase: %s)", taskID, tr.Phase)
 	}
 	tr.Reviewed = true
+	tr.reviewedPatchDigest = domain.Hash([]byte(patch))
 	tr.ReviewNote = sanitizeOneLine(note)
 	return nil
 }
@@ -168,6 +175,10 @@ func (m *MemoryDispatchBackend) MarkReviewed(taskID, note string) error {
 func (m *MemoryDispatchBackend) UpstreamPatchesFor(taskID string) []string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.upstreamPatchesLocked(taskID)
+}
+
+func (m *MemoryDispatchBackend) upstreamPatchesLocked(taskID string) []string {
 	visited := make(map[string]bool)
 	var patches []string
 	var walk func(id string)
@@ -205,13 +216,13 @@ func (m *MemoryDispatchBackend) ToggleActiveTaskReview(taskID string) (bool, err
 	return tr.Task.RequireReview, nil
 }
 
-// AcceptTask records Human Confirmation #2 for taskID and returns any downstream
-// tasks whose dependencies are now fully satisfied and are still waiting.
-func (m *MemoryDispatchBackend) AcceptTask(taskID, diffStat, patch string) ([]DispatchTask, error) {
+// AcceptTask validates the inspected version, lands it in local prototype mode,
+// then marks the task accepted and returns newly ready dependencies.
+func (m *MemoryDispatchBackend) AcceptTask(planID, taskID, diffStat, patch string, land func([]string) error) ([]DispatchTask, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.active == nil {
-		return nil, errors.New("no active plan")
+	if m.active == nil || m.active.ID != planID {
+		return nil, errors.New("the inspected plan is no longer active")
 	}
 	tr, ok := m.tasks[taskID]
 	if !ok {
@@ -223,8 +234,14 @@ func (m *MemoryDispatchBackend) AcceptTask(taskID, diffStat, patch string) ([]Di
 	if tr.Phase == TaskAccepted {
 		return nil, fmt.Errorf("task %q is already accepted", taskID)
 	}
-	if tr.Task.RequireReview && !tr.Reviewed {
-		return nil, fmt.Errorf("task %q requires review before acceptance", taskID)
+	if tr.Task.RequireReview && (!tr.Reviewed || tr.reviewedPatchDigest != domain.Hash([]byte(patch))) {
+		return nil, fmt.Errorf("task %q requires review for the inspected patch", taskID)
+	}
+	if land == nil {
+		return nil, errors.New("a local delivery operation is required")
+	}
+	if err := land(m.upstreamPatchesLocked(taskID)); err != nil {
+		return nil, err
 	}
 	tr.Phase = TaskAccepted
 	tr.DiffStat = diffStat
@@ -244,6 +261,19 @@ func (m *MemoryDispatchBackend) AcceptTask(taskID, diffStat, patch string) ([]Di
 		}
 	}
 	return newlyReady, nil
+}
+
+func (m *MemoryDispatchBackend) RecordDelivery(receipt DeliveryReceipt) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.deliveries = append(m.deliveries, receipt)
+	return nil
+}
+
+func (m *MemoryDispatchBackend) Deliveries() []DeliveryReceipt {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]DeliveryReceipt(nil), m.deliveries...)
 }
 
 func cloneTaskRuntime(tr TaskRuntime) TaskRuntime {

@@ -20,13 +20,15 @@ import (
 
 // Session represents one live PTY-backed terminal session (main agent or worker).
 type Session struct {
-	ID       string
-	Name     string
-	Role     string // "main" or "worker"
-	Command  []string
-	Dir      string
-	Worktree string
-	VT       *VT
+	ID         string
+	Name       string
+	Role       string // "main" or "worker"
+	Command    []string
+	Dir        string
+	Worktree   string
+	PlanID     string
+	BaseCommit string
+	VT         *VT
 
 	master   *os.File
 	cmd      *exec.Cmd
@@ -217,7 +219,10 @@ func sessionEnv(id, name, role string) []string {
 	env := os.Environ()
 	filtered := make([]string, 0, len(env)+4)
 	for _, kv := range env {
-		if strings.HasPrefix(kv, "TERM=") {
+		key, _, _ := strings.Cut(kv, "=")
+		switch key {
+		case "TERM", muxSocketEnv, "BEAN_PROJECT_ID", "BEAN_TOKEN", "BEAN_OWNER_TOKEN", "BEAN_MAIN_TOKEN", "BEAN_WORKER_TOKEN",
+			"BEAN_EXECUTOR_TOKEN", "BEAN_DEVICE_TICKET", "BEAN_DATABASE_URL", "BEAN_TEST_DATABASE_URL":
 			continue
 		}
 		filtered = append(filtered, kv)

@@ -4,10 +4,29 @@ package mux
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/16deng/bean-agent/internal/project"
 )
+
+func TestNativeSessionsKeepControlCredentialsOutOfTheirEnvironment(t *testing.T) {
+	controlKeys := []string{"BEAN_TOKEN", "BEAN_OWNER_TOKEN", "BEAN_MAIN_TOKEN", "BEAN_WORKER_TOKEN",
+		"BEAN_EXECUTOR_TOKEN", "BEAN_DEVICE_TICKET", "BEAN_DATABASE_URL", "BEAN_TEST_DATABASE_URL"}
+	for _, key := range controlKeys {
+		t.Setenv(key, "synthetic-control-fixture")
+	}
+	for _, entry := range sessionEnv("worker", "fixture worker", "worker") {
+		key, _, _ := strings.Cut(entry, "=")
+		for _, controlKey := range controlKeys {
+			if key == controlKey {
+				t.Fatalf("native session inherited %s", key)
+			}
+		}
+	}
+}
 
 func TestSessionPTYRunInputAndOSC7501(t *testing.T) {
 	changed := make(chan struct{}, 32)
@@ -47,6 +66,28 @@ func TestSessionPTYRunInputAndOSC7501(t *testing.T) {
 }
 
 func TestMuxTUISplitPaneInteractivePTY(t *testing.T) {
+	head := strings.Repeat("a", 40)
+	for _, tc := range []struct {
+		name, binding, projectID, status string
+	}{
+		{"registered", `{"project_id":"fixture-project","name":"Fixture project","control_addr":"127.0.0.1:8389","initial_commit":"` + head + `"}`, "fixture-project", "read the control plan"},
+		{"pending", `{"pending":{"control_addr":"127.0.0.1:8389","request":{"project_id":"fixture-project","name":"Fixture project","initial_commit":"` + head + `"}}}`, "", "project registration is pending"},
+		{"damaged", `{`, "", "invalid Git project binding"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkMuxTerminalWithoutLocalDispatch(t, tc.binding, tc.projectID, tc.status)
+		})
+	}
+}
+
+func checkMuxTerminalWithoutLocalDispatch(t *testing.T, binding, projectID, status string) {
+	t.Helper()
+	repo := initTestGitRepo(t)
+	if err := os.WriteFile(filepath.Join(repo, ".git", project.BindingFile), []byte(binding), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(muxSocketEnv, "stale-fixture-socket")
+	t.Setenv("BEAN_PROJECT_ID", "stale-fixture-project")
 	master, slave, err := openPTY(24, 100)
 	if err != nil {
 		t.Fatalf("openPTY: %v", err)
@@ -56,7 +97,7 @@ func TestMuxTUISplitPaneInteractivePTY(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- Command([]string{"--main", "/bin/sh", "--worker", "api:/bin/sh"}, slave, slave, os.Stderr)
+		done <- Command([]string{"--dir", repo, "--main", "/bin/sh", "--worker", "api:/bin/sh"}, slave, slave, os.Stderr)
 	}()
 
 	outputCh := make(chan string, 1)
@@ -77,7 +118,7 @@ func TestMuxTUISplitPaneInteractivePTY(t *testing.T) {
 
 	// Wait briefly for TUI startup, type into main terminal, toggle sidebar, move to worker, and quit.
 	time.Sleep(150 * time.Millisecond)
-	_, _ = master.Write([]byte("echo MUX_MAIN_OK\n"))
+	_, _ = master.Write([]byte("printf 'MUX_MAIN_OK=%s:%s\\n' \"$BEAN_PROJECT_ID\" \"${BEAN_MUX_SOCKET-unset}\"\n"))
 	time.Sleep(150 * time.Millisecond)
 	_, _ = master.Write([]byte{0x07}) // Ctrl+G -> sidebar
 	time.Sleep(80 * time.Millisecond)
@@ -98,7 +139,7 @@ func TestMuxTUISplitPaneInteractivePTY(t *testing.T) {
 	_ = slave.Close()
 	_ = master.Close()
 	screen := <-outputCh
-	for _, want := range []string{"SESSIONS", "main (sh)", "api", "MUX_MAIN_OK"} {
+	for _, want := range []string{"SESSIONS", "main (sh)", "api", "MUX_MAIN_OK=" + projectID + ":unset", status} {
 		if !strings.Contains(screen, want) {
 			t.Fatalf("expected %q in rendered TUI output", want)
 		}

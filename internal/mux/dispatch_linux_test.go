@@ -41,14 +41,18 @@ func TestBridgeDispatchAndRD01BindingAndWorktree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	binding := domain.ProjectBinding{ProjectID: "demo-proj", Name: "Demo Project", ControlAddr: "127.0.0.1:8389"}
+	head, err := WorktreeHead(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding := domain.ProjectBinding{ProjectID: "demo-proj", Name: "Demo Project", ControlAddr: "127.0.0.1:8389", InitialCommit: head}
 	rawBinding, _ := json.Marshal(binding)
 	if err := os.WriteFile(filepath.Join(strings.TrimSpace(string(commonOut)), project.BindingFile), rawBinding, 0600); err != nil {
 		t.Fatal(err)
 	}
-	gotBinding, ok := LoadProjectBinding(repo)
-	if !ok || gotBinding.ProjectID != "demo-proj" || gotBinding.Name != "Demo Project" {
-		t.Fatalf("LoadProjectBinding = %+v, %v", gotBinding, ok)
+	_, gotBinding, err := project.ReadRepositoryBinding(t.Context(), repo)
+	if err != nil || gotBinding.ProjectID != "demo-proj" || gotBinding.Name != "Demo Project" {
+		t.Fatalf("ReadRepositoryBinding = %+v, %v", gotBinding, err)
 	}
 
 	// Start Unix socket bridge and submit a plan via dispatchCommand.

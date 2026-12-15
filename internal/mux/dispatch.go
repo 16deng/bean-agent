@@ -159,6 +159,7 @@ type MemoryDispatchBackend struct {
 	tasks      map[string]*TaskRuntime
 	taskOrder  []string
 	history    []DispatchPlan
+	deliveries []DeliveryReceipt
 }
 
 func NewMemoryDispatchBackend() *MemoryDispatchBackend {

@@ -14,9 +14,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-
-	"github.com/16deng/bean-agent/internal/domain"
-	"github.com/16deng/bean-agent/internal/project"
 )
 
 const muxSocketEnv = "BEAN_MUX_SOCKET"
@@ -239,28 +236,6 @@ func dispatchCommand(args []string, input io.Reader, output io.Writer) error {
 	return json.NewEncoder(output).Encode(submitted)
 }
 
-// LoadProjectBinding reads the RD-01 project binding from the repository's Git common dir.
-func LoadProjectBinding(repoDir string) (domain.ProjectBinding, bool) {
-	cmd := exec.Command("git", "-C", repoDir, "rev-parse", "--path-format=absolute", "--git-common-dir")
-	out, err := cmd.Output()
-	if err != nil {
-		return domain.ProjectBinding{}, false
-	}
-	commonDir := strings.TrimSpace(string(out))
-	if commonDir == "" {
-		return domain.ProjectBinding{}, false
-	}
-	raw, err := os.ReadFile(filepath.Join(commonDir, project.BindingFile))
-	if err != nil {
-		return domain.ProjectBinding{}, false
-	}
-	var binding domain.ProjectBinding
-	if err := json.Unmarshal(raw, &binding); err != nil || !domain.ValidProjectID(binding.ProjectID) {
-		return domain.ProjectBinding{}, false
-	}
-	return binding, true
-}
-
 // CreateTaskWorktree creates an isolated detached Git worktree for a worker task
 // under parentDir (outside the source repo).
 func CreateTaskWorktree(repoDir, parentDir, taskID string) (string, error) {
@@ -271,7 +246,7 @@ func CreateTaskWorktree(repoDir, parentDir, taskID string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("task worktree requires a Git repository: %w", err)
 	}
-	repoRoot := strings.TrimSpace(string(topOut))
+	repoRoot := strings.TrimSuffix(string(topOut), "\n")
 	if err := exec.Command("git", "-C", repoRoot, "rev-parse", "--verify", "HEAD^{commit}").Run(); err != nil {
 		return "", errors.New("task worktree requires an existing Git commit")
 	}
@@ -410,10 +385,9 @@ func CommitUpstreamPatches(wtPath string, patches []string) error {
 	}
 	commitCmd := exec.Command("git", "-C", wtPath,
 		"-c", "user.name=BeanAgent", "-c", "user.email=bean@local.invalid",
-		"commit", "--no-gpg-sign", "-qm", "BeanAgent upstream accepted state")
+		"commit", "--no-gpg-sign", "--no-verify", "-qm", "BeanAgent upstream accepted state")
 	if out, err := commitCmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("commit upstream patches: %w (%s)", err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
-
