@@ -32,7 +32,7 @@ def run(binary, root, columns, rows):
         "request = json.load(sys.stdin)\nassert request['role'] == 'planning'\n"
         "with Path(sys.argv[1]).open('a') as log: log.write(request['role'] + '\\n')\n"
         "plan = {'goal':'Freeze fixture plan', 'tickets':["
-        "{'id':'first','title':'First change','brief':'Write example','agent':'lead',"
+        "{'id':'first','title':'First change','brief':'Write example\\x1b]0;plan-title\\x07\\x1b[35m','agent':'lead',"
         "'write':['first.txt'],'checks':['unit']},"
         "{'id':'second','title':'Second change','brief':'Follow first','agent':'lead',"
         "'depends':['first'],'write':['second.txt'],'checks':['unit']}]}\n"
@@ -66,8 +66,13 @@ def run(binary, root, columns, rows):
     def plan_detail(expect, send, issue):
         send(b"\r")
         expect(f"Plan #{issue['number']} awaiting approval")
-        expect(issue["digest"][:16])
-        expect("a Approve")
+        width = columns - 1
+        digest = issue["digest"]
+        wrapped = "\n".join(digest[n:n + width] for n in range(0, len(digest), width))
+        expect("a Approve", absent=("\x1b]0;plan-title", "\x1b[35m"),
+               visible=("Goal: Freeze fixture plan", "Base:", "SHA-256", "\n" + wrapped + "\n",
+                        "Tickets", "Agent: lead", 'Write: "first.txt"', "Depends:", "Checks: unit", "plan-title"),
+               hidden=('"goal":',))
 
     def confirm(expect, send, issue):
         send("a")
@@ -163,7 +168,7 @@ def run(binary, root, columns, rows):
     print(json.dumps({"terminal": [columns, rows], "same_digest_replacement_refused": True,
                       "changed_git_head_refused": True, "unnumbered_plan_refused": True, "cancel_restored_scroll": True,
                       "queued_tasks": ["first", "second"], "approval_receipts": len(receipts),
-                      "real_models": 0}))
+                      "structured_plan_and_safe_controls": True, "real_models": 0}))
 
 
 if __name__ == "__main__":

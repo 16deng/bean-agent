@@ -39,7 +39,7 @@
 
 ## 开始使用
 
-从源码安装后，可在任意目录用 `bean version` 核对当前执行的二进制。[安装与版本核对](docs/workspace.md#安装和项目配置)
+从源码或候选安装包安装后，可在任意目录用 `bean version` 核对当前执行的二进制。[源码安装](docs/workspace.md#安装和项目配置) · [安装包、升级与回退](docs/install-client.md)
 
 ### 免密钥快速试用
 

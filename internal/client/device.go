@@ -44,6 +44,17 @@ func DecodePairing(raw []byte) (p domain.PairCode, err error) {
 	return p, nil
 }
 
+// DecodeDeviceSession validates a Device identity from pairing or saved state.
+func DecodeDeviceSession(raw []byte) (domain.DeviceSession, error) {
+	var s domain.DeviceSession
+	if !utf8.Valid(raw) || !exactFields(raw, map[string]any{"ticket": &s.Ticket, "thread_id": &s.Thread, "device": &s.Device, "generation": &s.Generation}) ||
+		s.Thread != domain.Thread || !domain.ValidRequestKey(s.Device) || !domain.ValidDigest(s.Generation) || !domain.ValidDigest(s.Ticket) ||
+		s.Ticket == s.Device || s.Ticket == s.Generation || s.Generation == s.Device {
+		return domain.DeviceSession{}, domain.Invalid
+	}
+	return s, nil
+}
+
 func validPairing(p domain.PairCode) bool {
 	return domain.ValidDigest(p.Code) && domain.ValidRequestKey(p.Device) && domain.ValidDigest(p.Generation) &&
 		p.Code != p.Device && p.Generation != p.Code && p.Generation != p.Device
@@ -116,9 +127,8 @@ func (p Pairing) Redeem(ctx context.Context, envelope domain.PairCode) (s domain
 	if err != nil {
 		return s, err
 	}
-	if !utf8.Valid(raw) || !exactFields(raw, map[string]any{"ticket": &s.Ticket, "thread_id": &s.Thread, "device": &s.Device, "generation": &s.Generation}) ||
-		s.Thread != domain.Thread || s.Device != envelope.Device || !domain.ValidDigest(s.Generation) || s.Generation != envelope.Generation ||
-		!domain.ValidDigest(s.Ticket) || s.Ticket == envelope.Code || s.Ticket == s.Device || s.Ticket == s.Generation {
+	s, err = DecodeDeviceSession(raw)
+	if err != nil || s.Device != envelope.Device || s.Generation != envelope.Generation || s.Ticket == envelope.Code {
 		return domain.DeviceSession{}, invalidReply
 	}
 	return s, nil

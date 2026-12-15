@@ -12,6 +12,8 @@ import (
 	"github.com/16deng/bean-agent/internal/domain"
 )
 
+var errProjectNotInitialized = errors.New("initialize this project with bean workspace init . /path/to/config.json, or set BEAN_WORKSPACE to its existing private state directory")
+
 func outsideRepository(root, path string) bool {
 	relative, err := filepath.Rel(root, path)
 	return err == nil && (relative == ".." || strings.HasPrefix(relative, ".."+string(os.PathSeparator)))
@@ -119,7 +121,7 @@ func currentProjectStore(ctx context.Context, dir string) (Store, error) {
 	}
 	if err != nil {
 		if !explicit && errors.Is(err, os.ErrNotExist) {
-			return Store{}, errors.New("initialize this project with bean workspace init . /path/to/config.json, or set BEAN_WORKSPACE to its existing private state directory")
+			return Store{}, errProjectNotInitialized
 		}
 		return Store{}, err
 	}

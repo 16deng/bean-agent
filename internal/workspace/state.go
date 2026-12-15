@@ -31,6 +31,10 @@ func initStore(ctx context.Context, repo, dir string, c Config) (Store, error) {
 	if err != nil {
 		return Store{}, err
 	}
+	return createStore(ctx, root, dir, base, c)
+}
+
+func createStore(ctx context.Context, root, dir, base string, c Config) (Store, error) {
 	for _, name := range append(append([]string(nil), c.Context...), c.Knowledge...) {
 		if _, err := committed(ctx, root, base, name); err != nil {
 			return Store{}, err

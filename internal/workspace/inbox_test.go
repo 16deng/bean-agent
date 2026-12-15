@@ -29,27 +29,27 @@ func TestInboxPrioritizesOwnerActionsAndOpensExactReceipts(t *testing.T) {
 		!strings.Contains(rows[1].label, "Accept delivery  #1") || !strings.Contains(rows[2].label, "earlier-b") {
 		t.Fatalf("expected B and C before candidate history, got %v", rows)
 	}
-	if detail := rows[0].load(); !strings.Contains(detail, "worker disconnected") ||
-		!strings.Contains(detail, "last receipt missing") || strings.Contains(detail, "earlier-b") {
-		t.Fatalf("wrong interrupted attempt: %s", detail)
+	if detail := rows[0].load(); !strings.Contains(detail.text, "worker disconnected") ||
+		!strings.Contains(detail.text, "last receipt missing") || strings.Contains(detail.text, "earlier-b") {
+		t.Fatalf("wrong interrupted attempt: %+v", detail)
 	}
-	if detail := rows[1].load(); !strings.Contains(detail, delivery.Final) ||
-		!strings.Contains(detail, "+final C") || !strings.Contains(detail, "C passed") {
-		t.Fatalf("wrong final receipt: %s", detail)
+	if detail := rows[1].load(); !strings.Contains(detail.text, delivery.Final) ||
+		!strings.Contains(detail.patch, "+final C") || !strings.Contains(detail.text, "C passed") {
+		t.Fatalf("wrong final receipt: %+v", detail)
 	}
 	if _, action := s.openDeskDetail(rows[1]); action == nil || action.issue != delivery.Number || action.digest != delivery.Final {
 		t.Fatalf("pending detail did not bind the delivery: %+v", action)
 	}
 	st.Issues[0].Final = "wrong-digest"
 	if detail, action := s.openDeskDetail(s.inboxRows(st)[1]); action != nil ||
-		!strings.Contains(detail, "does not match") || strings.Contains(detail, "+final C") {
-		t.Fatalf("displayed an unverified patch: %s", detail)
+		!strings.Contains(detail.text, "does not match") || detail.patch != "" {
+		t.Fatalf("displayed an unverified patch: %+v", detail)
 	}
 	if err := os.Remove(s.artifactPath(delivery.Number, c.Ticket, c.Attempt, "candidate")); err != nil {
 		t.Fatal(err)
 	}
-	if detail, action := s.openDeskDetail(rows[1]); action != nil || !strings.Contains(detail, "candidate.json") {
-		t.Fatalf("missing candidate left an action: %s, %+v", detail, action)
+	if detail, action := s.openDeskDetail(rows[1]); action != nil || !strings.Contains(detail.text, "candidate.json") {
+		t.Fatalf("missing candidate left an action: %+v, %+v", detail, action)
 	}
 }
 
@@ -61,15 +61,15 @@ func TestInboxOnlyShowsOutstandingDecisions(t *testing.T) {
 	st := State{Issues: []Issue{old, i}}
 	rows := s.inboxRows(st)
 	if len(rows) != 1 || !strings.Contains(rows[0].label, "Review plan  #2") ||
-		!strings.Contains(rows[0].load(), "new plan") || !strings.Contains(rows[0].load(), i.Digest) {
+		!strings.Contains(rows[0].load().text, "new plan") || !strings.Contains(rows[0].load().text, i.Digest) {
 		t.Fatalf("wrong draft: %v", rows)
 	}
 	if _, action := s.openDeskDetail(rows[0]); action == nil || !action.approvePlan || action.issue != i.Number || action.digest != i.Digest {
 		t.Fatalf("pending detail did not bind the plan: %+v", action)
 	}
 	st.Issues[1].Number = 0
-	if detail, action := s.openDeskDetail(s.inboxRows(st)[0]); action != nil || !strings.Contains(detail, "Plan changed") {
-		t.Fatalf("displayed an unnumbered plan: %s, %+v", detail, action)
+	if detail, action := s.openDeskDetail(s.inboxRows(st)[0]); action != nil || !strings.Contains(detail.text, "Plan changed") {
+		t.Fatalf("displayed an unnumbered plan: %+v, %+v", detail, action)
 	}
 	zero := 0
 	if err := s.recordPlanApproval(t.Context(), &zero, i.Digest, "fixture-command"); !errors.Is(err, errApprovalDigest) {
@@ -77,8 +77,8 @@ func TestInboxOnlyShowsOutstandingDecisions(t *testing.T) {
 	}
 	st.Issues[1].Number = i.Number
 	st.Issues[1].Digest = "changed"
-	if detail, action := s.openDeskDetail(s.inboxRows(st)[0]); action != nil || !strings.Contains(detail, "Plan changed") {
-		t.Fatalf("displayed an unverified plan: %s, %+v", detail, action)
+	if detail, action := s.openDeskDetail(s.inboxRows(st)[0]); action != nil || !strings.Contains(detail.text, "Plan changed") {
+		t.Fatalf("displayed an unverified plan: %+v, %+v", detail, action)
 	}
 	for _, tt := range []struct{ phase, final, label string }{
 		{"working", "", ""}, {"needs_check", "", "Check integration"}, {"blocked", "final", "Check integration"},

@@ -10,24 +10,16 @@ import (
 	"github.com/16deng/bean-agent/internal/client"
 	"github.com/16deng/bean-agent/internal/domain"
 	"github.com/16deng/bean-agent/internal/project"
-	"github.com/16deng/bean-agent/internal/store/postgres"
 )
 
 func rehearseIssue(ctx context.Context, c client.Client, args []string, output io.Writer) error {
 	if len(args) != 8 {
 		return domain.Invalid
 	}
-	var s project.IssueExportSelection
-	for i, dst := range map[int]*int{0: &s.Run, 1: &s.Issue, 3: &s.Revision} {
-		n, err := postgres.Revision(args[i])
-		if err != nil {
-			return err
-		}
-		*dst = n
-	}
-	s.Attempt, s.SHA256 = args[2], args[4]
-	if err := s.Validate(); err != nil {
-		return err
+	s, err := parseIssueSelection(args[:5])
+	if err != nil {
+		// Rehearse reports invalid selections without export's field prefix.
+		return domain.Invalid
 	}
 	v, err := openDelivery(ctx, c, s.Run)
 	if err != nil {

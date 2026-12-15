@@ -121,7 +121,7 @@ def run(binary, agent, sandbox, root, columns, rows):
         expect(alpha[0]["candidate"][:16])
         expect("Tab Switch", hidden=("a Accept",))
         send("ayq")
-        expect("› #1  alpha / 1")
+        expect("#1  alpha / 1", visible=("› ○ #1  alpha / 1",))
         assert ledger.read_bytes() == delivered
         send(b"\x1b[A\r")
         expect("#1 Delivery")
@@ -129,7 +129,7 @@ def run(binary, agent, sandbox, root, columns, rows):
         expect("Two modules delivered and checked.")
         expect("a Accept")
         send(b"\x1b[B" * 22)
-        expect("+alpha after")
+        expect("\x1b[32m+alpha after\x1b[0m")
         send("a")
         confirm_version(expect, "Accept delivery #1?", issue["final"], columns)
         send("yy")

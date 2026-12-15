@@ -4,6 +4,7 @@ package project
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -61,6 +62,7 @@ func prepareGitWorktree(root, commit, parent string, selection *GitWorktreeFile,
 	if string(top) != root+"\n" {
 		return "", errors.New("source must be the worktree root")
 	}
+	var commonDir string
 	for _, flag := range []string{"--git-common-dir", "--absolute-git-dir"} {
 		out, e := git("rev-parse", "--path-format=absolute", flag)
 		if e != nil {
@@ -72,6 +74,9 @@ func prepareGitWorktree(root, commit, parent string, selection *GitWorktreeFile,
 		}
 		if !gitWTOutside(admin, parent) {
 			return "", errors.New("destination parent is inside Git administration")
+		}
+		if flag == "--git-common-dir" {
+			commonDir = admin
 		}
 	}
 	if !gitWTOutside(root, parent) {
@@ -139,7 +144,7 @@ func prepareGitWorktree(root, commit, parent string, selection *GitWorktreeFile,
 			// An interrupted add can leave a registration. Remove only this
 			// exact worktree, never run a repository-wide prune. If Git cannot
 			// confirm removal, retain the private directory for the operator.
-			if _, e := git("worktree", "remove", "--force", "--", target); e != nil {
+			if e := removeGitWorktree(root, commonDir, target); e != nil {
 				if added || !errors.Is(err, os.ErrExist) {
 					err = errors.Join(err, fmt.Errorf("retained %s: %w", dir, e))
 				}
@@ -156,8 +161,11 @@ func prepareGitWorktree(root, commit, parent string, selection *GitWorktreeFile,
 		}
 		return "", e
 	}
-	attempted = true
-	if _, err = git("worktree", "add", "--detach", "--no-checkout", "--", target, commit); err != nil {
+	if err = WithGitWorktreeRegistration(context.Background(), commonDir, func() error {
+		attempted = true
+		_, err := git("worktree", "add", "--detach", "--no-checkout", "--", target, commit)
+		return err
+	}); err != nil {
 		return "", err
 	}
 	added = true
@@ -169,9 +177,33 @@ func prepareGitWorktree(root, commit, parent string, selection *GitWorktreeFile,
 	return target, nil
 }
 
+func removeGitWorktree(root, commonDir, checkout string) error {
+	return WithGitWorktreeRegistration(context.Background(), commonDir, func() error {
+		_, err := gitWTRun(root, "", nil, "worktree", "remove", "--force", "--", checkout)
+		return err
+	})
+}
+
 // Use system Git with no inherited Git environment. For standalone apply,
 // ceiling is the checkout itself and dir is its sole selected subdirectory.
 func gitWTRun(dir, ceiling string, input []byte, args ...string) ([]byte, error) {
+	return gitWTRunContext(context.Background(), dir, ceiling, input, args...)
+}
+
+func gitWTRunContext(ctx context.Context, dir, ceiling string, input []byte, args ...string) ([]byte, error) {
+	cmd, err := gitWTCommandContext(ctx, dir, ceiling, args...)
+	if err != nil {
+		return nil, err
+	}
+	cmd.Stdin = bytes.NewReader(input)
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("git %s: %w", args[0], err)
+	}
+	return out, nil
+}
+
+func gitWTCommandContext(ctx context.Context, dir, ceiling string, args ...string) (*exec.Cmd, error) {
 	flags := []string{"--no-replace-objects",
 		"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
 		"-c", "core.untrackedCache=false", "-c", "gc.auto=0",
@@ -179,7 +211,7 @@ func gitWTRun(dir, ceiling string, input []byte, args ...string) ([]byte, error)
 		"-c", "protocol.allow=never", "-c", "core.attributesFile=/dev/null",
 		"-c", "apply.ignoreWhitespace=no"}
 	gitArgs := append(flags, args...)
-	cmd := exec.Command("/usr/bin/git", gitArgs...)
+	cmd := exec.CommandContext(ctx, "/usr/bin/git", gitArgs...)
 	env := []string{"PATH=/usr/bin:/bin", "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "GIT_ATTR_NOSYSTEM=1", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL="}
 	if ceiling != "" {
 		// Git interprets colons as separators, not as literal path bytes.
@@ -188,17 +220,12 @@ func gitWTRun(dir, ceiling string, input []byte, args ...string) ([]byte, error)
 		}
 		// Git apply may recreate a file. Keep the new inode private without
 		// changing the parent process's umask or interpolating arguments.
-		cmd = exec.Command("/bin/sh", append([]string{"-c", "umask 077 && exec /usr/bin/git \"$@\"", "git"}, gitArgs...)...)
+		cmd = exec.CommandContext(ctx, "/bin/sh", append([]string{"-c", "umask 077 && exec /usr/bin/git \"$@\"", "git"}, gitArgs...)...)
 		env = append(env, "GIT_CEILING_DIRECTORIES="+ceiling)
 	}
 	cmd.Dir = dir
 	cmd.Env = env
-	cmd.Stdin = bytes.NewReader(input)
-	out, err := cmd.Output()
-	if err != nil {
-		return nil, fmt.Errorf("git %s: %w", args[0], err)
-	}
-	return out, nil
+	return cmd, nil
 }
 
 func gitWTLowerHex(s string, n int) bool {

@@ -76,24 +76,24 @@ func stableConfirmationViewport(ctx context.Context, resize <-chan os.Signal, fd
 	}
 }
 
-func (s Store) openDeskDetail(item row) (string, *deskConfirmation) {
+func (s Store) openDeskDetail(item row) (deskDetail, *deskConfirmation) {
 	if i := item.reviewPlan; i != nil {
 		if i.Number < 1 || i.Digest != digest(i.Plan) {
-			return "Plan changed. Reopen Inbox.", nil
+			return deskDetail{text: "Plan changed. Reopen Inbox."}, nil
 		}
 		return item.load(), &deskConfirmation{issue: i.Number, digest: i.Digest, approvePlan: true}
 	}
 	if i := item.acceptDelivery; i != nil {
 		detail, err := s.deliveryDetail(*i, "integration", 1, i.Final)
 		if err != nil {
-			return err.Error(), nil
+			return deskDetail{text: err.Error()}, nil
 		}
 		return detail, &deskConfirmation{issue: i.Number, digest: i.Final}
 	}
 	if item.load != nil {
 		return item.load(), nil
 	}
-	return item.detail, nil
+	return deskDetail{text: item.detail}, nil
 }
 
 func (s Store) recordDeskConfirmation(ctx context.Context, action deskConfirmation) (string, bool) {
@@ -123,15 +123,15 @@ func (s Store) recordDeskConfirmation(ctx context.Context, action deskConfirmati
 	}
 }
 
-func (s Store) deliveryDetail(i Issue, task string, attempt int, sha string) (string, error) {
+func (s Store) deliveryDetail(i Issue, task string, attempt int, sha string) (deskDetail, error) {
 	c, err := s.candidate(&i, task, attempt, sha)
 	if err != nil {
-		return "", err
+		return deskDetail{}, err
 	}
 	reports, _ := json.MarshalIndent(c.Tests, "", "  ")
 	detail := sha + "\n"
 	if task == "integration" && i.Summary != "" {
 		detail += "\n" + i.Summary + "\n"
 	}
-	return detail + "\n" + string(reports) + "\n\n" + string(c.Patch), nil
+	return deskDetail{text: detail + "\n" + string(reports) + "\n", patch: string(c.Patch)}, nil
 }
