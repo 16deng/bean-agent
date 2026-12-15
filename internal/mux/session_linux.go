@@ -20,12 +20,13 @@ import (
 
 // Session represents one live PTY-backed terminal session (main agent or worker).
 type Session struct {
-	ID      string
-	Name    string
-	Role    string // "main" or "worker"
-	Command []string
-	Dir     string
-	VT      *VT
+	ID       string
+	Name     string
+	Role     string // "main" or "worker"
+	Command  []string
+	Dir      string
+	Worktree string
+	VT       *VT
 
 	master   *os.File
 	cmd      *exec.Cmd
@@ -41,6 +42,11 @@ type Session struct {
 
 // StartSession launches an arbitrary CLI or shell inside its own Linux PTY and VT buffer.
 func StartSession(id, name, role, dir string, argv []string, rows, cols int, onChange func()) (*Session, error) {
+	return StartSessionWithEnv(id, name, role, dir, argv, nil, rows, cols, onChange)
+}
+
+// StartSessionWithEnv launches a PTY session with additional environment variables.
+func StartSessionWithEnv(id, name, role, dir string, argv []string, extraEnv []string, rows, cols int, onChange func()) (*Session, error) {
 	if len(argv) == 0 || strings.TrimSpace(argv[0]) == "" {
 		return nil, errors.New("session command is empty")
 	}
@@ -50,7 +56,7 @@ func StartSession(id, name, role, dir string, argv []string, rows, cols int, onC
 	}
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = dir
-	cmd.Env = sessionEnv(id, name, role)
+	cmd.Env = append(sessionEnv(id, name, role), extraEnv...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		Setsid:    true,
