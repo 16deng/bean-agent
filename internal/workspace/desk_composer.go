@@ -184,13 +184,16 @@ func (c *discussionComposer) edit(key deskKey) string {
 	return ""
 }
 
-func renderDiscussionComposer(d discussionDraft, main string, history []string, width, height int, notice string, reply []string) string {
+func renderDiscussionComposer(d discussionDraft, main string, history []string, width, height int, notice string, reply []string, rollup string) string {
 	width, height = max(12, width), max(8, height)
 	lines, row, col := layoutDiscussionDraft(d, width-3)
-	visible := min(4, max(1, (height-4-len(reply))/2))
+	visible := min(4, max(1, (height-5-len(reply))/2))
 	start := max(0, row-visible+1)
 	input := lines[start:min(len(lines), start+visible)]
 	screen := []string{"Discussion", deskLine("Talk to "+main, width)}
+	if rollup != "" {
+		screen = append(screen, rollup)
+	}
 	historySize := max(0, height-len(screen)-len(input)-len(reply)-3)
 	screen = append(screen, history[max(0, len(history)-historySize):]...)
 	for _, line := range reply {
@@ -206,22 +209,25 @@ func renderDiscussionComposer(d discussionDraft, main string, history []string, 
 	for _, line := range input {
 		screen = append(screen, "> "+line)
 	}
-	screen = append(screen, deskLine("Enter Send  Ctrl+J Newline", width), deskLine("Tab Switch  Ctrl+G Browse  Ctrl+P Menu", width))
+	screen = append(screen, deskLine("Enter Send  Ctrl+J Newline", width), deskLine("Tab Switch  Ctrl+G Browse  Ctrl+N Next  Ctrl+P Menu", width))
 	return strings.Join(screen, "\n") + fmt.Sprintf("\x1b[%d;%dH", cursorRow, 3+col)
 }
 
-func (c *discussionComposer) renderIssue(issue *Issue, width, height int, notice string) string {
+func (c *discussionComposer) renderIssue(issue *Issue, width, height int, notice, rollup string) string {
 	width, height = max(12, width), max(8, height)
 	lines, row, col := layoutDiscussionDraft(c.draft, width-3)
-	visible := min(4, (height-4)/2)
+	visible := min(4, max(1, (height-5)/2))
 	start := max(0, row-visible+1)
 	input := lines[start:min(len(lines), start+visible)]
 	screen := []string{fmt.Sprintf("#%d Issue message  Ctrl+P Menu", c.issue)}
+	if rollup != "" {
+		screen = append(screen, rollup)
+	}
 	if issue == nil {
 		screen = append(screen, deskLine("Issue is unavailable", width))
 	} else {
 		history := c.history.recentLines(issueDiscussionEntries(issue, height), width-1, height)
-		historySize := height - len(screen) - len(input) - 3
+		historySize := max(0, height-len(screen)-len(input)-3)
 		screen = append(screen, history[max(0, len(history)-historySize):]...)
 	}
 	if notice != "" {
@@ -235,7 +241,7 @@ func (c *discussionComposer) renderIssue(issue *Issue, width, height int, notice
 		screen = append(screen, "> "+line)
 	}
 	screen = append(screen, deskLine("Enter Save  Ctrl+S Send to active Agent", width),
-		deskLine("Ctrl+G Browse Ctrl+J Newline Tab Indent", width))
+		deskLine("Ctrl+G Browse  Ctrl+N Next  Ctrl+J Newline", width))
 	return strings.Join(screen, "\n") + fmt.Sprintf("\x1b[%d;%dH", cursorRow, 3+col)
 }
 
