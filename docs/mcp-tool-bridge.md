@@ -17,6 +17,28 @@
 
 如果客户端隔离了子进程环境，使用该客户端的环境变量传递功能或本机启动器注入这两个变量。把凭据保存在启动器的私有环境中。
 
+### 起草 V2 方案
+
+`bean_draft_plan` 接受确切的 `project_id` 和 `spec`。例如用当前绑定项目的初始或选定提交替换 `base_commit`，在指定项目起草文档变更：
+
+```json
+{
+  "project_id": "proj_example",
+  "spec": {
+    "goal": "更新安装文档",
+    "base_commit": "0123456789012345678901234567890123456789",
+    "acceptor": "owner",
+    "issues": [
+      {"issue_key": "docs", "title": "补齐安装步骤", "role": "developer", "write_paths": ["docs/install.md"]}
+    ]
+  }
+}
+```
+
+回执包含 `project_id`、`revision`、`digest`，状态为 `draft`。控制端按当前凭据授权；本地客户端应注入 main 凭据。起草不会审批、建立待办或启动 Run。owner 须通过可信入口单独核对并审批准确版本和摘要。若回执丢失，起草没有自动重试保证，请先核对该项目的现有方案，不盲目重发。
+
+### 原有工具
+
 - `bean_delegate` 用获批计划的 `revision`、`sha256` 及本次调用的 `key` 创建 Run。丢失回复时，用相同的键和参数重试。返回的 `run_id` 可用于读取交付。
 - `bean_inbox` 列出当前身份可见的原讨论 Run。
 - `bean_get_run` 按 `run_id` 读取当前状态及可用交付。结果与 `bean delivery RUN` 使用同一个控制端入口。
