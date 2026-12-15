@@ -38,25 +38,29 @@ type ApplyResult struct {
 	FileCount int      `json:"file_count"`
 }
 
-func (a deskApplyAction) confirmationScreen(columns, height int, notice string) string {
+func (a deskApplyAction) confirmationScreen(columns, height int, notice string) (string, rune) {
 	width := max(1, columns-1)
 	target := "current worktree"
 	if a.branch != "" {
 		target = "new branch " + a.branch
 	}
+	fileSummary := strings.Join(a.files, ", ")
+	if len(a.files) > 5 {
+		fileSummary = fmt.Sprintf("%s, ... (+%d more)", strings.Join(a.files[:5], ", "), len(a.files)-5)
+	}
 	lines := detailLines(fmt.Sprintf("Apply accepted delivery #%d to %s?", a.issue, target), width)
 	lines = append(lines, detailLines("SHA-256: "+a.digest, width)...)
-	lines = append(lines, detailLines(fmt.Sprintf("Files (%d): %s", len(a.files), strings.Join(a.files, ", ")), width)...)
+	lines = append(lines, detailLines(fmt.Sprintf("Files (%d): %s", len(a.files), fileSummary), width)...)
 	actions := detailLines("y Confirm apply  n Cancel", width)
 	spare := height - len(lines) - len(actions)
 	if columns < 2 || spare < 0 {
-		return "Resize to confirm\nn Cancel"
+		return "Resize to confirm\nn Cancel", 0
 	}
 	if notice != "" {
 		feedback := detailLines(notice, width)
 		lines = append(lines, feedback[:min(spare, len(feedback))]...)
 	}
-	return strings.Join(append(lines, actions...), "\n")
+	return strings.Join(append(lines, actions...), "\n"), 'y'
 }
 
 func (a deskConfirmation) confirmationScreen(columns, height int, notice string) (string, rune) {

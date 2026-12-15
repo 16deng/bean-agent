@@ -130,9 +130,17 @@ func TestApplyAcceptedPatchWorktreeBranchAndRejections(t *testing.T) {
 		t.Fatalf("conflicting apply altered user edit: got %q want %q", gotBytes, userEdit)
 	}
 
-	// 2b. Invalid or already-existing branch names must be rejected without switching branches.
+	// 2b. Invalid, empty (--branch ""), or already-existing branch names must be rejected without switching branches.
 	if err := os.WriteFile(filepath.Join(repo, "greeting.txt"), []byte("hello old\n"), 0644); err != nil {
 		t.Fatal(err)
+	}
+	outBuf.Reset()
+	errBuf.Reset()
+	if err := Command([]string{"--state", store.Dir, "apply", "1", "--branch", ""}, nil, &outBuf, &errBuf); err == nil {
+		t.Fatal("expected CLI apply --branch '' to be rejected")
+	}
+	if got, err := os.ReadFile(filepath.Join(repo, "greeting.txt")); err != nil || string(got) != "hello old\n" {
+		t.Fatalf("empty --branch modified worktree: %q err=%v", got, err)
 	}
 	for _, badBranch := range []string{"-bad", "bad..name", "bad branch", origBranch} {
 		if _, err := store.ApplyAcceptedPatch(t.Context(), 1, candDigest, badBranch); err == nil {
@@ -141,6 +149,15 @@ func TestApplyAcceptedPatchWorktreeBranchAndRejections(t *testing.T) {
 		if cur := gitCurrentBranch(t.Context(), repo); cur != origBranch {
 			t.Fatalf("failed branch apply switched branch to %q", cur)
 		}
+	}
+
+	// Verify apply confirmation screen blocks 'y' when terminal is too small to display full digest.
+	act := deskApplyAction{issue: 1, digest: candDigest, files: []string{"greeting.txt"}, confirming: true}
+	if screen, key := act.confirmationScreen(80, 3, ""); key != 0 || !strings.Contains(screen, "Resize to confirm") {
+		t.Fatalf("expected small terminal to disable confirm key, got key=%q screen=%q", key, screen)
+	}
+	if _, key := act.confirmationScreen(80, 24, ""); key != 'y' {
+		t.Fatalf("expected 80x24 terminal to allow 'y' confirm key, got %q", key)
 	}
 
 	// 2c. Apply to current worktree succeeds, updates file bytes, and does not auto-commit.

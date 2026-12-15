@@ -219,6 +219,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 		var discussionAnchors []detailAnchor
 		var menu []deskMenuEntry
 		var confirmationAction rune
+		var applyConfirmKey rune
 		if menuSelection >= 0 {
 			menu = deskMenu
 			if menuWide {
@@ -246,7 +247,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 		} else if confirmation != nil && confirmation.command != "" {
 			screen, confirmationAction = confirmation.confirmationScreen(columns, height, notice)
 		} else if applyAction != nil && applyAction.confirming {
-			screen = applyAction.confirmationScreen(columns, height, notice)
+			screen, applyConfirmKey = applyAction.confirmationScreen(columns, height, notice)
 		} else {
 			var content []string
 			viewOffset, heading, footer := offset, "", ""
@@ -509,6 +510,9 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 			if applyAction != nil && applyAction.confirming {
 				switch event.key.value {
 				case 'y':
+					if applyConfirmKey != 'y' {
+						break
+					}
 					res, err := s.ApplyAcceptedPatch(ctx, applyAction.issue, applyAction.digest, applyAction.branch)
 					applyAction.confirming = false
 					applyAction.branch = ""

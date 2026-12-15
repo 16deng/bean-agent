@@ -227,6 +227,9 @@ func command(args []string, input *os.File, output, diagnostics io.Writer, curre
 			branch := ""
 			if len(args) == 4 {
 				branch = args[3]
+				if branch == "" {
+					return errors.New("branch name must not be empty")
+				}
 			}
 			res, err := s.ApplyAcceptedPatch(ctx, i, "", branch)
 			if err != nil {
