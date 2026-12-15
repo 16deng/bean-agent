@@ -124,6 +124,20 @@ type workspaceTree struct {
 }
 
 func makeTree(ctx context.Context, repo, parent, base string) (*workspaceTree, error) {
+	w, err := openTree(ctx, repo, parent, base)
+	if err != nil {
+		return nil, err
+	}
+	if err := w.materialize(ctx, base); err != nil {
+		w.close()
+		return nil, err
+	}
+	return w, nil
+}
+
+// openTree registers a detached worktree with just the frozen index. Workflow
+// execution can apply the approved dependencies before materializing files.
+func openTree(ctx context.Context, repo, parent, base string) (*workspaceTree, error) {
 	scratch, err := os.MkdirTemp(parent, "attempt-")
 	if err != nil {
 		return nil, err
@@ -136,9 +150,6 @@ func makeTree(ctx context.Context, repo, parent, base string) (*workspaceTree, e
 	w.root, err = os.OpenRoot(w.dir)
 	if err == nil {
 		_, err = git(ctx, w.dir, nil, "read-tree", base)
-	}
-	if err == nil {
-		err = w.materialize(ctx, base)
 	}
 	if err != nil {
 		w.close()

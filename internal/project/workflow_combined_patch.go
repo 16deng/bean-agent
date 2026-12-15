@@ -32,8 +32,26 @@ func WithWorkflowCombinedCheckout(ctx context.Context, root, base string, patche
 }
 
 func assembleWorkflowPatches(ctx context.Context, root, base string, patches []WorkflowPatchInput, use func(string) error) (result WorkflowCombinedPatch, err error) {
+	err = WithWorkflowBase(ctx, root, base, func(scratch string) error {
+		var err error
+		result, err = combineInRepository(ctx, scratch, base, patches, use)
+		return err
+	})
+	if err != nil {
+		return WorkflowCombinedPatch{}, err
+	}
+	return result, nil
+}
+
+// WithWorkflowBase imports only the frozen commit and its tree. Callers can
+// write objects and register detached worktrees without touching the source.
+// The private bare repository and its contents expire when use returns.
+func WithWorkflowBase(ctx context.Context, root, base string, use func(repo string) error) (err error) {
+	if use == nil {
+		return domain.Invalid
+	}
 	if !filepath.IsAbs(root) || !domain.ValidGitCommit(base) {
-		return WorkflowCombinedPatch{}, domain.Invalid
+		return domain.Invalid
 	}
 	format := "sha1"
 	if len(base) == 64 {
@@ -41,28 +59,33 @@ func assembleWorkflowPatches(ctx context.Context, root, base string, patches []W
 	}
 	root, parent, err := workflowAssemblyPaths(ctx, root, format)
 	if err != nil {
-		return WorkflowCombinedPatch{}, err
+		return err
 	}
 	scratch, err := os.MkdirTemp(parent, "bean-combined-patch-")
 	if err != nil {
-		return WorkflowCombinedPatch{}, domain.Unavailable
+		return domain.Unavailable
 	}
 	defer func() {
 		if cleanupErr := os.RemoveAll(scratch); cleanupErr != nil && err == nil {
-			result, err = WorkflowCombinedPatch{}, domain.Unavailable
+			err = domain.Unavailable
 		}
 	}()
 	if gitWTPrivateParent(scratch) != nil {
-		return WorkflowCombinedPatch{}, domain.Unavailable
+		return domain.Unavailable
 	}
-	git := func(input []byte, args ...string) ([]byte, error) {
-		return gitWTRunContext(ctx, scratch, parent, input, args...)
-	}
-	if _, err := git(nil, "init", "--bare", "--template=", "--object-format="+format, "."); err != nil {
-		return WorkflowCombinedPatch{}, domain.Unavailable
+	if _, err := gitWTRunContext(ctx, scratch, parent, nil, "init", "--bare", "--template=", "--object-format="+format, "."); err != nil {
+		return domain.Unavailable
 	}
 	if err := importWorkflowPatchBase(ctx, root, scratch, parent, base); err != nil {
-		return WorkflowCombinedPatch{}, err
+		return err
+	}
+	return use(scratch)
+}
+
+func combineInRepository(ctx context.Context, scratch, base string, patches []WorkflowPatchInput, use func(string) error) (WorkflowCombinedPatch, error) {
+	parent := filepath.Dir(scratch)
+	git := func(input []byte, args ...string) ([]byte, error) {
+		return gitWTRunContext(ctx, scratch, parent, input, args...)
 	}
 	if _, err := git(nil, "read-tree", base); err != nil {
 		return WorkflowCombinedPatch{}, workflowAssemblyArtifact(ctx)

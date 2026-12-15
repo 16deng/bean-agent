@@ -39,6 +39,9 @@ func WorkflowPatchPaths(context.Context, string) ([]string, error) {
 func CombineWorkflowPatches(context.Context, string, string, []WorkflowPatchInput) (WorkflowCombinedPatch, error) {
 	return WorkflowCombinedPatch{}, domain.Unavailable
 }
+func WithWorkflowBase(context.Context, string, string, func(string) error) error {
+	return domain.Unavailable
+}
 func WithWorkflowCombinedCheckout(context.Context, string, string, []WorkflowPatchInput, func(string) error) (WorkflowCombinedPatch, error) {
 	return WorkflowCombinedPatch{}, domain.Unavailable
 }
