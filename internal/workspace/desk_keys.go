@@ -3,6 +3,7 @@ package workspace
 import (
 	"bufio"
 	"io"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -17,12 +18,21 @@ const (
 	deskEnd
 	deskDelete
 	deskPaste
+	deskMouse
 )
+
+type deskMouseEvent struct {
+	button  int
+	col     int
+	row     int
+	release bool
+}
 
 type deskKey struct {
 	value  rune
 	paste  string
 	notice string
+	mouse  deskMouseEvent
 }
 
 // Leave type-ahead in the actual terminal when the desk hands it to a shell.
@@ -55,7 +65,7 @@ func readDeskKey(in *bufio.Reader, fd int) (deskKey, error) {
 		return deskKey{value: r}, in.UnreadByte()
 	}
 	// Consume a complete control sequence; keep only the prefixes used here.
-	var seq [4]byte
+	var seq [32]byte
 	size := 0
 	for {
 		b, ready, err := readDeskEscapeByte(in, fd)
@@ -65,8 +75,8 @@ func readDeskKey(in *bufio.Reader, fd int) (deskKey, error) {
 		if !ready {
 			return deskKey{}, nil
 		}
-		if b == '\x1b' {
-			// A new key may follow an unfinished terminal sequence.
+		if b == '\x1b' || b < 0x20 || b == 0x7f {
+			// A new key or control key may follow an unfinished terminal sequence.
 			return deskKey{}, in.UnreadByte()
 		}
 		if size < len(seq) {
@@ -78,6 +88,12 @@ func readDeskKey(in *bufio.Reader, fd int) (deskKey, error) {
 		}
 	}
 	if size > len(seq) {
+		return deskKey{}, nil
+	}
+	if prefix == '[' && size >= 6 && seq[0] == '<' && (seq[size-1] == 'M' || seq[size-1] == 'm') {
+		if ev, ok := parseSGRMouse(string(seq[1:size-1]), seq[size-1] == 'm'); ok {
+			return deskKey{value: deskMouse, mouse: ev}, nil
+		}
 		return deskKey{}, nil
 	}
 	var key rune
@@ -154,6 +170,33 @@ func readDeskPaste(in *bufio.Reader) (deskKey, error) {
 	default:
 		return deskKey{value: deskPaste, paste: text}, nil
 	}
+}
+
+func parseSGRMouse(body string, release bool) (deskMouseEvent, bool) {
+	parts := strings.Split(body, ";")
+	if len(parts) != 3 {
+		return deskMouseEvent{}, false
+	}
+	nums := [3]int{}
+	for i, part := range parts {
+		if part == "" {
+			return deskMouseEvent{}, false
+		}
+		for j := 0; j < len(part); j++ {
+			if part[j] < '0' || part[j] > '9' {
+				return deskMouseEvent{}, false
+			}
+		}
+		v, err := strconv.Atoi(part)
+		if err != nil || v < 0 {
+			return deskMouseEvent{}, false
+		}
+		nums[i] = v
+	}
+	if nums[1] < 1 || nums[2] < 1 {
+		return deskMouseEvent{}, false
+	}
+	return deskMouseEvent{button: nums[0], col: nums[1], row: nums[2], release: release}, true
 }
 
 func validDiscussionText(value string) bool {
