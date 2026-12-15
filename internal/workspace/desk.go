@@ -115,7 +115,7 @@ func parseModelCatalog(catalog string) []string {
 			continue
 		}
 		candidate := strings.Trim(fields[0], ",;:")
-		if !validModel(candidate) || seen[candidate] {
+		if candidate == "" || !validModel(candidate) || seen[candidate] {
 			continue
 		}
 		seen[candidate] = true
@@ -202,6 +202,23 @@ func deskTabHit(a deskAppearance, page, width, col int) (int, bool) {
 		}
 	}
 	return 0, false
+}
+
+func deskListClickIndex(clickRow, selected, total, height, replyLines int) (int, bool) {
+	if total <= 0 {
+		return 0, false
+	}
+	size := max(1, max(8, height)-5-replyLines)
+	rowOffset := clickRow - 4
+	if rowOffset < 0 || rowOffset >= size {
+		return 0, false
+	}
+	start := max(0, selected-size+1)
+	idx := start + rowOffset
+	if idx < 0 || idx >= total {
+		return 0, false
+	}
+	return idx, true
 }
 
 func deskSidebarHit(issues []Issue, active *Issue, height, clickRow int) (targetPage int, issueNumber int, openMenu bool, ok bool) {
@@ -708,8 +725,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 								menuSelection = min(len(menu)-1, menuSelection+1)
 							}
 						case 0:
-							idx := ev.row - 4
-							if idx >= 0 && idx < len(menu) {
+							if idx, ok := deskListClickIndex(ev.row, menuSelection, len(menu), height, 0); ok {
 								menuSelection = idx
 								runMenuEntry(menu[idx])
 							}
@@ -838,10 +854,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 					}
 					// List item click on regular browse pages.
 					if composer == nil && detail == (deskDetail{}) && discussion == nil && len(items) > 0 {
-						size := max(1, max(8, height)-5-len(reply))
-						start := max(0, selected-size+1)
-						idx := start + (ev.row - 4)
-						if ev.row >= 4 && idx >= 0 && idx < len(items) {
+						if idx, ok := deskListClickIndex(ev.row, selected, len(items), height, len(reply)); ok {
 							selected = idx
 							if page == 1 {
 								selectedIssue = items[selected].issueNumber

@@ -103,8 +103,23 @@ func TestDeskMenuEntriesFilterAndModelCatalog(t *testing.T) {
 	if len(mouseFiltered) != 1 || mouseFiltered[0].kind != menuToggleMouse {
 		t.Fatalf("unexpected mouse filter result: %+v", mouseFiltered)
 	}
-	models := parseModelCatalog("gpt-5.4  default\nclaude-sonnet-4\ngpt-5.4\n  \ninvalid model with\x00ctrl\n")
+	models := parseModelCatalog("gpt-5.4  default\nclaude-sonnet-4\ngpt-5.4\n:\n,\n  \ninvalid model with\x00ctrl\n")
 	if len(models) != 2 || models[0] != "gpt-5.4" || models[1] != "claude-sonnet-4" {
 		t.Fatalf("unexpected parsed model catalog: %#v", models)
+	}
+
+	// Verify scrolled list click hits exact visible row and rejects header/footer clicks.
+	// height=10 -> size=5, total=10, selected=7 -> start=3 (visible indices 3..7 on rows 4..8).
+	if _, ok := deskListClickIndex(3, 7, 10, 10, 0); ok {
+		t.Fatal("row 3 (heading) must not hit list item")
+	}
+	if idx, ok := deskListClickIndex(4, 7, 10, 10, 0); !ok || idx != 3 {
+		t.Fatalf("row 4 should hit scrolled index 3, got %d ok=%v", idx, ok)
+	}
+	if idx, ok := deskListClickIndex(8, 7, 10, 10, 0); !ok || idx != 7 {
+		t.Fatalf("row 8 should hit scrolled index 7, got %d ok=%v", idx, ok)
+	}
+	if _, ok := deskListClickIndex(9, 7, 10, 10, 0); ok {
+		t.Fatal("row 9 (footer/notice outside viewport size) must not hit hidden item 8")
 	}
 }
