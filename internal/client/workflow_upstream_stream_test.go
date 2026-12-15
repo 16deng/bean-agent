@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -89,6 +90,43 @@ func TestWorkflowPatchStream(t *testing.T) {
 				t.Fatalf("got %d patches, error %v; expected error %v", len(got), err, tc.want)
 			}
 		})
+	}
+}
+
+func TestWorkflowPatchStreamPreservesOuterFormatting(t *testing.T) {
+	request, suffix := upstreamFixture()
+	first := domain.WorkflowUpstreamPatch{
+		WorkflowUpstreamDelivery: domain.WorkflowUpstreamDelivery{IssueKey: "i1", DeliveryID: "d1", Digest: domain.Hash(nil)},
+		PatchText:                "notes\n", PatchSHA: domain.Hash([]byte("notes\n")),
+	}
+	second := first
+	second.IssueKey, second.DeliveryID = "i2", "d2"
+	encoded, err := json.Marshal(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := json.Marshal(second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Preserve ordinary whitespace in a full-sized, valid patch object.
+	item := "{" + strings.Repeat(" ", domain.MaxWorkflowDeliveryJSON-len(encoded)) + string(encoded[1:])
+	for _, separator := range []string{" ", "\n", "\t", "\r\n"} {
+		for _, more := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%q/more=%t", separator, more), func(t *testing.T) {
+				body := upstreamPrefix + item + separator
+				want := []domain.WorkflowUpstreamPatch{first}
+				if more {
+					body += "," + string(next)
+					want = append(want, second)
+				}
+				d := upstreamTransport{200, func() io.Reader { return strings.NewReader(body + suffix) }}.device(t)
+				got, err := d.ReadWorkflowExecuteUpstreamPatches(t.Context(), "qa", request)
+				if err != nil || !slices.Equal(got, want) {
+					t.Fatalf("got %d patches, error %v; want %d unchanged patches", len(got), err, len(want))
+				}
+			})
+		}
 	}
 }
 
