@@ -60,8 +60,8 @@ func (p DispatchPlan) Validate() error {
 		if !validShortText(t.Title, 160) {
 			return fmt.Errorf("task %q: title is required", t.ID)
 		}
-		if strings.TrimSpace(t.Brief) == "" || !utf8.ValidString(t.Brief) || len(t.Brief) > 16384 {
-			return fmt.Errorf("task %q: brief must be non-empty UTF-8 within 16 KiB", t.ID)
+		if strings.TrimSpace(t.Brief) == "" || !utf8.ValidString(t.Brief) || len(t.Brief) > 16384 || strings.ContainsRune(t.Brief, 0) {
+			return fmt.Errorf("task %q: brief must be non-empty UTF-8 within 16 KiB without NUL bytes", t.ID)
 		}
 		if !validShortText(t.Worker, 256) {
 			return fmt.Errorf("task %q: worker CLI command is required", t.ID)
@@ -111,10 +111,14 @@ func (p DispatchPlan) Validate() error {
 	return nil
 }
 
-// ReadyTasks returns tasks whose dependencies are all present in completed.
+// ReadyTasks returns tasks that are not yet completed and whose dependencies
+// are all present in completed.
 func (p DispatchPlan) ReadyTasks(completed map[string]bool) []DispatchTask {
 	var ready []DispatchTask
 	for _, t := range p.Tasks {
+		if completed[t.ID] {
+			continue
+		}
 		ok := true
 		for _, dep := range t.DependsOn {
 			if !completed[dep] {
@@ -145,12 +149,16 @@ type DispatchBackend interface {
 	ToggleTaskReview(planID, taskID string) (DispatchPlan, error)
 }
 
-// MemoryDispatchBackend is the lightweight local implementation of DispatchBackend.
+// MemoryDispatchBackend is the lightweight local implementation of CollabBackend.
 type MemoryDispatchBackend struct {
-	mu      sync.Mutex
-	seq     int
-	pending *DispatchPlan
-	history []DispatchPlan
+	mu         sync.Mutex
+	seq        int
+	commentSeq int
+	pending    *DispatchPlan
+	active     *DispatchPlan
+	tasks      map[string]*TaskRuntime
+	taskOrder  []string
+	history    []DispatchPlan
 }
 
 func NewMemoryDispatchBackend() *MemoryDispatchBackend {
@@ -194,6 +202,7 @@ func (m *MemoryDispatchBackend) ApprovePlan(id string) (DispatchPlan, error) {
 	approved := clonePlan(*m.pending)
 	m.history = append(m.history, approved)
 	m.pending = nil
+	m.initActiveTasksLocked(approved)
 	return approved, nil
 }
 
