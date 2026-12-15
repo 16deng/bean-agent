@@ -21,6 +21,7 @@ import (
 	"github.com/16deng/bean-agent/internal/domain"
 	fixed "github.com/16deng/bean-agent/internal/fixture"
 	"github.com/16deng/bean-agent/internal/followlocal"
+	"github.com/16deng/bean-agent/internal/mux"
 	"github.com/16deng/bean-agent/internal/project"
 	"github.com/16deng/bean-agent/internal/store/postgres"
 	"github.com/16deng/bean-agent/internal/terminal"
@@ -28,7 +29,7 @@ import (
 	"github.com/16deng/bean-agent/internal/workspace"
 )
 
-const usage = "bean workspace | version | shell | tui | serve | draft TITLE main|owner [version] | draft-code main|owner [--knowledge-stdin|--review-owner|--knowledge-version NAME VERSION SHA256 [--review-owner]] | show REV | approve REV SHA256 | live-code REV SHA256 [--scripted] | main | handoff EPOCH NAME < NEW_TOKEN | comment TEXT | delegate REV SHA256 [--key KEY] | review-input RUN ATTEMPT SHA | review RUN ATTEMPT SHA VERDICT REASON EVIDENCE | review-status RUN | rework RUN ATTEMPT SHA | review-versions RUN | status | events [AFTER] | desk | comments | native-sessions [LAUNCH_ID] | native-run --cli LABEL -- /absolute/program [args...] | native-handshake | inbox | delivery RUN | conflicts RUN | conflict RUN ATTEMPT SHA256 | open RUN | diff RUN | knowledge-open REV SHA256 | export RUN ISSUE ATTEMPT REV SHA256 OUTDIR | rehearse RUN ISSUE ATTEMPT REV SHA256 REPO COMMIT PARENT | accept RUN SHA256 | publish RUN | fixture-main REV SHA256 | fixture-worker RUN"
+const usage = "bean workspace | mux | version | shell | tui | serve | draft TITLE main|owner [version] | draft-code main|owner [--knowledge-stdin|--review-owner|--knowledge-version NAME VERSION SHA256 [--review-owner]] | show REV | approve REV SHA256 | live-code REV SHA256 [--scripted] | main | handoff EPOCH NAME < NEW_TOKEN | comment TEXT | delegate REV SHA256 [--key KEY] | review-input RUN ATTEMPT SHA | review RUN ATTEMPT SHA VERDICT REASON EVIDENCE | review-status RUN | rework RUN ATTEMPT SHA | review-versions RUN | status | events [AFTER] | desk | comments | native-sessions [LAUNCH_ID] | native-run --cli LABEL -- /absolute/program [args...] | native-handshake | inbox | delivery RUN | conflicts RUN | conflict RUN ATTEMPT SHA256 | open RUN | diff RUN | knowledge-open REV SHA256 | export RUN ISSUE ATTEMPT REV SHA256 OUTDIR | rehearse RUN ISSUE ATTEMPT REV SHA256 REPO COMMIT PARENT | accept RUN SHA256 | publish RUN | fixture-main REV SHA256 | fixture-worker RUN"
 
 func main() {
 	if e := run(os.Args[1:]); e != nil {
@@ -61,6 +62,9 @@ func run(args []string) error {
 	if args[0] == "workspace" {
 		return workspace.Command(args[1:], os.Stdin, os.Stdout, os.Stderr)
 	}
+	if args[0] == "mux" {
+		return mux.Command(args[1:], os.Stdin, os.Stdout, os.Stderr)
+	}
 	if args[0] == "shell" {
 		if len(args) != 1 {
 			return errors.New(usage)
@@ -68,6 +72,14 @@ func run(args []string) error {
 		return terminal.Shell()
 	}
 	if args[0] == "worker" {
+		if len(args) > 1 && args[1] == "run-once" {
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			return runWorkerOnce(ctx, args[2:], os.Stdout)
+		}
+		if len(args) > 1 && args[1] == "eligible-runs" {
+			return listWorkerEligibleRuns(context.Background(), args[2:], os.Stdout)
+		}
 		return pairWorker(context.Background(), args[1:], os.Stdin, os.Stdout)
 	}
 	switch args[0] {
@@ -95,8 +107,8 @@ func run(args []string) error {
 	if e != nil {
 		return e
 	}
-	if len(args) == 1 && args[0] == "serve" {
-		return serve(a)
+	if args[0] == "serve" {
+		return serve(a, args[1:]...)
 	}
 	token := os.Getenv("BEAN_TOKEN")
 	if token == "" {
@@ -502,7 +514,10 @@ func readHandoffDigest(r io.Reader) (string, error) {
 	return domain.Hash([]byte(token)), nil
 }
 
-func serve(a string) error {
+func serve(a string, args ...string) error {
+	if !validLocalWorkers(args) {
+		return errors.New(localWorkerUsage)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	initCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -533,7 +548,11 @@ func serve(a string) error {
 		}
 	}
 	mainToken := os.Getenv("BEAN_MAIN_TOKEN")
-	h, e := control.NewWithFollowObserver(s, os.Getenv("BEAN_OWNER_TOKEN"), mainToken, os.Getenv("BEAN_WORKER_TOKEN"), host, observer)
+	admit, e := localWorkflowAdmission(initCtx, s, a, args)
+	if e != nil {
+		return e
+	}
+	h, e := control.NewWithWorkflowAdmission(s, os.Getenv("BEAN_OWNER_TOKEN"), mainToken, os.Getenv("BEAN_WORKER_TOKEN"), host, observer, admit)
 	if e != nil {
 		return e
 	}
@@ -585,6 +604,16 @@ func serve(a string) error {
 	}
 	go func() { <-ctx.Done(); _ = srv.Close() }()
 	fmt.Fprintln(os.Stderr, "BeanAgent listening on", ln.Addr().String())
+	lossCtx, cancelLossMonitor := context.WithCancel(ctx)
+	lossDone := make(chan struct{})
+	go func() {
+		defer close(lossDone)
+		runWorkflowLossMonitor(lossCtx, s)
+	}()
+	defer func() {
+		cancelLossMonitor()
+		<-lossDone
+	}()
 	if e = srv.Serve(ln); errors.Is(e, http.ErrServerClosed) {
 		return nil
 	}

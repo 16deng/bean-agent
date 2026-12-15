@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/16deng/bean-agent/internal/client"
+	"github.com/16deng/bean-agent/internal/domain"
 	"github.com/16deng/bean-agent/internal/project"
 )
 
@@ -52,9 +53,20 @@ func listOrGetProjects(ctx context.Context, c client.Client, args []string, out 
 		default:
 			return errors.New(projectsUsage)
 		}
-		binding, err := project.ReadRepositoryBinding(ctx, dir)
+		_, binding, err := project.ReadRepositoryBinding(ctx, dir)
 		if err != nil {
-			return err
+			switch {
+			case errors.Is(err, domain.Missing):
+				return errors.New("git project is not registered; run bean init first")
+			case errors.Is(err, domain.Pending):
+				return errors.New("git project registration is pending; retry bean init")
+			case errors.Is(err, domain.Invalid):
+				return errors.New("not a git repository")
+			case errors.Is(err, domain.BadArtifact):
+				return errors.New("invalid Git project binding")
+			default:
+				return err
+			}
 		}
 		// Never route the user's token to an address taken from a local file.
 		if binding.ControlAddr != c.Addr {
