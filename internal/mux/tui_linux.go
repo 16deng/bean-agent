@@ -38,6 +38,12 @@ const (
 type workerSpec struct {
 	name string
 	argv []string
+	env  []string
+}
+
+type rawWorkerSpec struct {
+	name string
+	spec string
 }
 
 // Command runs `bean mux [--dir PATH] [--main CMD] [--worker NAME:CMD]...`
@@ -58,10 +64,12 @@ func CommandWithControl(args []string, input *os.File, output, diagnostics io.Wr
 			return dispatchCommand(args[1:], input, output)
 		case "comment":
 			return commentCommand(args[1:], output)
+		case "harnesses":
+			return harnessesCommand(args[1:], output)
 		}
 	}
-	var mainCmd, dirOverride string
-	var workers []workerSpec
+	var mainCmd, dirOverride, harnessesPath string
+	var rawWorkers []rawWorkerSpec
 	var planRevision int
 	var deliveryID string
 	var accept bool
@@ -72,7 +80,7 @@ func CommandWithControl(args []string, input *os.File, output, diagnostics io.Wr
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "-h", "--help":
-			fmt.Fprintln(output, "usage: bean mux [--dir PATH] [--main COMMAND] [--worker NAME:COMMAND]... | [--dir PATH] --plan-revision REV [--delivery-id ID [--accept]] | skill | dispatch | comment")
+			fmt.Fprintln(output, "usage: bean mux [--dir PATH] [--harnesses FILE] [--main HARNESS|COMMAND] [--worker NAME:HARNESS|COMMAND]... | [--dir PATH] --plan-revision REV [--delivery-id ID [--accept]] | harnesses [--harnesses FILE] | skill | dispatch | comment")
 			fmt.Fprintln(output, "Delivery view is read-only by default. --accept prompts for confirmation in the same terminal.")
 			return nil
 		case "--dir":
@@ -81,6 +89,12 @@ func CommandWithControl(args []string, input *os.File, output, diagnostics io.Wr
 			}
 			i++
 			dirOverride = args[i]
+		case "--harnesses":
+			if missingValue(i) || harnessesPath != "" || strings.TrimSpace(args[i+1]) == "" {
+				return errors.New("--harnesses requires one file path")
+			}
+			i++
+			harnessesPath = args[i]
 		case "--main":
 			if missingValue(i) || mainCmd != "" || strings.TrimSpace(args[i+1]) == "" {
 				return errors.New("--main requires a command")
@@ -117,7 +131,7 @@ func CommandWithControl(args []string, input *os.File, output, diagnostics io.Wr
 			if !ok || strings.TrimSpace(name) == "" || strings.TrimSpace(cmdStr) == "" {
 				return errors.New("--worker must be formatted as NAME:COMMAND")
 			}
-			workers = append(workers, workerSpec{name: strings.TrimSpace(name), argv: splitCommand(cmdStr)})
+			rawWorkers = append(rawWorkers, rawWorkerSpec{name: strings.TrimSpace(name), spec: cmdStr})
 		default:
 			return fmt.Errorf("unknown bean mux argument %q", args[i])
 		}
@@ -138,13 +152,26 @@ func CommandWithControl(args []string, input *os.File, output, diagnostics io.Wr
 		}
 	}
 	if planRevision != 0 {
-		if mainCmd != "" || len(workers) != 0 {
-			return errors.New("--plan-revision cannot be combined with --main or --worker")
+		if mainCmd != "" || len(rawWorkers) != 0 || harnessesPath != "" {
+			return errors.New("--plan-revision cannot be combined with --main, --worker, or --harnesses")
 		}
 		if accept {
 			return runWorkflowAcceptance(context.Background(), dir, planRevision, deliveryID, input, output, workflowClient)
 		}
 		return showWorkflow(context.Background(), dir, planRevision, deliveryID, output, workflowClient)
+	}
+
+	registry, err := LoadHarnessRegistry(harnessesPath)
+	if err != nil {
+		return err
+	}
+	workers := make([]workerSpec, 0, len(rawWorkers))
+	for _, rw := range rawWorkers {
+		_, argv, env, resolveErr := registry.Resolve(rw.spec, exec.LookPath)
+		if resolveErr != nil {
+			return fmt.Errorf("--worker %s: %w", rw.name, resolveErr)
+		}
+		workers = append(workers, workerSpec{name: rw.name, argv: argv, env: env})
 	}
 
 	outFile, ok := output.(*os.File)
@@ -160,14 +187,19 @@ func CommandWithControl(args []string, input *os.File, output, diagnostics io.Wr
 			projectName = binding.Name
 		}
 	}
-	discovered := DiscoverCLIs()
+	discovered := DiscoverCLIsWithRegistry(registry)
 	var mainArgv []string
+	var mainEnv []string
 	var mainLabel string
 	if strings.TrimSpace(mainCmd) != "" {
-		mainArgv = splitCommand(mainCmd)
-		mainLabel = filepath.Base(mainArgv[0])
+		var resolveErr error
+		mainLabel, mainArgv, mainEnv, resolveErr = registry.Resolve(mainCmd, exec.LookPath)
+		if resolveErr != nil {
+			return fmt.Errorf("--main: %w", resolveErr)
+		}
 	} else {
-		mainArgv = []string{discovered[0].Path}
+		mainArgv = append([]string{discovered[0].Path}, discovered[0].Args...)
+		mainEnv = discovered[0].Env
 		mainLabel = discovered[0].Label
 	}
 
@@ -178,6 +210,7 @@ func CommandWithControl(args []string, input *os.File, output, diagnostics io.Wr
 		project:       projectName,
 		projectID:     projectID,
 		branch:        gitBranch(dir),
+		registry:      registry,
 		discovered:    discovered,
 		backend:       NewMemoryDispatchBackend(),
 		localDispatch: errors.Is(bindingErr, domain.Missing),
@@ -192,7 +225,32 @@ func CommandWithControl(args []string, input *os.File, output, diagnostics io.Wr
 	case bindingErr != nil && !app.localDispatch:
 		app.statusMsg = "project binding unavailable: " + bindingErr.Error()
 	}
-	return app.run(mainLabel, mainArgv, workers)
+	return app.run(mainLabel, mainArgv, mainEnv, workers)
+}
+
+func harnessesCommand(args []string, output io.Writer) error {
+	var configPath string
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "-h", "--help":
+			_, err := fmt.Fprintln(output, "usage: bean mux harnesses [--harnesses FILE]")
+			return err
+		case "--harnesses":
+			if i+1 >= len(args) || strings.TrimSpace(args[i+1]) == "" || configPath != "" {
+				return errors.New("--harnesses requires one file path")
+			}
+			i++
+			configPath = args[i]
+		default:
+			return fmt.Errorf("unknown harnesses argument %q", args[i])
+		}
+	}
+	reg, err := LoadHarnessRegistry(configPath)
+	if err != nil {
+		return err
+	}
+	_, err = io.WriteString(output, FormatHarnessList(reg.Discover(exec.LookPath)))
+	return err
 }
 
 type muxApp struct {
@@ -202,6 +260,7 @@ type muxApp struct {
 	project       string
 	projectID     string
 	branch        string
+	registry      *HarnessRegistry
 	discovered    []DiscoveredCLI
 	backend       CollabBackend
 	localDispatch bool
@@ -271,7 +330,7 @@ func (a *muxApp) baseSessionEnv() []string {
 	return env
 }
 
-func (a *muxApp) run(mainLabel string, mainArgv []string, workers []workerSpec) error {
+func (a *muxApp) run(mainLabel string, mainArgv, mainEnv []string, workers []workerSpec) error {
 	fd := int(a.in.Fd())
 	cols, rows, err := term.GetSize(int(a.out.Fd()))
 	if err != nil || cols <= 0 || rows <= 0 {
@@ -292,7 +351,8 @@ func (a *muxApp) run(mainLabel string, mainArgv []string, workers []workerSpec) 
 
 	_, _, _, paneRows, paneCols := a.paneGeometry()
 	baseEnv := a.baseSessionEnv()
-	mainSess, err := StartSessionWithEnv("main", "main ("+mainLabel+")", "main", a.dir, mainArgv, baseEnv, paneRows, paneCols, a.triggerRedraw)
+	mainSessionEnv := append(append([]string(nil), mainEnv...), baseEnv...)
+	mainSess, err := StartSessionWithEnv("main", "main ("+mainLabel+")", "main", a.dir, mainArgv, mainSessionEnv, paneRows, paneCols, a.triggerRedraw)
 	if err != nil {
 		return err
 	}
@@ -300,7 +360,8 @@ func (a *muxApp) run(mainLabel string, mainArgv []string, workers []workerSpec) 
 	for _, w := range workers {
 		a.nextWorker++
 		id := fmt.Sprintf("w-%d", a.nextWorker)
-		ws, err := StartSessionWithEnv(id, w.name, "worker", a.dir, w.argv, baseEnv, paneRows, paneCols, a.triggerRedraw)
+		workerEnv := append(append([]string(nil), w.env...), baseEnv...)
+		ws, err := StartSessionWithEnv(id, w.name, "worker", a.dir, w.argv, workerEnv, paneRows, paneCols, a.triggerRedraw)
 		if err != nil {
 			a.closeAll()
 			return err
@@ -793,12 +854,21 @@ func (a *muxApp) launchTasksLocked(planID string, tasks []DispatchTask) (int, er
 			RemoveTaskWorktree(a.dir, wtPath)
 			return launched, err
 		}
-		argv := splitCommand(task.Worker)
+		reg := a.registry
+		if reg == nil {
+			reg = NewHarnessRegistry()
+		}
+		workerLabel, argv, harnessEnv, err := reg.Resolve(task.Worker, exec.LookPath)
+		if err != nil {
+			RemoveTaskWorktree(a.dir, wtPath)
+			return launched, err
+		}
 		reviewVal := "0"
 		if task.RequireReview {
 			reviewVal = "1"
 		}
-		extra := append(append([]string(nil), baseEnv...),
+		extra := append(append([]string(nil), harnessEnv...), baseEnv...)
+		extra = append(extra,
 			"BEAN_TASK_ID="+task.ID,
 			"BEAN_TASK_TITLE="+task.Title,
 			"BEAN_TASK_BRIEF="+task.Brief,
@@ -806,7 +876,7 @@ func (a *muxApp) launchTasksLocked(planID string, tasks []DispatchTask) (int, er
 			"BEAN_REQUIRE_REVIEW="+reviewVal,
 		)
 		a.nextWorker++
-		sess, err := StartSessionWithEnv(task.ID, task.ID+" ("+filepath.Base(argv[0])+")", "worker", wtPath, argv, extra, pr, pc, a.triggerRedraw)
+		sess, err := StartSessionWithEnv(task.ID, task.ID+" ("+workerLabel+")", "worker", wtPath, argv, extra, pr, pc, a.triggerRedraw)
 		if err != nil {
 			RemoveTaskWorktree(a.dir, wtPath)
 			return launched, err
@@ -844,7 +914,9 @@ func (a *muxApp) handlePickerInputLocked(data []byte) {
 			id := fmt.Sprintf("w-%d", a.nextWorker)
 			name := fmt.Sprintf("%s-%d", cli.Label, a.nextWorker)
 			_, _, _, pr, pc := a.paneGeometry()
-			sess, err := StartSessionWithEnv(id, name, "worker", a.dir, []string{cli.Path}, a.baseSessionEnv(), pr, pc, a.triggerRedraw)
+			argv := append([]string{cli.Path}, cli.Args...)
+			extra := append(append([]string(nil), cli.Env...), a.baseSessionEnv()...)
+			sess, err := StartSessionWithEnv(id, name, "worker", a.dir, argv, extra, pr, pc, a.triggerRedraw)
 			if err != nil {
 				a.statusMsg = "start failed: " + err.Error()
 				a.focus = focusSidebar
