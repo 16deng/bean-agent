@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/16deng/bean-agent/internal/adapter/codex"
 	"golang.org/x/term"
@@ -19,20 +21,277 @@ import (
 
 const inboxPage = 3
 
+const (
+	deskMouseEnable  = "\x1b[?1000h\x1b[?1006h"
+	deskMouseDisable = "\x1b[?1006l\x1b[?1000l"
+)
+
 var sections = []string{"Discussion", "Issues", "Agents", "Inbox", "Knowledge", "Terminal"}
+
+type deskMenuKind uint8
+
+const (
+	menuPage deskMenuKind = iota
+	menuToggleSidebar
+	menuToggleMouse
+	menuSwitchMain
+	menuPickModelAgent
+	menuSelectModel
+	menuShowHelp
+	menuBackToRoot
+)
 
 type deskMenuEntry struct {
 	label string
+	kind  deskMenuKind
 	page  int
+	agent string
+	model string
 }
 
-var deskMenu = []deskMenuEntry{
-	{label: "Main conversation", page: 0},
-	{label: "Issues", page: 1},
-	{label: "Inbox", page: 3},
+func buildDeskMenuEntries(st State, wide, conversationsHidden, mouseEnabled bool) []deskMenuEntry {
+	entries := []deskMenuEntry{
+		{label: "Main conversation", kind: menuPage, page: 0},
+		{label: "Issues", kind: menuPage, page: 1},
+		{label: "Agents", kind: menuPage, page: 2},
+		{label: "Inbox", kind: menuPage, page: 3},
+		{label: "Knowledge", kind: menuPage, page: 4},
+		{label: "Terminal", kind: menuPage, page: 5},
+	}
+	if wide {
+		label := "Hide conversations"
+		if conversationsHidden {
+			label = "Show conversations"
+		}
+		entries = append(entries, deskMenuEntry{label: label, kind: menuToggleSidebar, page: deskToggleConversations})
+	}
+	mouseLabel := "Mouse: On (disable)"
+	if !mouseEnabled {
+		mouseLabel = "Mouse: Off (enable)"
+	}
+	entries = append(entries, deskMenuEntry{label: mouseLabel, kind: menuToggleMouse})
+	for _, name := range sortedKeys(st.Config.Agents) {
+		label := "Use main: " + name
+		if name == st.Config.Main {
+			label += " (current)"
+		}
+		entries = append(entries, deskMenuEntry{label: label, kind: menuSwitchMain, agent: name})
+	}
+	for _, name := range sortedKeys(st.Config.Agents) {
+		agent := st.Config.Agents[name]
+		label := "Select model: " + name
+		if agent.Model != "" {
+			label += " (" + agent.Model + ")"
+		}
+		entries = append(entries, deskMenuEntry{label: label, kind: menuPickModelAgent, agent: name})
+	}
+	entries = append(entries, deskMenuEntry{label: "Keyboard shortcuts", kind: menuShowHelp})
+	return entries
+}
+
+func filterDeskMenuEntries(entries []deskMenuEntry, filter string) []deskMenuEntry {
+	q := strings.ToLower(strings.TrimSpace(filter))
+	if q == "" {
+		return entries
+	}
+	var out []deskMenuEntry
+	for _, e := range entries {
+		if strings.Contains(strings.ToLower(e.label), q) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func parseModelCatalog(catalog string) []string {
+	seen := make(map[string]bool)
+	var models []string
+	for _, line := range strings.Split(strings.ReplaceAll(catalog, "\r\n", "\n"), "\n") {
+		if strings.IndexFunc(line, func(r rune) bool { return unicode.IsControl(r) && r != '\t' }) >= 0 {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		candidate := strings.Trim(fields[0], ",;:")
+		if candidate == "" || !validModel(candidate) || seen[candidate] {
+			continue
+		}
+		seen[candidate] = true
+		models = append(models, candidate)
+	}
+	return models
+}
+
+func deskHelpText() string {
+	return strings.Join([]string{
+		"Keyboard & Mouse Shortcuts",
+		"",
+		"Global:",
+		"  Ctrl+P       Open command palette (filter, switch view/main/model, toggle mouse)",
+		"  Tab          Switch to next section",
+		"  Ctrl+C/D     Quit workbench",
+		"",
+		"Navigation & Details:",
+		"  ↑ / ↓        Move selection or scroll detail / diff",
+		"  Enter        Open selected item or shell",
+		"  q            Close detail / back",
+		"  a / y / n    Approve plan or accept delivery confirmation",
+		"",
+		"Composer:",
+		"  Enter        Send main discussion message / save issue note",
+		"  Ctrl+S       Deliver issue note to active agent",
+		"  Ctrl+J       Insert newline",
+		"  Ctrl+G       Leave composer to browse",
+		"",
+		"Mouse (disable with BEAN_NO_MOUSE=1 or Ctrl+P):",
+		"  Left click   Switch tab, select sidebar item, or open list row",
+		"  Wheel ↑ / ↓  Scroll detail, diff, discussion, or list",
+	}, "\n")
+}
+
+func deskTabHit(a deskAppearance, page, width, col int) (int, bool) {
+	if col < 1 {
+		return 0, false
+	}
+	inbox := "Inbox"
+	if a.pending != 0 {
+		inbox = fmt.Sprintf("Inbox (%d)", a.pending)
+	}
+	matchLabels := func(labels []string, sep string) (int, bool) {
+		labels[3] = inbox
+		pos := 1
+		sepWidth := len(sep)
+		for i, label := range labels {
+			text := label
+			if i == page {
+				text = "[" + text + "]"
+			}
+			_, cells := fitDeskLine(text, width)
+			if col >= pos && col < pos+cells {
+				return i, true
+			}
+			pos += cells + sepWidth
+		}
+		return 0, false
+	}
+	wideLabels := append([]string(nil), sections...)
+	wideLabels[3] = inbox
+	wideLabels[page] = "[" + wideLabels[page] + "]"
+	wide := strings.Join(wideLabels, "  ")
+	if fit, _ := fitDeskLine(wide, width-1); fit == wide {
+		return matchLabels(append([]string(nil), sections...), "  ")
+	}
+	shortBase := []string{"Chat", "Issues", "Agt", "Inbox", "Know", "Term"}
+	shortLabels := append([]string(nil), shortBase...)
+	shortLabels[3] = inbox
+	shortLabels[page] = "[" + shortLabels[page] + "]"
+	short := strings.Join(shortLabels, " ")
+	if fit, _ := fitDeskLine(short, width-1); fit == short {
+		return matchLabels(shortBase, " ")
+	}
+	if page != inboxPage {
+		_, activeCells := fitDeskLine("["+sections[page]+"]", width)
+		_, inboxCells := fitDeskLine(inbox, width)
+		if col >= 1 && col <= activeCells {
+			return page, true
+		}
+		if col >= activeCells+3 && col < activeCells+3+inboxCells {
+			return inboxPage, true
+		}
+	}
+	return 0, false
+}
+
+func deskListClickIndex(clickRow, selected, total, height, replyLines int) (int, bool) {
+	if total <= 0 {
+		return 0, false
+	}
+	size := max(1, max(8, height)-5-replyLines)
+	rowOffset := clickRow - 4
+	if rowOffset < 0 || rowOffset >= size {
+		return 0, false
+	}
+	start := max(0, selected-size+1)
+	idx := start + rowOffset
+	if idx < 0 || idx >= total {
+		return 0, false
+	}
+	return idx, true
+}
+
+func deskSidebarHit(issues []Issue, active *Issue, height, clickRow int) (targetPage int, issueNumber int, openMenu bool, ok bool) {
+	if clickRow < 2 {
+		return 0, 0, false, false
+	}
+	if clickRow == 2 {
+		return 0, 0, false, true
+	}
+	rowIdx := 3
+	if active != nil {
+		if clickRow == rowIdx {
+			return 1, active.Number, false, true
+		}
+		rowIdx++
+	}
+	for index := len(issues) - 1; index >= 0 && rowIdx-1 < height-2; index-- {
+		issue := &issues[index]
+		if active == nil || issue.Number != active.Number {
+			if clickRow == rowIdx {
+				return 1, issue.Number, false, true
+			}
+			rowIdx++
+		}
+	}
+	if clickRow == rowIdx {
+		return inboxPage, 0, false, true
+	}
+	if clickRow == rowIdx+1 {
+		return 0, 0, true, true
+	}
+	return 0, 0, false, false
 }
 
 const discussionReplyPendingNotice = "Wait for the current reply before sending."
+const nothingNeedsAttentionNotice = "Nothing needs attention"
+
+type deskReturnState struct {
+	page          int
+	selected      int
+	offset        int
+	selectedIssue int
+	discussion    *issueDiscussionView
+	hadComposer   bool
+	composerIssue int
+}
+
+func attentionPriority(item row) int {
+	switch {
+	case item.status == "needs_check" || item.status == "blocked":
+		return 0
+	case item.reviewPlan != nil:
+		return 1
+	case item.acceptDelivery != nil:
+		return 2
+	default:
+		return 3
+	}
+}
+
+func selectNextAttention(pending []row) (row, int, bool) {
+	if len(pending) == 0 {
+		return row{}, -1, false
+	}
+	bestIdx := 0
+	bestPrio := attentionPriority(pending[0])
+	for i := 1; i < len(pending); i++ {
+		if p := attentionPriority(pending[i]); p < bestPrio {
+			bestIdx, bestPrio = i, p
+		}
+	}
+	return pending[bestIdx], bestIdx, true
+}
 
 type row struct {
 	label, detail    string
@@ -69,6 +328,26 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 	defer func() { result = errors.Join(result, term.Restore(fd, mode)) }()
 	fmt.Fprint(out, "\x1b[?1049h\x1b[?2004h")
 	defer fmt.Fprint(out, "\x1b[?2004l\x1b[?1049l")
+	mouseEnabled := os.Getenv("BEAN_NO_MOUSE") != "1"
+	if mouseEnabled {
+		fmt.Fprint(out, deskMouseEnable)
+	}
+	defer func() {
+		if mouseEnabled {
+			fmt.Fprint(out, deskMouseDisable)
+		}
+	}()
+	setMouse := func(on bool) {
+		if on == mouseEnabled {
+			return
+		}
+		mouseEnabled = on
+		if mouseEnabled {
+			fmt.Fprint(out, deskMouseEnable)
+		} else {
+			fmt.Fprint(out, deskMouseDisable)
+		}
+	}
 	ticks := time.NewTicker(500 * time.Millisecond)
 	defer ticks.Stop()
 	replyTicks := time.NewTicker(125 * time.Millisecond)
@@ -107,8 +386,18 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 	page, selected, offset := 0, 0, 0
 	var selectedIssue int
 	menuSelection, menuNotice := -1, ""
+	menuFilter := ""
+	menuModelAgent := ""
+	var menuModelEntries []deskMenuEntry
 	menuWide := false
 	conversationsHidden := false
+	closeMenu := func() {
+		menuSelection = -1
+		menuFilter = ""
+		menuNotice = ""
+		menuModelAgent = ""
+		menuModelEntries = nil
+	}
 	var display deskRenderer
 	var mainHistory discussionHistoryView
 	requireConfirmationReview := func() {
@@ -120,7 +409,9 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 	appearance := deskAppearance{color: os.Getenv("NO_COLOR") == ""}
 	var mainNotice string
 	var state State
+	var pendingItems []row
 	var inboxItems []row
+	var attentionReturn *deskReturnState
 	refreshState := true
 	openComposer := func(number int) {
 		var err error
@@ -165,7 +456,9 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 			if readErr == nil {
 				state = latest
 				pending, history := s.inboxEntries(state)
+				pendingItems = pending
 				appearance.pending = len(pending)
+				appearance.rollup = computeDeskRollup(state, pending)
 				inboxItems = append(pending, history...)
 			} else if composer == nil || composer.issue == 0 {
 				return readErr
@@ -221,27 +514,36 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 		var confirmationAction rune
 		var applyConfirmKey rune
 		if menuSelection >= 0 {
-			menu = deskMenu
-			if menuWide {
-				label := "Hide conversations"
-				if conversationsHidden {
-					label = "Show conversations"
-				}
-				menu = append(menu, deskMenuEntry{label: label, page: deskToggleConversations})
+			var allMenu []deskMenuEntry
+			heading := "Go to / Command"
+			if menuModelAgent != "" {
+				allMenu = menuModelEntries
+				heading = fmt.Sprintf("Select model for %s", menuModelAgent)
+			} else {
+				allMenu = buildDeskMenuEntries(state, menuWide, conversationsHidden, mouseEnabled)
+			}
+			menu = filterDeskMenuEntries(allMenu, menuFilter)
+			if menuFilter != "" {
+				heading += "  ·  Filter: " + menuFilter
+			}
+			if len(menu) == 0 {
+				menuSelection = 0
+			} else if menuSelection >= len(menu) {
+				menuSelection = len(menu) - 1
 			}
 			items := make([]row, len(menu))
 			for n, option := range menu {
 				items[n].label = option.label
 			}
 			screen = appearance.renderDeskPage(state, issue, items, columns, height, page, menuSelection, 0, deskDetail{}, menuNotice,
-				"Go to", "↑↓ Select  Enter Open  Esc Back", nil)
+				heading, "Type Filter  ↑↓ Select  Enter Run  Esc Back", nil)
 		} else if composer != nil && composer.issue != 0 {
 			opened, _ := state.issue(composer.issue)
 			activeDiscussion = opened
-			screen = composer.renderIssue(opened, contentColumns, height, notice)
+			screen = composer.renderIssue(opened, contentColumns, height, notice, appearance.rollupLine(max(12, contentColumns)))
 		} else if composer != nil {
 			history := mainHistory.recentLines(state.Discussion, max(12, contentColumns)-1, max(8, height))
-			screen = renderDiscussionComposer(composer.draft, state.Config.Main, history, contentColumns, height, notice, reply)
+			screen = renderDiscussionComposer(composer.draft, state.Config.Main, history, contentColumns, height, notice, reply, appearance.rollupLine(max(12, contentColumns)))
 			_, body, _ := strings.Cut(screen, "\n")
 			screen = appearance.tabs(page, max(12, contentColumns)) + "\n" + body
 		} else if confirmation != nil && confirmation.command != "" {
@@ -338,47 +640,333 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 			if event.key.value == '\x10' && (confirmation == nil || confirmation.command == "") && (applyAction == nil || !applyAction.confirming) {
 				if menuSelection < 0 {
 					menuSelection, menuWide = 0, wide
+					menuFilter, menuNotice, menuModelAgent, menuModelEntries = "", "", "", nil
 				} else {
-					menuSelection = -1
+					closeMenu()
 				}
-				menuNotice = ""
 				keys()
 				continue
 			}
-			if menuSelection >= 0 {
-				switch event.key.value {
-				case '\x1b':
-					menuSelection = -1
-				case deskUp:
-					menuSelection = max(0, menuSelection-1)
-				case deskDown:
-					menuSelection = min(len(menu)-1, menuSelection+1)
-				case '\r', '\n':
-					destination := menu[menuSelection].page
-					if destination == deskToggleConversations {
-						conversationsHidden = !conversationsHidden
-						menuSelection = -1
-						break
+			if event.key.value == '\x0e' && menuSelection < 0 && confirmation == nil && (applyAction == nil || !applyAction.confirming) {
+				if latest, readErr := s.read(); readErr == nil {
+					state = latest
+					pending, history := s.inboxEntries(state)
+					pendingItems = pending
+					appearance.pending = len(pending)
+					appearance.rollup = computeDeskRollup(state, pending)
+					inboxItems = append(pending, history...)
+				}
+				target, targetIndex, ok := selectNextAttention(pendingItems)
+				if !ok {
+					notice = nothingNeedsAttentionNotice
+					keys()
+					continue
+				}
+				ret := &deskReturnState{
+					page:          page,
+					selected:      selected,
+					offset:        offset,
+					selectedIssue: selectedIssue,
+					discussion:    discussion,
+				}
+				if composer != nil {
+					ret.hadComposer = true
+					ret.composerIssue = composer.issue
+					if err := closeComposer(); err != nil {
+						notice = err.Error()
+						keys()
+						continue
 					}
+				}
+				if attentionReturn == nil {
+					attentionReturn = ret
+				}
+				discussion = nil
+				page, selected, offset, notice = inboxPage, targetIndex, 0, ""
+				detail, confirmation = s.openDeskDetail(target)
+				keys()
+				continue
+			}
+			runMenuEntry := func(entry deskMenuEntry) {
+				switch entry.kind {
+				case menuToggleSidebar:
+					conversationsHidden = !conversationsHidden
+					closeMenu()
+				case menuToggleMouse:
+					setMouse(!mouseEnabled)
+					if mouseEnabled {
+						notice = "Mouse support enabled"
+					} else {
+						notice = "Mouse support disabled"
+					}
+					closeMenu()
+				case menuSwitchMain:
+					if err := s.switchMain(entry.agent); err != nil {
+						menuNotice = err.Error()
+						return
+					}
+					refreshState = true
+					notice = "Main Agent switched to " + entry.agent
+					closeMenu()
+				case menuPickModelAgent:
+					queryCtx, queryCancel := context.WithTimeout(ctx, 10*time.Second)
+					catalog, err := s.models(queryCtx, entry.agent)
+					queryCancel()
+					if err != nil {
+						menuNotice = err.Error()
+						return
+					}
+					models := parseModelCatalog(catalog)
+					if len(models) == 0 {
+						menuNotice = fmt.Sprintf("No selectable models returned for %s", entry.agent)
+						return
+					}
+					menuModelAgent = entry.agent
+					menuModelEntries = make([]deskMenuEntry, 0, len(models)+1)
+					for _, m := range models {
+						menuModelEntries = append(menuModelEntries, deskMenuEntry{
+							label: m,
+							kind:  menuSelectModel,
+							agent: entry.agent,
+							model: m,
+						})
+					}
+					menuModelEntries = append(menuModelEntries, deskMenuEntry{label: "← Back", kind: menuBackToRoot})
+					menuFilter, menuNotice, menuSelection = "", "", 0
+				case menuSelectModel:
+					if err := s.useModel(entry.agent, entry.model); err != nil {
+						menuNotice = err.Error()
+						return
+					}
+					refreshState = true
+					notice = fmt.Sprintf("Model for %s set to %s", entry.agent, entry.model)
+					closeMenu()
+				case menuBackToRoot:
+					menuModelAgent, menuModelEntries, menuFilter, menuNotice, menuSelection = "", nil, "", "", 0
+				case menuShowHelp:
+					if composer != nil {
+						if err := closeComposer(); err != nil {
+							menuNotice = err.Error()
+							return
+						}
+					}
+					discussion, confirmation = nil, nil
+					detail = deskDetail{text: deskHelpText()}
+					offset, notice = 0, ""
+					closeMenu()
+				case menuPage:
+					destination := entry.page
 					if destination == 0 && composer != nil && composer.issue == 0 {
-						menuSelection = -1
-						break
+						closeMenu()
+						return
 					}
 					if composer != nil {
 						if err := closeComposer(); err != nil {
 							menuNotice = err.Error()
-							break
+							return
 						}
 					}
 					selectedIssue = 0
 					if destination == 1 && discussion != nil {
 						selectedIssue = discussion.number
 					}
-					discussion, confirmation, applyAction = nil, nil, nil
+					discussion, confirmation, applyAction, attentionReturn = nil, nil, nil, nil
 					page, selected, offset, detail, notice = destination, 0, 0, deskDetail{}, ""
-					menuSelection = -1
+					closeMenu()
 					if page == 0 {
 						openComposer(0)
+					}
+				}
+			}
+			if menuSelection >= 0 {
+				switch event.key.value {
+				case '\x1b':
+					if menuFilter != "" {
+						menuFilter, menuSelection = "", 0
+					} else if menuModelAgent != "" {
+						menuModelAgent, menuModelEntries, menuNotice, menuSelection = "", nil, "", 0
+					} else {
+						closeMenu()
+					}
+				case deskUp:
+					menuSelection = max(0, menuSelection-1)
+				case deskDown:
+					if len(menu) > 0 {
+						menuSelection = min(len(menu)-1, menuSelection+1)
+					}
+				case '\x08', '\x7f':
+					if menuFilter != "" {
+						_, size := utf8.DecodeLastRuneInString(menuFilter)
+						menuFilter = menuFilter[:len(menuFilter)-size]
+						menuSelection = 0
+					}
+				case '\r', '\n':
+					if len(menu) > 0 && menuSelection < len(menu) {
+						runMenuEntry(menu[menuSelection])
+					}
+				case deskMouse:
+					ev := event.key.mouse
+					if !ev.release {
+						switch ev.button {
+						case 64:
+							menuSelection = max(0, menuSelection-1)
+						case 65:
+							if len(menu) > 0 {
+								menuSelection = min(len(menu)-1, menuSelection+1)
+							}
+						case 0:
+							if idx, ok := deskListClickIndex(ev.row, menuSelection, len(menu), height, 0); ok {
+								menuSelection = idx
+								runMenuEntry(menu[idx])
+							}
+						}
+					}
+				default:
+					if event.key.value > 0 && !unicode.IsControl(event.key.value) {
+						menuFilter += string(event.key.value)
+						menuSelection = 0
+					}
+				}
+				keys()
+				continue
+			}
+			if event.key.value == deskMouse {
+				ev := event.key.mouse
+				if ev.release || (confirmation != nil && confirmation.command != "") || (applyAction != nil && applyAction.confirming) {
+					keys()
+					continue
+				}
+				// Wheel scrolling works across discussion, detail/diff, and list views.
+				if ev.button == 64 || ev.button == 65 {
+					delta := -1
+					if ev.button == 65 {
+						delta = 1
+					}
+					switch {
+					case discussion != nil && composer == nil:
+						discussion.scroll(delta*3, discussionAnchors)
+					case detail != (deskDetail{}) && composer == nil:
+						maxOff := max(0, len(detail.lines(max(12, contentColumns)-1, appearance))-1)
+						offset = max(0, min(maxOff, offset+delta*3))
+					case composer == nil && len(items) > 0:
+						selected = max(0, min(len(items)-1, selected+delta))
+						if page == 1 {
+							selectedIssue = items[selected].issueNumber
+						}
+					}
+					keys()
+					continue
+				}
+				if ev.button == 0 {
+					// Sidebar click (when wide sidebar is visible).
+					if showSidebar && ev.col <= deskSidebarColumns {
+						targetPage, targetIssue, openMenu, ok := deskSidebarHit(state.Issues, activeDiscussion, height, ev.row)
+						if ok {
+							if openMenu {
+								menuSelection, menuWide = 0, wide
+								menuFilter, menuNotice, menuModelAgent, menuModelEntries = "", "", "", nil
+							} else if targetIssue != 0 {
+								if composer != nil {
+									if err := closeComposer(); err != nil {
+										notice = err.Error()
+										keys()
+										continue
+									}
+								}
+								selectedIssue = 0
+								discussion = issueViews[targetIssue]
+								if discussion == nil {
+									discussion = &issueDiscussionView{number: targetIssue}
+									issueViews[targetIssue] = discussion
+								}
+								discussion.plan = false
+								confirmation, detail, offset = nil, deskDetail{}, 0
+								page = 1
+								openComposer(targetIssue)
+							} else {
+								if targetPage == 0 && composer != nil && composer.issue == 0 {
+									keys()
+									continue
+								}
+								if composer != nil {
+									if err := closeComposer(); err != nil {
+										notice = err.Error()
+										keys()
+										continue
+									}
+								}
+								discussion, confirmation = nil, nil
+								selectedIssue = 0
+								page, selected, offset, detail, notice = targetPage, 0, 0, deskDetail{}, ""
+								if page == 0 {
+									openComposer(0)
+								}
+							}
+						}
+						keys()
+						continue
+					}
+					contentX := ev.col
+					if showSidebar {
+						if ev.col <= deskSidebarSpace {
+							keys()
+							continue
+						}
+						contentX = ev.col - deskSidebarSpace
+					}
+					// Tab bar click: row 1 in main composer, row 2 in non-composer views.
+					tabRow := 2
+					if composer != nil && composer.issue == 0 {
+						tabRow = 1
+					}
+					if (composer == nil || composer.issue == 0) && ev.row == tabRow {
+						if targetPage, ok := deskTabHit(appearance, page, max(12, contentColumns), contentX); ok {
+							if targetPage == 0 && composer != nil && composer.issue == 0 {
+								keys()
+								continue
+							}
+							if composer != nil {
+								if err := closeComposer(); err != nil {
+									notice = err.Error()
+									keys()
+									continue
+								}
+							}
+							discussion, confirmation = nil, nil
+							selectedIssue = 0
+							page, selected, offset, detail, notice = targetPage, 0, 0, deskDetail{}, ""
+							if page == 0 {
+								openComposer(0)
+							}
+						}
+						keys()
+						continue
+					}
+					// List item click on regular browse pages.
+					if composer == nil && detail == (deskDetail{}) && discussion == nil && len(items) > 0 {
+						if idx, ok := deskListClickIndex(ev.row, selected, len(items), height, len(reply)); ok {
+							selected = idx
+							if page == 1 {
+								selectedIssue = items[selected].issueNumber
+							}
+							switch {
+							case page == 0 && selected == 0:
+								openComposer(0)
+							case items[selected].issueNumber != 0:
+								number := items[selected].issueNumber
+								selectedIssue = 0
+								discussion = issueViews[number]
+								if discussion == nil {
+									discussion = &issueDiscussionView{number: number}
+									issueViews[number] = discussion
+								}
+								discussion.plan = false
+								openComposer(number)
+							case page != 5:
+								detail, confirmation = s.openDeskDetail(items[selected])
+								offset, notice = 0, ""
+							}
+						}
 					}
 				}
 				keys()
@@ -499,6 +1087,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 							applyAction = &deskApplyAction{issue: confirmation.issue, digest: confirmation.digest}
 						}
 						confirmation = nil
+						attentionReturn = nil
 						refreshState = true
 					}
 				case 'n', 'q', '\x07', '\x1b':
@@ -573,10 +1162,20 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 					return nil
 				}
 				detail, offset, confirmation, applyAction = deskDetail{}, 0, nil, nil
+				if attentionReturn != nil {
+					ret := attentionReturn
+					attentionReturn = nil
+					page, selected, offset, selectedIssue = ret.page, ret.selected, ret.offset, ret.selectedIssue
+					discussion = ret.discussion
+					notice = ""
+					if ret.hadComposer {
+						openComposer(ret.composerIssue)
+					}
+				}
 			case '\t':
 				page, selected, detail, offset = (page+1)%len(sections), 0, deskDetail{}, 0
 				selectedIssue = 0
-				confirmation, applyAction = nil, nil
+				confirmation, applyAction, attentionReturn = nil, nil, nil
 				if page == 0 {
 					openComposer(0)
 				}
@@ -589,6 +1188,9 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 						notice = err.Error()
 						break
 					}
+					if mouseEnabled {
+						fmt.Fprint(out, deskMouseDisable)
+					}
 					fmt.Fprint(out, "\x1b[?2004l")
 					term.Restore(fd, mode)
 					cmd := exec.CommandContext(ctx, "/bin/sh", "-i")
@@ -600,6 +1202,9 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 						return err
 					}
 					fmt.Fprint(out, "\x1b[?2004h")
+					if mouseEnabled {
+						fmt.Fprint(out, deskMouseEnable)
+					}
 					display = deskRenderer{}
 				case len(items) != 0 && detail == (deskDetail{}) && items[selected].issueNumber != 0:
 					number := items[selected].issueNumber
@@ -870,7 +1475,7 @@ func (s Store) deliveryRow(i Issue, task string, attempt int, sha string) row {
 
 func (a deskAppearance) renderDesk(st State, issue *Issue, rows []row, width, height, page, selected, offset int, detail deskDetail, notice string, reply []string) string {
 	return a.renderDeskPage(st, issue, rows, width, height, page, selected, offset, detail, notice,
-		sections[page], "↑↓ Navigate  Enter Open  Tab Switch  q Back", reply)
+		sections[page], "↑↓ Navigate  Enter Open  Ctrl+N Next  Tab Switch  q Back", reply)
 }
 
 func (a deskAppearance) renderDeskPage(st State, issue *Issue, rows []row, width, height, page, selected, offset int, detail deskDetail, notice, heading, footer string, reply []string) string {
@@ -888,7 +1493,11 @@ func (a deskAppearance) renderDeskPageLines(st State, issue *Issue, rows []row, 
 		title += fmt.Sprintf("  ·  #%d %s", issue.Number, issue.Phase)
 	}
 	lines := []string{deskLine(title, width), a.tabs(page, width), deskLine(heading, width)}
-	size := height - 5 - len(reply)
+	noticeRows := 0
+	if notice != "" {
+		noticeRows = 1
+	}
+	size := max(1, height-5-len(reply)-noticeRows)
 	if len(content) != 0 {
 		offset := min(offset, len(content)-1)
 		lines = append(lines, content[offset:min(len(content), offset+size)]...)
@@ -912,7 +1521,7 @@ func (a deskAppearance) renderDeskPageLines(st State, issue *Issue, rows []row, 
 	if notice != "" {
 		lines = append(lines, deskLine(notice, width))
 	}
-	lines = append(lines, deskLine(footer, width))
+	lines = append(lines, a.rollupLine(width), deskLine(footer, width))
 	return strings.Join(lines, "\n")
 }
 

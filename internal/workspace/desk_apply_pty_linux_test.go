@@ -112,11 +112,11 @@ func TestDeskAcceptThenApplyPatchPTY(t *testing.T) {
 
 	cap.waitFor(t, "Talk to codex", 3*time.Second)
 
-	// Open Inbox via Ctrl+P menu (down twice -> Inbox -> Enter).
+	// Open Inbox via Ctrl+P menu (filter "inbox" -> Enter).
 	cap.reset()
 	_, _ = master.Write([]byte{0x10})
 	cap.waitFor(t, "Go to", 3*time.Second)
-	_, _ = master.Write([]byte("\x1b[B\x1b[B\r"))
+	_, _ = master.Write([]byte("inbox\r"))
 	cap.waitFor(t, "Accept delivery", 3*time.Second)
 
 	// Open delivery detail -> unaccepted delivery must NOT apply on 'g'.
