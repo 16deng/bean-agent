@@ -49,6 +49,169 @@ func fixtureProject(request domain.ProjectRegistration) domain.Project {
 		InitialCommit: request.InitialCommit, CreatedBy: "owner", CreatedAt: time.Unix(42, 0).UTC()}
 }
 
+func expectBindingError(t *testing.T, ctx context.Context, dir string, want error) {
+	t.Helper()
+	root, binding, err := ReadRepositoryBinding(ctx, dir)
+	if !errors.Is(err, want) || root != "" || binding != (domain.ProjectBinding{}) {
+		t.Fatalf("expected only %v, got root %q, binding %+v, error %v", want, root, binding, err)
+	}
+}
+
+func TestReadRepositoryBindingUsesTheGitCommonDirectory(t *testing.T) {
+	root := t.TempDir()
+	registrationGit(t, root, "init", "--template=", "-q")
+	initial := registrationCommit(t, root)
+	linked := filepath.Join(t.TempDir(), "associated")
+	registrationGit(t, root, "worktree", "add", "--detach", linked, initial)
+	nested := filepath.Join(linked, "nested")
+	if err := os.Mkdir(nested, 0700); err != nil {
+		t.Fatal(err)
+	}
+	expectBindingError(t, t.Context(), nested, domain.Missing)
+	const address = "127.0.0.1:8389"
+	registry := registrationFixture{post: func(_ context.Context, request domain.ProjectRegistration) (domain.Project, error) {
+		return fixtureProject(request), nil
+	}}
+	registered, err := RegisterRepository(t.Context(), root, "Fixture", address, registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registrationCommit(t, linked)
+	canonical, err := filepath.EvalSymlinks(linked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worktree, binding, err := ReadRepositoryBinding(t.Context(), nested)
+	if err != nil || worktree != canonical || binding.ProjectID != registered.ID || binding.Name != registered.Name ||
+		binding.InitialCommit != initial || binding.ControlAddr != address {
+		t.Fatalf("selected worktree binding: %q %+v (%v)", worktree, binding, err)
+	}
+	alias := filepath.Join(root, "linked-subdir")
+	if err := os.Symlink(nested, alias); err != nil {
+		t.Fatal(err)
+	}
+	// Lexical cleaning would select the main checkout, which has the same binding.
+	if got, other, err := ReadRepositoryBinding(t.Context(), alias+"/.."); err != nil || got != canonical || other != binding {
+		t.Fatalf("linked subdirectory parent: %q %+v (%v)", got, other, err)
+	}
+	path := filepath.Join(root, ".git", BindingFile)
+	if err := os.Rename(path, filepath.Join(root, ".git", bindingScratch)); err != nil {
+		t.Fatal(err)
+	}
+	expectBindingError(t, t.Context(), nested, domain.Missing)
+}
+
+func TestReadRepositoryBindingRejectsWrongDirectory(t *testing.T) {
+	root := t.TempDir()
+	registrationGit(t, root, "init", "--template=", "-q")
+	registrationCommit(t, root)
+	registry := registrationFixture{post: func(_ context.Context, request domain.ProjectRegistration) (domain.Project, error) {
+		return fixtureProject(request), nil
+	}}
+	if _, err := RegisterRepository(t.Context(), root, "Fixture", "127.0.0.1:8389", registry); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(root)
+	t.Setenv("GIT_DIR", filepath.Join(root, ".git"))
+	t.Setenv("GIT_WORK_TREE", root)
+	expectBindingError(t, t.Context(), "", domain.Invalid)
+	other := t.TempDir()
+	expectBindingError(t, t.Context(), other, domain.Invalid)
+	registrationGit(t, other, "init", "--template=", "-q")
+	expectBindingError(t, t.Context(), other, domain.Missing)
+	registrationGit(t, other, "config", "core.worktree", root)
+	expectBindingError(t, t.Context(), other, domain.Invalid)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	expectBindingError(t, ctx, root, context.Canceled)
+}
+
+func TestReadRepositoryBindingRechecksLocalMetadata(t *testing.T) {
+	root := t.TempDir()
+	registrationGit(t, root, "init", "--template=", "-q")
+	initial := registrationCommit(t, root)
+	path := filepath.Join(root, ".git", BindingFile)
+	write := func(binding domain.ProjectBinding) []byte {
+		t.Helper()
+		body, err := json.Marshal(binding)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, body, 0600); err != nil {
+			t.Fatal(err)
+		}
+		return body
+	}
+	valid := domain.ProjectBinding{ProjectID: "other", Name: "Fixture", InitialCommit: initial, ControlAddr: "[::1]:8389"}
+	original := write(valid)
+	if _, binding, err := ReadRepositoryBinding(t.Context(), root); err != nil || binding != valid {
+		t.Fatalf("binding: %+v (%v)", binding, err)
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, original) {
+		t.Fatalf("reading changed the binding: %v", err)
+	}
+	// A shallow checkout may lack the registration commit. The verifier
+	// resolves the approved plan base separately.
+	replaced := valid
+	replaced.ProjectID, replaced.InitialCommit = "another", strings.Repeat("a", len(initial))
+	write(replaced)
+	if _, binding, err := ReadRepositoryBinding(t.Context(), root); err != nil || binding != replaced {
+		t.Fatalf("replacement binding: %+v (%v)", binding, err)
+	}
+	for _, invalidate := range []func(*domain.ProjectBinding){
+		func(b *domain.ProjectBinding) { b.ProjectID = "" },
+		func(b *domain.ProjectBinding) { b.Name = " " },
+		func(b *domain.ProjectBinding) { b.InitialCommit = "HEAD" },
+		func(b *domain.ProjectBinding) { b.ControlAddr = "localhost:0" },
+		func(b *domain.ProjectBinding) { b.ControlAddr = "localhost:65536" },
+	} {
+		bad := valid
+		invalidate(&bad)
+		write(bad)
+		expectBindingError(t, t.Context(), root, domain.BadArtifact)
+	}
+	write(valid)
+	outside := filepath.Join(t.TempDir(), BindingFile)
+	if err := os.Rename(path, outside); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, path); err != nil {
+		t.Fatal(err)
+	}
+	expectBindingError(t, t.Context(), root, domain.BadArtifact)
+}
+
+func TestReadRepositoryBindingRequiresUnambiguousJSON(t *testing.T) {
+	root := t.TempDir()
+	registrationGit(t, root, "init", "--template=", "-q")
+	initial := registrationCommit(t, root)
+	path := filepath.Join(root, ".git", BindingFile)
+	write := func(t *testing.T, fields string) {
+		t.Helper()
+		body := `{"initial_commit":"` + initial + `","control_addr":"localhost:8389",` + fields + `}`
+		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, fields := range map[string]string{
+		"invalid UTF-8":      `"project_id":"p","name":"` + "\xff" + `"`,
+		"unpaired surrogate": `"project_id":"p","name":"\ud800"`,
+		"duplicate ID":       `"project_id":"p","project_id":"q","name":"Fixture"`,
+		"escaped duplicate":  `"project_id":"p","name":"Fixture","n\u0061me":"other"`,
+		"case alias":         `"PROJECT_ID":"p","name":"Fixture"`,
+		"null intent":        `"project_id":"p","name":"Fixture","pending":null`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			write(t, fields)
+			expectBindingError(t, t.Context(), root, domain.BadArtifact)
+		})
+	}
+	write(t, `"name":"\ud83c\udf31","project_id":"p"`)
+	if _, binding, err := ReadRepositoryBinding(t.Context(), root); err != nil || binding.Name != "🌱" {
+		t.Fatalf("valid escaped name: %+v (%v)", binding, err)
+	}
+}
+
 func TestRepositoryRegistrationResendsItsOriginalIntent(t *testing.T) {
 	root := t.TempDir()
 	registrationGit(t, root, "init", "--template=", "--object-format=sha256")
@@ -98,6 +261,7 @@ func TestRepositoryRegistrationResendsItsOriginalIntent(t *testing.T) {
 		pending.Pending.Request != posted[0] || bytes.Contains(staged, []byte("fixture-password")) || bytes.Contains(staged, []byte("fixture-token")) {
 		t.Fatalf("pending binding must retain the request without a completed binding or credential: %v", err)
 	}
+	expectBindingError(t, t.Context(), root, domain.Pending)
 	registrationGit(t, root, "remote", "set-url", "origin", "https://example.invalid/changed.git")
 	if current := registrationCommit(t, root); current == initial {
 		t.Fatal("fixture HEAD did not change before retry")
@@ -125,6 +289,9 @@ func TestRepositoryRegistrationResendsItsOriginalIntent(t *testing.T) {
 	value, err := json.MarshalIndent(want, "", "  ")
 	if content, readErr := os.ReadFile(path); err != nil || readErr != nil || !bytes.Equal(content, append(value, '\n')) {
 		t.Fatalf("expected the original completed binding format: %v %v", err, readErr)
+	}
+	if _, binding, err := ReadRepositoryBinding(t.Context(), root); err != nil || binding != want {
+		t.Fatalf("resumed SHA-256 binding: %+v (%v)", binding, err)
 	}
 }
 

@@ -30,7 +30,7 @@ class Project:
         (self.bin / "git").symlink_to(shutil.which("git"))
         for kind in agents:
             self.fake_agent(self.bin / kind)
-        self.git("init", "-q")
+        self.git("init", "--template=", "-q")
         for name, text in files.items():
             (self.repo / name).write_text(text)
         if commit:
@@ -42,7 +42,14 @@ class Project:
         path.chmod(0o700)
 
     def git(self, *args):
-        return subprocess.check_output(["git", *args], cwd=self.repo, env=self.env, timeout=5)
+        # Keep fixture commands synchronous and independent of host Git settings.
+        env = {**self.env, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+               "GIT_NO_REPLACE_OBJECTS": "1", "GIT_OPTIONAL_LOCKS": "0",
+               "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"}
+        return subprocess.check_output(
+            ["git", "-c", "core.hooksPath=" + os.devnull, "-c", "core.fsmonitor=false",
+             "-c", "maintenance.auto=false", "-c", "gc.auto=0", "-c", "submodule.recurse=false",
+             "-c", "core.quotePath=true", *args], cwd=self.repo, env=env, timeout=5)
 
     def commit(self):
         self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
@@ -64,7 +71,12 @@ class Project:
                 for path in (self.repo / ".git").rglob("*") if path.is_file()}
 
     def assert_uninitialized(self, metadata):
-        assert self.git_metadata() == metadata, "Git metadata changed"
+        current = self.git_metadata()
+        assert current == metadata, (
+            f"Git metadata changed (added={sorted(str(path) for path in current.keys() - metadata.keys())}, "
+            f"removed={sorted(str(path) for path in metadata.keys() - current.keys())}, "
+            f"changed={sorted(str(path) for path in current.keys() & metadata.keys() if current[path] != metadata[path])})"
+        )
         assert not list(self.home.iterdir()) and not self.calls.exists()
 
     def verify_config(self, lead, reviewer, context, checks):
