@@ -231,7 +231,7 @@ def run(binary, root, columns, color):
             second_leave()
         send(b"q\x1b[B\r")
         expect("+replacement patch")
-        expect("Tab Switch", absent=("a Accept",))
+        expect("g Apply to worktree", absent=("a Accept",))
         send("ay")
         leave()
     assert b"\x1b]0;patch-title" not in transcript and b"\x1b[35m" not in transcript

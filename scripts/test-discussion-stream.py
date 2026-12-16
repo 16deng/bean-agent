@@ -166,7 +166,7 @@ def run(binary, root, columns):
                hidden=("Command running", "首段e"))
         send(b"\x07")
         expect("#1 Issue discussion", absent=("Command running", "首段e"))
-        expect("\x1b[7;36H", visible=("#1 Issue discussion", "i Write"), hidden=("Command running", "首段e"))
+        expect("\x1b[8;36H", visible=("#1 Issue discussion", "i Write"), hidden=("Command running", "首段e"))
         send("i")
         expect("#1 Issue message", absent=("Command running", "首段e"))
         send("任务内追加")

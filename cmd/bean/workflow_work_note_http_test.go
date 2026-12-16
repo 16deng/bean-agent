@@ -3,13 +3,17 @@
 package main
 
 import (
+	"bytes"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -221,6 +225,50 @@ func TestRD03AcceptedWorkflowWorkNoteHTTP(t *testing.T) {
 	read(next)
 	read(next)
 	noNote(next, otherID, got.DeliveryID, got.DeliveryDigest, domain.Missing)
+
+	// The terminal command writes the exact body bytes and rejects invalid selectors locally.
+	prog, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cli := exec.CommandContext(ctx, prog, "work-note", "accepted", projectID, got.DeliveryID, got.DeliveryDigest)
+	cli.Env = []string{"BEAN_TEST_CLI=1", "BEAN_ADDR=" + addr, "BEAN_TOKEN=" + newToken}
+	cliOut, err := cli.Output()
+	if err != nil || string(cliOut) != content {
+		t.Fatalf("accepted work-note CLI: %q (%v), want %q", cliOut, err, content)
+	}
+	for _, args := range [][]string{
+		{"accepted", projectID, got.DeliveryID, strings.Repeat("f", 63)},
+		{"accepted", projectID, got.DeliveryID, ""},
+		{"accepted", "../" + projectID, got.DeliveryID, got.DeliveryDigest},
+	} {
+		var sink bytes.Buffer
+		if err := workNotes(ctx, next, args, nil, &sink); !errors.Is(err, domain.Invalid) || sink.Len() != 0 {
+			t.Fatalf("invalid CLI selector %q: %q (%v), want Invalid and empty output", args, sink.String(), err)
+		}
+	}
+	var missingOut bytes.Buffer
+	if err := workNotes(ctx, next, []string{"accepted", projectID, got.DeliveryID, strings.Repeat("f", 64)}, nil, &missingOut); !errors.Is(err, domain.Missing) || missingOut.Len() != 0 {
+		t.Fatalf("unknown delivery digest: %q (%v), want Missing and empty output", missingOut.String(), err)
+	}
+
+	// The MCP tool reads the same exact version for the current main only.
+	mcpArgs := `{"project_id":"` + projectID + `","delivery_id":"` + got.DeliveryID + `","delivery_digest":"` + got.DeliveryDigest + `"}`
+	mcpReplies := runMCP(t, addr, newToken, mcpInitialize, workflowWorkNoteFrame(mcpArgs))
+	if len(mcpReplies) != 2 {
+		t.Fatalf("unexpected MCP reply frames: %+v", mcpReplies)
+	}
+	mcpGot := mcpReplies[1].check(t, "")
+	rawWant, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var expected map[string]any
+	if err := json.Unmarshal(rawWant, &expected); err != nil || !reflect.DeepEqual(mcpGot, expected) {
+		t.Fatalf("MCP accepted work note: %+v, want %+v (%v)", mcpGot, expected, err)
+	}
+	runMCP(t, addr, f.main, mcpInitialize, workflowWorkNoteFrame(mcpArgs))[1].check(t, "unauthenticated")
+
 	if after := snapshot(); after != before {
 		t.Fatal("lookup changed workflow, note or sharing state")
 	}

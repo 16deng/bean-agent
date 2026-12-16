@@ -39,6 +39,10 @@
 
 回执包含 `project_id`、`revision`、`digest`，状态为 `draft`。控制端按当前凭据授权；本地客户端应注入 main 凭据。起草不会审批、建立待办或启动 Run。owner 须通过可信入口单独核对并审批准确版本和摘要。若回执丢失，起草没有自动重试保证，请先核对该项目的现有方案，不盲目重发。
 
+### 读取已签收交付的工作记录
+
+`bean_get_accepted_work_note` 按 `project_id`、`delivery_id` 和 `delivery_digest` 读取 owner 已签收交付中的原始工作记录。三个选择器必须与完成回执一致，缺少摘要或只给交付编号都不会回退到最新版。仅 owner 或当前 main 凭据可读，其他凭据由控制端拒绝。它只返回 `project_id`、`delivery_id`、`delivery_digest`、`run_id`、`note_id`、`body` 和 `body_sha256`，不签收、不应用补丁、不发布或导入笔记；返回的工作记录也不是获批的项目知识版本。终端入口见 [工作记录读取](v2-accepted-work-note-read.md)。
+
 ### 原有工具
 
 - `bean_delegate` 用获批计划的 `revision`、`sha256` 及本次调用的 `key` 创建 Run。丢失回复时，用相同的键和参数重试。返回的 `run_id` 可用于读取交付。

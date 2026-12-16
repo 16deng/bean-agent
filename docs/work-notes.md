@@ -16,3 +16,5 @@ bean work-note open ISSUE NOTE_ID SHA256
 ```
 
 The record stays attached to its original attempt after restart or main-session handoff. The owner can publish edited Markdown in the project library with one or more exact work records as its sources. [Publish a note from a work record](project-markdown.md#publish-a-note-from-a-work-record)
+
+For an owner-accepted V2 workflow delivery, read the exact work note with `bean work-note accepted PROJECT DELIVERY SHA256`. It writes the checked body bytes to stdout and does not accept, publish, or import a note. [Accepted work-note read](v2-accepted-work-note-read.md)
