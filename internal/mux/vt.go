@@ -15,21 +15,38 @@ type cell struct {
 }
 
 // maxScrollbackLines bounds the per-session history kept for the main screen.
-const maxScrollbackLines = 2000
+const (
+	maxScrollbackLines  = 2000
+	historyCompactBatch = 512
+)
 
 type vtGrid struct {
-	rows       int
-	cols       int
-	cells      [][]cell
-	history    [][]cell // lines scrolled off the main screen's top, oldest first
-	scrollback bool     // only the main screen records scrollback history
-	row        int
-	col        int
-	savedR     int
-	savedC     int
-	top        int
-	bottom     int
-	wrap       bool
+	rows         int
+	cols         int
+	cells        [][]cell
+	history      [][]cell // lines scrolled off the main screen's top, oldest first
+	historyStart int      // index of the oldest retained line in history
+	scrollback   bool     // only the main screen records scrollback history
+	row          int
+	col          int
+	savedR       int
+	savedC       int
+	top          int
+	bottom       int
+	wrap         bool
+}
+
+func (g *vtGrid) historyLen() int {
+	return len(g.history) - g.historyStart
+}
+
+func (g *vtGrid) historyRow(i int) []cell {
+	return g.history[g.historyStart+i]
+}
+
+func (g *vtGrid) clearHistory() {
+	g.history = nil
+	g.historyStart = 0
 }
 
 func newVTGrid(rows, cols int) *vtGrid {
@@ -87,8 +104,14 @@ func (g *vtGrid) scrollUp(n int) int {
 		for r := 0; r < recorded; r++ {
 			g.history = append(g.history, g.cells[r])
 		}
-		if drop := len(g.history) - maxScrollbackLines; drop > 0 {
-			g.history = append([][]cell(nil), g.history[drop:]...)
+		// Advance a head index instead of copying the whole ring on every
+		// scrolled line, then compact in batches to bound retained memory.
+		if g.historyLen() > maxScrollbackLines {
+			g.historyStart += g.historyLen() - maxScrollbackLines
+		}
+		if g.historyStart >= historyCompactBatch {
+			g.history = append([][]cell(nil), g.history[g.historyStart:]...)
+			g.historyStart = 0
 		}
 	}
 	if n >= height {
@@ -252,7 +275,7 @@ func (v *VT) snapshotLocked(useView bool) VTSnapshot {
 	scrollback := 0
 	offset := 0
 	if g == v.main {
-		scrollback = len(g.history)
+		scrollback = g.historyLen()
 		if useView {
 			offset = clampInt(v.viewOffset, 0, scrollback)
 		}
@@ -270,7 +293,7 @@ func (v *VT) snapshotLocked(useView bool) VTSnapshot {
 			idx := top + r
 			switch {
 			case idx < scrollback:
-				lines[r] = renderRowCells(g.history[idx], g.cols)
+				lines[r] = renderRowCells(g.historyRow(idx), g.cols)
 			case idx < total:
 				lines[r] = renderRowCells(g.cells[idx-scrollback], g.cols)
 			default:
@@ -302,7 +325,7 @@ func (v *VT) ScrollbackLen() int {
 	if v.active != v.main {
 		return 0
 	}
-	return len(v.main.history)
+	return v.main.historyLen()
 }
 
 // ScrollOffset returns the current number of lines scrolled up from live output.
@@ -312,7 +335,7 @@ func (v *VT) ScrollOffset() int {
 	if v.active != v.main {
 		return 0
 	}
-	return clampInt(v.viewOffset, 0, len(v.main.history))
+	return clampInt(v.viewOffset, 0, v.main.historyLen())
 }
 
 // InAltScreen reports whether the alternate screen buffer is active.
@@ -331,7 +354,7 @@ func (v *VT) ScrollBy(delta int) int {
 		v.viewOffset = 0
 		return 0
 	}
-	v.viewOffset = clampInt(v.viewOffset+delta, 0, len(v.main.history))
+	v.viewOffset = clampInt(v.viewOffset+delta, 0, v.main.historyLen())
 	return v.viewOffset
 }
 
@@ -343,7 +366,7 @@ func (v *VT) ScrollToTop() int {
 		v.viewOffset = 0
 		return 0
 	}
-	v.viewOffset = len(v.main.history)
+	v.viewOffset = v.main.historyLen()
 	return v.viewOffset
 }
 
@@ -359,7 +382,7 @@ func (v *VT) ScrollToBottom() {
 func (v *VT) scrollActiveUp(n int) {
 	appended := v.active.scrollUp(n)
 	if appended > 0 && v.active == v.main && v.viewOffset > 0 {
-		v.viewOffset = min(len(v.main.history), v.viewOffset+appended)
+		v.viewOffset = min(v.main.historyLen(), v.viewOffset+appended)
 	}
 }
 
@@ -714,7 +737,7 @@ func (v *VT) eraseDisplay(mode int) {
 			g.cells[r] = makeBlankRow(g.cols)
 		}
 		if g.scrollback {
-			g.history = nil
+			g.clearHistory()
 			v.viewOffset = 0
 		}
 	}
