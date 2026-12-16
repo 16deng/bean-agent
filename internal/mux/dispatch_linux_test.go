@@ -125,7 +125,7 @@ func TestMuxTUIDispatchConfirmLaunchesWorktreeWorker(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- Command([]string{"--dir", repo, "--main", mainScript}, slave, slave, os.Stderr)
+		done <- Command([]string{"--foreground", "--dir", repo, "--main", mainScript}, slave, slave, os.Stderr)
 	}()
 
 	outputCh := make(chan string, 1)
@@ -181,7 +181,9 @@ func TestMuxTUIDispatchConfirmLaunchesWorktreeWorker(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	_, _ = master.Write([]byte("echo WORKER_WT_OK=$BEAN_TASK_ID\n"))
 	time.Sleep(150 * time.Millisecond)
-	_, _ = master.Write([]byte{0x11}) // Ctrl+Q -> quit
+	_, _ = master.Write([]byte{0x11}) // Ctrl+Q arms quit confirmation
+	time.Sleep(80 * time.Millisecond)
+	_, _ = master.Write([]byte{0x11}) // second Ctrl+Q confirms quit
 
 	select {
 	case err := <-done:

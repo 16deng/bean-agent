@@ -99,7 +99,7 @@ func TestMuxTUICommentAndAcceptAdvancesDownstreamTask(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- Command([]string{"--dir", repo, "--main", mainScript}, slave, slave, os.Stderr)
+		done <- Command([]string{"--foreground", "--dir", repo, "--main", mainScript}, slave, slave, os.Stderr)
 	}()
 
 	outputCh := make(chan string, 1)
@@ -174,7 +174,9 @@ func TestMuxTUICommentAndAcceptAdvancesDownstreamTask(t *testing.T) {
 	// Focus is now on newly launched downstream worker "tests"; verify api.txt exists there!
 	_, _ = master.Write([]byte("echo NEXT_HAS=$(cat api.txt)\n"))
 	time.Sleep(180 * time.Millisecond)
-	_, _ = master.Write([]byte{0x11}) // Ctrl+Q -> quit
+	_, _ = master.Write([]byte{0x11}) // Ctrl+Q arms quit confirmation
+	time.Sleep(80 * time.Millisecond)
+	_, _ = master.Write([]byte{0x11}) // second Ctrl+Q confirms quit
 
 	select {
 	case err := <-done:

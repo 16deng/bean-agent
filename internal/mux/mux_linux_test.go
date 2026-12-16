@@ -97,7 +97,7 @@ func checkMuxTerminalWithoutLocalDispatch(t *testing.T, binding, projectID, stat
 
 	done := make(chan error, 1)
 	go func() {
-		done <- Command([]string{"--dir", repo, "--main", "/bin/sh", "--worker", "api:/bin/sh"}, slave, slave, os.Stderr)
+		done <- Command([]string{"--foreground", "--dir", repo, "--main", "/bin/sh", "--worker", "api:/bin/sh"}, slave, slave, os.Stderr)
 	}()
 
 	outputCh := make(chan string, 1)
@@ -126,7 +126,14 @@ func checkMuxTerminalWithoutLocalDispatch(t *testing.T, binding, projectID, stat
 	time.Sleep(80 * time.Millisecond)
 	_, _ = master.Write([]byte("\r")) // focus worker terminal
 	time.Sleep(80 * time.Millisecond)
-	_, _ = master.Write([]byte{0x11}) // Ctrl+Q -> quit
+	_, _ = master.Write([]byte{0x11}) // Ctrl+Q arms quit confirmation
+	time.Sleep(150 * time.Millisecond)
+	select {
+	case err := <-done:
+		t.Fatalf("single Ctrl+Q must not quit foreground mux: %v", err)
+	default:
+	}
+	_, _ = master.Write([]byte{0x11}) // second consecutive Ctrl+Q confirms quit
 
 	select {
 	case err := <-done:
