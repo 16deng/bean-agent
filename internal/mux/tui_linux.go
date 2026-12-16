@@ -81,6 +81,8 @@ func CommandWithControl(args []string, input *os.File, output, diagnostics io.Wr
 	var planRevision int
 	var deliveryID string
 	var accept bool
+	var foreground bool
+	var sessionName string
 	// A missing value must not consume the operator's --accept flag.
 	missingValue := func(i int) bool {
 		return i+1 >= len(args) || args[i+1] == "" || args[i+1] == "--accept"
@@ -88,9 +90,24 @@ func CommandWithControl(args []string, input *os.File, output, diagnostics io.Wr
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "-h", "--help":
-			fmt.Fprintln(output, "usage: bean mux [--dir PATH] [--harnesses FILE] [--main HARNESS|COMMAND] [--worker NAME:HARNESS|COMMAND]... | daemon [--name NAME] ... | attach [NAME] | ls | stop NAME | harnesses [--harnesses FILE] | [--dir PATH] --plan-revision REV [--delivery-id ID [--accept]] | skill | dispatch | comment")
+			fmt.Fprintln(output, "usage: bean mux [--dir PATH] [--name NAME] [--harnesses FILE] [--main HARNESS|COMMAND] [--worker NAME:HARNESS|COMMAND]... [--foreground] | daemon [--name NAME] ... | attach [NAME] | ls | stop NAME | harnesses [--harnesses FILE] | [--dir PATH] --plan-revision REV [--delivery-id ID [--accept]] | skill | dispatch | comment")
+			fmt.Fprintln(output, "By default bean mux attaches to the project's persistent background daemon, starting one when needed; closing the terminal or pressing Ctrl+Q detaches without stopping sessions. Use --foreground for the old single-terminal mode (Ctrl+Q then asks for confirmation) and `bean mux stop NAME` to stop a daemon.")
 			fmt.Fprintln(output, "Delivery view is read-only by default. --accept prompts for confirmation in the same terminal.")
 			return nil
+		case "--foreground":
+			if foreground {
+				return errors.New("--foreground may be specified only once")
+			}
+			foreground = true
+		case "--name":
+			if missingValue(i) || sessionName != "" || strings.TrimSpace(args[i+1]) == "" {
+				return errors.New("--name requires one session name")
+			}
+			i++
+			sessionName = args[i]
+			if err := ValidDaemonName(sessionName); err != nil {
+				return err
+			}
 		case "--dir":
 			if missingValue(i) || dirOverride != "" {
 				return errors.New("--dir requires one directory path")
@@ -150,6 +167,9 @@ func CommandWithControl(args []string, input *os.File, output, diagnostics io.Wr
 	if deliveryID != "" && planRevision == 0 {
 		return errors.New("--delivery-id requires --plan-revision")
 	}
+	if foreground && sessionName != "" {
+		return errors.New("--name cannot be combined with --foreground")
+	}
 
 	dir := dirOverride
 	if dir == "" {
@@ -160,13 +180,36 @@ func CommandWithControl(args []string, input *os.File, output, diagnostics io.Wr
 		}
 	}
 	if planRevision != 0 {
-		if mainCmd != "" || len(rawWorkers) != 0 || harnessesPath != "" {
-			return errors.New("--plan-revision cannot be combined with --main, --worker, or --harnesses")
+		if mainCmd != "" || len(rawWorkers) != 0 || harnessesPath != "" || foreground || sessionName != "" {
+			return errors.New("--plan-revision cannot be combined with --main, --worker, --harnesses, --foreground, or --name")
 		}
 		if accept {
 			return runWorkflowAcceptance(context.Background(), dir, planRevision, deliveryID, input, output, workflowClient)
 		}
 		return showWorkflow(context.Background(), dir, planRevision, deliveryID, output, workflowClient)
+	}
+
+	outFile, ok := output.(*os.File)
+	if input == nil || !ok || !term.IsTerminal(int(input.Fd())) || !term.IsTerminal(int(outFile.Fd())) {
+		return errors.New("bean mux requires an interactive terminal")
+	}
+	if !foreground {
+		absDir, err := filepath.Abs(dir)
+		if err != nil {
+			return err
+		}
+		name := sessionName
+		if name == "" {
+			name = sanitizeDaemonName(filepath.Base(absDir))
+		}
+		opts := DaemonOptions{
+			Name:          name,
+			Dir:           absDir,
+			HarnessesPath: harnessesPath,
+			MainCmd:       mainCmd,
+			Workers:       rawWorkers,
+		}
+		return runDefaultAttached(name, absDir, opts, input, outFile)
 	}
 
 	registry, err := LoadHarnessRegistry(harnessesPath)
@@ -182,10 +225,6 @@ func CommandWithControl(args []string, input *os.File, output, diagnostics io.Wr
 		workers = append(workers, workerSpec{name: rw.name, argv: argv, env: env})
 	}
 
-	outFile, ok := output.(*os.File)
-	if input == nil || !ok || !term.IsTerminal(int(input.Fd())) || !term.IsTerminal(int(outFile.Fd())) {
-		return errors.New("bean mux requires an interactive terminal")
-	}
 	projectName := filepath.Base(dir)
 	var projectID string
 	_, binding, bindingErr := project.ReadRepositoryBinding(context.Background(), dir)
@@ -394,6 +433,7 @@ type muxApp struct {
 
 	mu              sync.Mutex
 	detachRequested bool
+	quitArmed       byte // 0, 0x11 (Ctrl+Q), or 'q' when quit confirmation is armed
 	rows            int
 	cols            int
 	sessions        []*Session
@@ -613,10 +653,23 @@ func (a *muxApp) handleInput(data []byte) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.statusMsg = ""
+	wasArmed := a.quitArmed
+	a.quitArmed = 0
 
-	// Global quit: Ctrl+Q (0x11)
+	// Global quit/detach: Ctrl+Q (0x11). In persistent daemon mode this only
+	// detaches the client; foreground mode requires a second consecutive press.
 	if len(data) == 1 && data[0] == 0x11 {
-		return true
+		if a.daemonMode {
+			a.detachRequested = true
+			a.statusMsg = "detaching (background sessions kept running)"
+			return false
+		}
+		if wasArmed == 0x11 {
+			return true
+		}
+		a.quitArmed = 0x11
+		a.statusMsg = fmt.Sprintf("press Ctrl+Q again to quit and close %d session(s) · any other key cancels", len(a.sessions))
+		return false
 	}
 
 	// Global sidebar toggle: Ctrl+G (0x07)
@@ -638,7 +691,7 @@ func (a *muxApp) handleInput(data []byte) bool {
 		return false
 
 	case focusSidebar:
-		return a.handleSidebarInputLocked(data)
+		return a.handleSidebarInputLocked(data, wasArmed)
 
 	case focusNewSession:
 		a.handlePickerInputLocked(data)
@@ -659,11 +712,16 @@ func (a *muxApp) handleInput(data []byte) bool {
 	return false
 }
 
-func (a *muxApp) handleSidebarInputLocked(data []byte) bool {
+func (a *muxApp) handleSidebarInputLocked(data []byte, quitArmed byte) bool {
 	s := string(data)
 	switch s {
 	case "q":
-		return true
+		if quitArmed == 'q' {
+			return true
+		}
+		a.quitArmed = 'q'
+		a.statusMsg = fmt.Sprintf("press q again to quit and close %d session(s) · any other key cancels", len(a.sessions))
+		return false
 	case "D":
 		if a.daemonMode {
 			a.detachRequested = true
@@ -1090,6 +1148,7 @@ func (a *muxApp) renderFrame() string {
 	inspectDiffStat := a.inspectDiffStat
 	inspectPatch := a.inspectPatch
 	statusMsg := a.statusMsg
+	daemonMode := a.daemonMode
 	sessions := append([]*Session(nil), a.sessions...)
 	discovered := append([]DiscoveredCLI(nil), a.discovered...)
 	a.mu.Unlock()
@@ -1128,7 +1187,11 @@ func (a *muxApp) renderFrame() string {
 	case focusInspectTask:
 		focusTag = "INSPECT"
 	}
-	header := fmt.Sprintf(" bean · %s  │  %s  │  [%s]  ^G sidebar · ^Q quit", a.project, activeLabel, focusTag)
+	quitHint := "^Q quit"
+	if daemonMode {
+		quitHint = "^Q detach"
+	}
+	header := fmt.Sprintf(" bean · %s  │  %s  │  [%s]  ^G sidebar · %s", a.project, activeLabel, focusTag, quitHint)
 	if hasPending && focus != focusConfirmPlan {
 		header = fmt.Sprintf(" bean · %s  │  ! PLAN PENDING (%d)  │  ^G then c to confirm", a.project, len(pendingPlan.Tasks))
 	}
@@ -1141,7 +1204,7 @@ func (a *muxApp) renderFrame() string {
 	// Prepare sidebar lines
 	var sidebarLines []string
 	if sidebarW > 0 {
-		sidebarLines = buildSidebar(sidebarW, paneRows, sessions, allTasks, selected, focus, pickerIdx, discovered, a.branch, hasPending)
+		sidebarLines = buildSidebar(sidebarW, paneRows, sessions, allTasks, selected, focus, pickerIdx, discovered, a.branch, hasPending, quitHint)
 	}
 
 	// Render right pane: modal card or active terminal snapshot
@@ -1312,7 +1375,7 @@ func renderInspectTaskLines(rec TaskRuntime, diffStat, patch string, rows, cols 
 	return lines
 }
 
-func buildSidebar(width, height int, sessions []*Session, allTasks []TaskRuntime, selected int, focus focusMode, pickerIdx int, discovered []DiscoveredCLI, branch string, hasPending bool) []string {
+func buildSidebar(width, height int, sessions []*Session, allTasks []TaskRuntime, selected int, focus focusMode, pickerIdx int, discovered []DiscoveredCLI, branch string, hasPending bool, quitHint string) []string {
 	lines := make([]string, 0, height)
 	add := func(styled string) {
 		if len(lines) < height {
@@ -1399,7 +1462,7 @@ func buildSidebar(width, height int, sessions []*Session, allTasks []TaskRuntime
 		if focus == focusSidebar {
 			add("\x1b[36m" + padClipASCII(" i comment · d accept", width) + "\x1b[0m")
 		} else {
-			add("\x1b[90m" + padClipASCII(" ^G sidebar · ^Q quit", width) + "\x1b[0m")
+			add("\x1b[90m" + padClipASCII(" ^G sidebar · "+quitHint, width) + "\x1b[0m")
 		}
 	}
 	if len(lines) < height {
