@@ -209,7 +209,11 @@ func renderDiscussionComposer(d discussionDraft, main string, history []string, 
 	for _, line := range input {
 		screen = append(screen, "> "+line)
 	}
-	screen = append(screen, deskLine("Enter Send  Ctrl+J Newline", width), deskLine("Tab Switch  Ctrl+G Browse  Ctrl+N Next  Ctrl+P Menu", width))
+	footer := "Tab Switch  Ctrl+G Browse  Ctrl+P Menu"
+	if width >= 52 {
+		footer = "Tab Switch  Ctrl+G Browse  Ctrl+N Next  Ctrl+P Menu"
+	}
+	screen = append(screen, deskLine("Enter Send  Ctrl+J Newline", width), deskLine(footer, width))
 	return strings.Join(screen, "\n") + fmt.Sprintf("\x1b[%d;%dH", cursorRow, 3+col)
 }
 

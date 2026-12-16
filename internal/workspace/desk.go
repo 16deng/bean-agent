@@ -1474,7 +1474,7 @@ func (s Store) deliveryRow(i Issue, task string, attempt int, sha string) row {
 }
 
 func (a deskAppearance) renderDesk(st State, issue *Issue, rows []row, width, height, page, selected, offset int, detail deskDetail, notice string, reply []string) string {
-	footer := "↑↓ Navigate  Enter Open  Tab Switch  q Back"
+	footer := "↑↓ Navigate  Enter  Tab Switch  q Back"
 	if width >= 57 {
 		footer = "↑↓ Navigate  Enter Open  Ctrl+N Next  Tab Switch  q Back"
 	}
