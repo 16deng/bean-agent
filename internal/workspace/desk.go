@@ -536,7 +536,7 @@ func (s Store) desk(parent context.Context, input, out *os.File) (result error) 
 				items[n].label = option.label
 			}
 			screen = appearance.renderDeskPage(state, issue, items, columns, height, page, menuSelection, 0, deskDetail{}, menuNotice,
-				heading, "Type Filter  ↑↓ Select  Enter Run  Esc Back", nil)
+				heading, "Filter  ↑↓ Select  Enter Run  Esc Back", nil)
 		} else if composer != nil && composer.issue != 0 {
 			opened, _ := state.issue(composer.issue)
 			activeDiscussion = opened
@@ -1474,8 +1474,12 @@ func (s Store) deliveryRow(i Issue, task string, attempt int, sha string) row {
 }
 
 func (a deskAppearance) renderDesk(st State, issue *Issue, rows []row, width, height, page, selected, offset int, detail deskDetail, notice string, reply []string) string {
+	footer := "↑↓ Navigate  Enter  Tab Switch  q Back"
+	if width >= 57 {
+		footer = "↑↓ Navigate  Enter Open  Ctrl+N Next  Tab Switch  q Back"
+	}
 	return a.renderDeskPage(st, issue, rows, width, height, page, selected, offset, detail, notice,
-		sections[page], "↑↓ Navigate  Enter Open  Ctrl+N Next  Tab Switch  q Back", reply)
+		sections[page], footer, reply)
 }
 
 func (a deskAppearance) renderDeskPage(st State, issue *Issue, rows []row, width, height, page, selected, offset int, detail deskDetail, notice, heading, footer string, reply []string) string {

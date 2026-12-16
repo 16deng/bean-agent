@@ -43,7 +43,7 @@ def check_wide_conversations(frontend, env, repo, state):
         send(b"\x1b[D")
         expect("\x1b[22;33H", visible=("> 甲a\u0308", "> 乙e\u0301"))
 
-        send(b"\x10\x1b[B\x1b[B\x1b[B")
+        send(b"\x10hide")
         expect("› Hide conversations")
         controls["resize"](80, 24)
         expect("› Hide conversations")
@@ -51,7 +51,7 @@ def check_wide_conversations(frontend, env, repo, state):
         expect("\x1b[22;5H", visible=("> 乙e\u0301",), hidden=sidebar)
         controls["resize"](112, 24)
         expect("\x1b[22;5H", visible=("> 乙e\u0301",), hidden=sidebar)
-        send(b"\x10\x1b[B\x1b[B\x1b[B")
+        send(b"\x10show")
         expect("› Show conversations")
         send(b"\r")
         expect("\x1b[22;33H", visible=(*sidebar, "> 乙e\u0301"))
@@ -69,7 +69,7 @@ def check_wide_conversations(frontend, env, repo, state):
         controls["resize"](112, 24)
         expect("\x1b[22;39H", visible=(*sidebar, "> " + second))
 
-        send(b"\x10\x1b[B\x1b[B\r")
+        send(b"\x10inbox\r")
         expect("Review plan  #2")
         expect("q Back", visible=("› Inbox", " │ "))
         send(b"\r")

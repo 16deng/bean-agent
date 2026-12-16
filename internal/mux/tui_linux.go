@@ -66,6 +66,14 @@ func CommandWithControl(args []string, input *os.File, output, diagnostics io.Wr
 			return commentCommand(args[1:], output)
 		case "harnesses":
 			return harnessesCommand(args[1:], output)
+		case "daemon":
+			return daemonCommand(args[1:], output)
+		case "attach":
+			return attachCommand(args[1:], input, output)
+		case "ls":
+			return lsCommand(args[1:], output)
+		case "stop":
+			return stopCommand(args[1:], output)
 		}
 	}
 	var mainCmd, dirOverride, harnessesPath string
@@ -80,7 +88,7 @@ func CommandWithControl(args []string, input *os.File, output, diagnostics io.Wr
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "-h", "--help":
-			fmt.Fprintln(output, "usage: bean mux [--dir PATH] [--harnesses FILE] [--main HARNESS|COMMAND] [--worker NAME:HARNESS|COMMAND]... | [--dir PATH] --plan-revision REV [--delivery-id ID [--accept]] | harnesses [--harnesses FILE] | skill | dispatch | comment")
+			fmt.Fprintln(output, "usage: bean mux [--dir PATH] [--harnesses FILE] [--main HARNESS|COMMAND] [--worker NAME:HARNESS|COMMAND]... | daemon [--name NAME] ... | attach [NAME] | ls | stop NAME | harnesses [--harnesses FILE] | [--dir PATH] --plan-revision REV [--delivery-id ID [--accept]] | skill | dispatch | comment")
 			fmt.Fprintln(output, "Delivery view is read-only by default. --accept prompts for confirmation in the same terminal.")
 			return nil
 		case "--dir":
@@ -253,6 +261,122 @@ func harnessesCommand(args []string, output io.Writer) error {
 	return err
 }
 
+func daemonCommand(args []string, output io.Writer) error {
+	var opts DaemonOptions
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "-h", "--help":
+			_, err := fmt.Fprintln(output, "usage: bean mux daemon [--name NAME] [--dir PATH] [--harnesses FILE] [--main HARNESS|COMMAND] [--worker NAME:HARNESS|COMMAND]...")
+			return err
+		case "--name":
+			if i+1 >= len(args) || strings.TrimSpace(args[i+1]) == "" || opts.Name != "" {
+				return errors.New("--name requires one session name")
+			}
+			i++
+			opts.Name = args[i]
+		case "--dir":
+			if i+1 >= len(args) || strings.TrimSpace(args[i+1]) == "" || opts.Dir != "" {
+				return errors.New("--dir requires one directory path")
+			}
+			i++
+			opts.Dir = args[i]
+		case "--harnesses":
+			if i+1 >= len(args) || strings.TrimSpace(args[i+1]) == "" || opts.HarnessesPath != "" {
+				return errors.New("--harnesses requires one file path")
+			}
+			i++
+			opts.HarnessesPath = args[i]
+		case "--main":
+			if i+1 >= len(args) || strings.TrimSpace(args[i+1]) == "" || opts.MainCmd != "" {
+				return errors.New("--main requires a command")
+			}
+			i++
+			opts.MainCmd = args[i]
+		case "--worker":
+			if i+1 >= len(args) {
+				return errors.New("--worker requires NAME:COMMAND")
+			}
+			i++
+			name, cmdStr, ok := strings.Cut(args[i], ":")
+			if !ok || strings.TrimSpace(name) == "" || strings.TrimSpace(cmdStr) == "" {
+				return errors.New("--worker must be formatted as NAME:COMMAND")
+			}
+			opts.Workers = append(opts.Workers, rawWorkerSpec{name: strings.TrimSpace(name), spec: cmdStr})
+		default:
+			return fmt.Errorf("unknown daemon argument %q", args[i])
+		}
+	}
+	d, err := StartDaemon(opts)
+	if err != nil {
+		return err
+	}
+	info := d.Info()
+	_, _ = fmt.Fprintf(output, "bean mux daemon %q listening (pid=%d, socket=%s)\nAttach from desktop or mobile SSH: bean mux attach %s\n",
+		info.Name, info.PID, info.Socket, info.Name)
+
+	sigCh := make(chan os.Signal, 2)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
+	select {
+	case <-sigCh:
+		d.Close()
+	case <-d.doneCh:
+	}
+	return nil
+}
+
+func attachCommand(args []string, input *os.File, output io.Writer) error {
+	var name string
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "-h", "--help":
+			_, err := fmt.Fprintln(output, "usage: bean mux attach [NAME]")
+			return err
+		default:
+			if strings.HasPrefix(args[i], "-") || name != "" {
+				return fmt.Errorf("unknown attach argument %q", args[i])
+			}
+			name = args[i]
+		}
+	}
+	outFile, ok := output.(*os.File)
+	if !ok {
+		return errors.New("bean mux attach requires an interactive terminal")
+	}
+	return AttachDaemon(name, input, outFile)
+}
+
+func lsCommand(args []string, output io.Writer) error {
+	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
+		_, err := fmt.Fprintln(output, "usage: bean mux ls")
+		return err
+	}
+	if len(args) > 0 {
+		return fmt.Errorf("unknown ls argument %q", args[0])
+	}
+	items, err := ListDaemons()
+	if err != nil {
+		return err
+	}
+	_, err = io.WriteString(output, FormatDaemonList(items))
+	return err
+}
+
+func stopCommand(args []string, output io.Writer) error {
+	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
+		_, err := fmt.Fprintln(output, "usage: bean mux stop NAME")
+		return err
+	}
+	if len(args) != 1 || strings.TrimSpace(args[0]) == "" {
+		return errors.New("usage: bean mux stop NAME")
+	}
+	if err := StopDaemon(args[0]); err != nil {
+		return err
+	}
+	_, err := fmt.Fprintf(output, "stopped bean mux session %q\n", args[0])
+	return err
+}
+
 type muxApp struct {
 	in            *os.File
 	out           *os.File
@@ -264,10 +388,12 @@ type muxApp struct {
 	discovered    []DiscoveredCLI
 	backend       CollabBackend
 	localDispatch bool
+	daemonMode    bool
 	bridge        *BridgeServer
 	closeWG       sync.WaitGroup
 
 	mu              sync.Mutex
+	detachRequested bool
 	rows            int
 	cols            int
 	sessions        []*Session
@@ -538,6 +664,12 @@ func (a *muxApp) handleSidebarInputLocked(data []byte) bool {
 	switch s {
 	case "q":
 		return true
+	case "D":
+		if a.daemonMode {
+			a.detachRequested = true
+			return false
+		}
+		a.statusMsg = "detach is only available in daemon mode (`bean mux daemon`)"
 	case "\r", "\n", "\x1b":
 		a.focus = focusTerminal
 		a.resizeAllLocked()
@@ -938,6 +1070,13 @@ func (a *muxApp) resizeAllLocked() {
 }
 
 func (a *muxApp) render() {
+	if a.out == nil {
+		return
+	}
+	_, _ = io.WriteString(a.out, a.renderFrame())
+}
+
+func (a *muxApp) renderFrame() string {
 	a.mu.Lock()
 	rows, cols := a.rows, a.cols
 	sidebarW, paneRow, paneCol, paneRows, paneCols := a.paneGeometry()
@@ -1057,7 +1196,7 @@ func (a *muxApp) render() {
 		fmt.Fprintf(&b, "\x1b[%d;%dH\x1b[?25h", curR, curC)
 	}
 
-	_, _ = io.WriteString(a.out, b.String())
+	return b.String()
 }
 
 func renderConfirmPlanLines(plan DispatchPlan, selected, rows, cols int) []string {

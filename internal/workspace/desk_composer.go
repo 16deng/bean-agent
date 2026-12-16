@@ -209,7 +209,11 @@ func renderDiscussionComposer(d discussionDraft, main string, history []string, 
 	for _, line := range input {
 		screen = append(screen, "> "+line)
 	}
-	screen = append(screen, deskLine("Enter Send  Ctrl+J Newline", width), deskLine("Tab Switch  Ctrl+G Browse  Ctrl+N Next  Ctrl+P Menu", width))
+	footer := "Tab Switch  Ctrl+G Browse  Ctrl+P Menu"
+	if width >= 52 {
+		footer = "Tab Switch  Ctrl+G Browse  Ctrl+N Next  Ctrl+P Menu"
+	}
+	screen = append(screen, deskLine("Enter Send  Ctrl+J Newline", width), deskLine(footer, width))
 	return strings.Join(screen, "\n") + fmt.Sprintf("\x1b[%d;%dH", cursorRow, 3+col)
 }
 
@@ -240,8 +244,11 @@ func (c *discussionComposer) renderIssue(issue *Issue, width, height int, notice
 	for _, line := range input {
 		screen = append(screen, "> "+line)
 	}
-	screen = append(screen, deskLine("Enter Save  Ctrl+S Send to active Agent", width),
-		deskLine("Ctrl+G Browse  Ctrl+N Next  Ctrl+J Newline", width))
+	footer := "Ctrl+G Browse Ctrl+J Newline Tab Indent"
+	if width >= 55 {
+		footer = "Tab Indent  Ctrl+G Browse  Ctrl+J Newline  Ctrl+N Next"
+	}
+	screen = append(screen, deskLine("Enter Save  Ctrl+S Send to active Agent", width), deskLine(footer, width))
 	return strings.Join(screen, "\n") + fmt.Sprintf("\x1b[%d;%dH", cursorRow, 3+col)
 }
 
