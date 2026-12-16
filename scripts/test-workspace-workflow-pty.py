@@ -59,7 +59,8 @@ def run(binary, agent, sandbox, root, columns, rows):
     ledger = Path(json.loads(initialized)["workspace"]) / "workspace.json"
 
     def go_to(send, page):
-        send(b"\x10" + b"\x1b[B" * page + b"\r")
+        labels = {0: b"main conversation", 1: b"issues", 2: b"inbox"}
+        send(b"\x10" + labels[page] + b"\r")
 
     def confirm_version(expect, verb, digest, width, action="y Confirm  n Cancel"):
         width -= 1
