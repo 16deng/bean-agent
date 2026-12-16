@@ -34,8 +34,8 @@ func runDefaultAttached(name, dir string, opts DaemonOptions, in, out *os.File) 
 	return AttachDaemon(name, in, out)
 }
 
-// daemonLaunchArgs builds the argv (including argv[0]="mux") used to re-exec
-// the current bean binary as a detached daemon.
+// daemonLaunchArgs builds the arguments (leading "mux") used to re-exec the
+// current bean binary as a detached daemon.
 func daemonLaunchArgs(opts DaemonOptions) []string {
 	args := []string{"mux", "daemon", "--name", opts.Name, "--dir", opts.Dir}
 	if strings.TrimSpace(opts.HarnessesPath) != "" {
@@ -77,6 +77,7 @@ func startDetachedDaemon(name, dir string, opts DaemonOptions, sockPath string) 
 	if err != nil {
 		return fmt.Errorf("open mux daemon log %s: %w", logPath, err)
 	}
+	_ = logFile.Chmod(0600)
 	devNull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
 	if err != nil {
 		_ = logFile.Close()

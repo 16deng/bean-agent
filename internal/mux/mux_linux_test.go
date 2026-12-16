@@ -165,6 +165,9 @@ func TestMuxCommandRejectsInvalidArgsAndNonTTY(t *testing.T) {
 		{"missing worker value", []string{"--worker"}, "--worker requires NAME:COMMAND"},
 		{"malformed worker", []string{"--worker", "onlyname"}, "NAME:COMMAND"},
 		{"empty worker name", []string{"--worker", ":/bin/sh"}, "NAME:COMMAND"},
+		{"name with foreground", []string{"--foreground", "--name", "demo"}, "--name cannot be combined with --foreground"},
+		{"name with plan", []string{"--plan-revision", "1", "--name", "demo"}, "cannot be combined"},
+		{"foreground with plan", []string{"--plan-revision", "1", "--foreground"}, "cannot be combined"},
 		{"non-tty", nil, "interactive terminal"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

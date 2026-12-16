@@ -30,36 +30,107 @@ func TestMuxQuitGuardAndDaemonDetachKey(t *testing.T) {
 	if app.handleInput([]byte{0x11}) {
 		t.Fatal("single Ctrl+Q must not quit foreground mux")
 	}
-	if !app.quitArmed {
+	if app.quitArmed != 0x11 {
 		t.Fatal("first Ctrl+Q should arm quit confirmation")
 	}
 	if app.handleInput([]byte("j")) {
 		t.Fatal("navigation key after Ctrl+Q should not quit")
 	}
-	if app.quitArmed {
+	if app.quitArmed != 0 {
 		t.Fatal("any other key should cancel armed quit")
 	}
 	if app.handleInput([]byte{0x11}) {
 		t.Fatal("first Ctrl+Q after cancel must not quit")
 	}
-	if !app.handleInput([]byte{0x11}) {
-		t.Fatal("second consecutive Ctrl+Q should quit")
+	if app.handleInput([]byte("q")) {
+		t.Fatal("sidebar q must not confirm a Ctrl+Q armed quit")
+	}
+	if app.quitArmed != 'q' {
+		t.Fatalf("q should arm its own confirmation, got %q", app.quitArmed)
+	}
+	if !app.handleInput([]byte("q")) {
+		t.Fatal("second consecutive q should quit")
 	}
 
 	app = &muxApp{focus: focusSidebar}
 	if app.handleInput([]byte("q")) {
 		t.Fatal("single sidebar q must not quit")
 	}
-	if !app.handleInput([]byte("q")) {
-		t.Fatal("second sidebar q should quit")
+	if app.handleInput([]byte{0x11}) {
+		t.Fatal("Ctrl+Q must not confirm a q armed quit")
+	}
+	if app.quitArmed != 0x11 {
+		t.Fatalf("Ctrl+Q should arm its own confirmation, got %q", app.quitArmed)
+	}
+	if !app.handleInput([]byte{0x11}) {
+		t.Fatal("second consecutive Ctrl+Q should quit")
 	}
 
 	app = &muxApp{focus: focusSidebar, daemonMode: true}
 	if app.handleInput([]byte{0x11}) {
 		t.Fatal("Ctrl+Q in daemon/attached mode must not quit or stop the daemon")
 	}
-	if !app.detachRequested || app.quitArmed {
-		t.Fatalf("Ctrl+Q in daemon/attached mode should only request detach: detached=%v armed=%v", app.detachRequested, app.quitArmed)
+	if !app.detachRequested || app.quitArmed != 0 {
+		t.Fatalf("Ctrl+Q in daemon/attached mode should only request detach: detached=%v armed=%q", app.detachRequested, app.quitArmed)
+	}
+}
+
+func TestMuxDaemonAttachResetsArmedQuit(t *testing.T) {
+	daemonDir := filepath.Join(t.TempDir(), "muxd")
+	t.Setenv(daemonDirEnv, daemonDir)
+	d, err := StartDaemon(DaemonOptions{Name: "armed-reset-test", Dir: t.TempDir(), MainCmd: "/bin/sh"})
+	if err != nil {
+		t.Fatalf("StartDaemon: %v", err)
+	}
+	t.Cleanup(func() { d.Close() })
+
+	first, err := DialDaemonClient(d.SocketPath(), 24, 100)
+	if err != nil {
+		t.Fatalf("dial first client: %v", err)
+	}
+	if err := first.SendInput([]byte{0x07}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(60 * time.Millisecond)
+	if err := first.SendInput([]byte("q")); err != nil {
+		t.Fatal(err)
+	}
+	waitForRenderContaining(t, first, "press q again", 2*time.Second)
+	// Abrupt disconnect (like a dropped SSH session) must not leave the daemon
+	// holding a half-armed quit confirmation for the next client.
+	_ = first.Close()
+	time.Sleep(120 * time.Millisecond)
+
+	second, err := DialDaemonClient(d.SocketPath(), 24, 100)
+	if err != nil {
+		t.Fatalf("dial second client: %v", err)
+	}
+	t.Cleanup(func() { _ = second.Close() })
+	if err := second.SendInput([]byte("q")); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(150 * time.Millisecond)
+	if _, err := queryDaemonInfo(d.SocketPath()); err != nil {
+		t.Fatalf("single q after reconnect must not stop daemon: %v", err)
+	}
+
+	if err := second.SendInput([]byte("q")); err != nil {
+		t.Fatal(err)
+	}
+	stopped := false
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		typ, _, readErr := second.ReadFrame(500 * time.Millisecond)
+		if readErr != nil {
+			break
+		}
+		if typ == frameClosed {
+			stopped = true
+			break
+		}
+	}
+	if !stopped {
+		t.Fatal("second consecutive q after reconnect should stop daemon")
 	}
 }
 

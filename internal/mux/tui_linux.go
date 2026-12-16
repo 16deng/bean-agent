@@ -167,6 +167,9 @@ func CommandWithControl(args []string, input *os.File, output, diagnostics io.Wr
 	if deliveryID != "" && planRevision == 0 {
 		return errors.New("--delivery-id requires --plan-revision")
 	}
+	if foreground && sessionName != "" {
+		return errors.New("--name cannot be combined with --foreground")
+	}
 
 	dir := dirOverride
 	if dir == "" {
@@ -177,8 +180,8 @@ func CommandWithControl(args []string, input *os.File, output, diagnostics io.Wr
 		}
 	}
 	if planRevision != 0 {
-		if mainCmd != "" || len(rawWorkers) != 0 || harnessesPath != "" {
-			return errors.New("--plan-revision cannot be combined with --main, --worker, or --harnesses")
+		if mainCmd != "" || len(rawWorkers) != 0 || harnessesPath != "" || foreground || sessionName != "" {
+			return errors.New("--plan-revision cannot be combined with --main, --worker, --harnesses, --foreground, or --name")
 		}
 		if accept {
 			return runWorkflowAcceptance(context.Background(), dir, planRevision, deliveryID, input, output, workflowClient)
@@ -430,7 +433,7 @@ type muxApp struct {
 
 	mu              sync.Mutex
 	detachRequested bool
-	quitArmed       bool
+	quitArmed       byte // 0, 0x11 (Ctrl+Q), or 'q' when quit confirmation is armed
 	rows            int
 	cols            int
 	sessions        []*Session
@@ -651,7 +654,7 @@ func (a *muxApp) handleInput(data []byte) bool {
 	defer a.mu.Unlock()
 	a.statusMsg = ""
 	wasArmed := a.quitArmed
-	a.quitArmed = false
+	a.quitArmed = 0
 
 	// Global quit/detach: Ctrl+Q (0x11). In persistent daemon mode this only
 	// detaches the client; foreground mode requires a second consecutive press.
@@ -661,10 +664,10 @@ func (a *muxApp) handleInput(data []byte) bool {
 			a.statusMsg = "detaching (background sessions kept running)"
 			return false
 		}
-		if wasArmed {
+		if wasArmed == 0x11 {
 			return true
 		}
-		a.quitArmed = true
+		a.quitArmed = 0x11
 		a.statusMsg = fmt.Sprintf("press Ctrl+Q again to quit and close %d session(s) · any other key cancels", len(a.sessions))
 		return false
 	}
@@ -709,14 +712,14 @@ func (a *muxApp) handleInput(data []byte) bool {
 	return false
 }
 
-func (a *muxApp) handleSidebarInputLocked(data []byte, quitArmed bool) bool {
+func (a *muxApp) handleSidebarInputLocked(data []byte, quitArmed byte) bool {
 	s := string(data)
 	switch s {
 	case "q":
-		if quitArmed {
+		if quitArmed == 'q' {
 			return true
 		}
-		a.quitArmed = true
+		a.quitArmed = 'q'
 		a.statusMsg = fmt.Sprintf("press q again to quit and close %d session(s) · any other key cancels", len(a.sessions))
 		return false
 	case "D":

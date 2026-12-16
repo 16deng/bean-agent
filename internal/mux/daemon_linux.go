@@ -402,6 +402,7 @@ func (d *MuxDaemon) attachClient(c *attachedConn, rows, cols int) {
 
 	d.app.mu.Lock()
 	d.app.rows, d.app.cols = rows, cols
+	d.app.quitArmed = 0
 	d.app.resizeAllLocked()
 	d.app.mu.Unlock()
 	d.pushRender()
@@ -409,10 +410,16 @@ func (d *MuxDaemon) attachClient(c *attachedConn, rows, cols int) {
 
 func (d *MuxDaemon) detachClient(c *attachedConn, reason string) {
 	d.clientMu.Lock()
-	if d.activeClient == c {
+	wasActive := d.activeClient == c
+	if wasActive {
 		d.activeClient = nil
 	}
 	d.clientMu.Unlock()
+	if wasActive {
+		d.app.mu.Lock()
+		d.app.quitArmed = 0
+		d.app.mu.Unlock()
+	}
 	if reason != "" {
 		_ = c.send(frameDetached, []byte(reason))
 	}
