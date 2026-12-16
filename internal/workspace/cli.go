@@ -20,9 +20,10 @@ import (
 const usage = `bean workspace [--state DIR] COMMAND
   init REPOSITORY [CONFIG.json] | --state DIR bind-project
   attach | desk | status | run [--watch]
-  set-agent AGENT PROFILE.json
+  set-agent AGENT PROFILE.json | remove-agent AGENT
   models AGENT | use-model AGENT (MODEL | --default)
-  use-main AGENT | discuss MESSAGE | plan MESSAGE | approve PLAN_SHA256 | close
+  use-main AGENT | use-reviewer (AGENT | --none)
+  discuss MESSAGE | plan MESSAGE | approve PLAN_SHA256 | close
   comment ISSUE TASK|- MESSAGE | retry TASK EVIDENCE
   receipt ISSUE [TASK ATTEMPT] | patch ISSUE [TASK ATTEMPT] | accept ISSUE SHA256
   apply ISSUE [--branch NAME]`
@@ -125,6 +126,14 @@ func command(args []string, input *os.File, output, diagnostics io.Writer, curre
 		if len(args) == 2 {
 			return s.switchMain(args[1])
 		}
+	case "use-reviewer":
+		if len(args) == 2 {
+			reviewer := args[1]
+			if reviewer == "--none" {
+				reviewer = ""
+			}
+			return s.useReviewer(reviewer)
+		}
 	case "set-agent":
 		if len(args) == 3 {
 			data, err := os.ReadFile(args[2])
@@ -136,6 +145,10 @@ func command(args []string, input *os.File, output, diagnostics io.Writer, curre
 				return fmt.Errorf("read Agent profile: %w", err)
 			}
 			return s.setAgent(args[1], agent)
+		}
+	case "remove-agent":
+		if len(args) == 2 {
+			return s.removeAgent(args[1])
 		}
 	case "models":
 		if len(args) == 2 {

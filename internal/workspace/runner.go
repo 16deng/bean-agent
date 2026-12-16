@@ -198,7 +198,11 @@ func (s Store) record(i *Issue, phase, task string, number int, workerErr error)
 			attempt.Candidate, attempt.Worker = digest(c), c.Session
 			attempt.Received = time.Now().UTC()
 			if allPassed(c.Tests) {
-				run.Status = "review"
+				if i.Plan.Config.Reviewer == "" {
+					run.Status = "ready"
+				} else {
+					run.Status = "review"
+				}
 			} else {
 				run.consumeRevision(i, "project checks failed; see the candidate's test receipt")
 			}
@@ -308,7 +312,11 @@ func (s Store) retryDiscussionCommand(task, evidence, id string) error {
 				return err
 			}
 			if allPassed(c.Tests) {
-				r.Status = "review"
+				if i.Plan.Config.Reviewer == "" {
+					r.Status = "ready"
+				} else {
+					r.Status = "review"
+				}
 			}
 		}
 		i.Runs[task] = r

@@ -40,7 +40,7 @@ type Check struct {
 
 type Config struct {
 	Main        string           `json:"main"`
-	Reviewer    string           `json:"reviewer"`
+	Reviewer    string           `json:"reviewer,omitempty"`
 	Agents      map[string]Agent `json:"agents"`
 	Checks      map[string]Check `json:"checks"`
 	Context     []string         `json:"context,omitempty"`
@@ -268,8 +268,10 @@ func (c *Config) validate() error {
 	if _, ok := c.Agents[c.Main]; !ok {
 		return errors.New("configure the main Agent")
 	}
-	if _, ok := c.Agents[c.Reviewer]; !ok {
-		return errors.New("configure the review Agent")
+	if c.Reviewer != "" {
+		if _, ok := c.Agents[c.Reviewer]; !ok {
+			return errors.New("configure the review Agent")
+		}
 	}
 	for name, agent := range c.Agents {
 		if err := agent.validate(name); err != nil {

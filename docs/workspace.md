@@ -1,6 +1,6 @@
 # Git 项目工作台
 
-`bean workspace` 接入一个已有提交的 Git 仓库。主 Agent 在工作台内讨论需求并拟定子任务。项目所有者批准方案摘要后，调度器按依赖执行获批任务。每次执行在独立的 Git 工作树运行，审查者收到候选的补丁和测试。最终补丁可以在原工作台打开，由项目所有者签收确切版本。
+`bean workspace` 接入一个已有提交的 Git 仓库。主 Agent 在工作台内讨论需求并拟定子任务。项目所有者批准方案摘要后，调度器按依赖执行获批任务。每次执行在独立的 Git 工作树运行；配置了审查 Agent 时，审查者收到候选的补丁和测试。最终补丁可以在原工作台打开，由项目所有者签收确切版本。
 
 ## 安装和项目配置
 
@@ -103,11 +103,12 @@ Codex、Claude Code 和外部命令适配器都使用同一套执行与模型查
 
 ```sh
 bean workspace set-agent reviewer ./reviewer.json
+bean workspace use-reviewer reviewer
 bean workspace models reviewer
 bean workspace use-model reviewer MODEL_ID
 ```
 
-`set-agent` 创建或替换单个 Agent 的配置。要接到审查环节，名称须与初始化时的 `reviewer` 角色一致。开发 Agent 可在方案的任务中按名称选择。`models_argv` 可选，工作台在临时空目录查询并显示 CLI 返回的模型列表。目录查询使用独立进程。`model_flag` 表示适配器接受的长选项，模型 ID 会作为单独的参数传入。采用 `model_flag` 时，把原先写在 `args` 里的模型选项移出。Codex 和 Claude Code 直接沿用各自原生的模型选项。
+`set-agent` 创建或替换单个 Agent 的配置；`remove-agent AGENT` 移除不再需要的非当前主/审查 Agent。`reviewer` 审查角色为可选：通过 `bean workspace use-reviewer AGENT` 指定审查 Agent，或通过 `bean workspace use-reviewer --none` 关闭自动审查（关闭后任务通过项目检查即直接进入待整合与人工签收，跳过审查环节）。开发 Agent 可在方案的任务中按名称选择。`models_argv` 可选，工作台在临时空目录查询并显示 CLI 返回的模型列表。目录查询使用独立进程。`model_flag` 表示适配器接受的长选项，模型 ID 会作为单独的参数传入。采用 `model_flag` 时，把原先写在 `args` 里的模型选项移出。Codex 和 Claude Code 直接沿用各自原生的模型选项。
 
 把 `MODEL_ID` 换成对应 CLI 支持的模型 ID。若适配器有默认模型，可用 `bean workspace use-model reviewer --default` 清除工作台选择。配置变更后重新拟定未批准的草稿。已批准任务使用方案内保存的 Agent 配置，包括返工时使用的模型。
 
@@ -117,8 +118,8 @@ bean workspace use-model reviewer MODEL_ID
 
 1. 在 Discussion 里输入需求，和主 Agent 确认范围。用 `/plan 描述` 让主 Agent 拟订任务。
 2. 在 Issues 选中工单后按 Enter，直接进入该任务的对话输入区。按 Ctrl+G 浏览讨论，再按 `p` 查看固定提交、文件、执行角色、依赖与检查。`q` 返回上一层，`m` 回到项目主对话。打开 Inbox 的 `Review plan`，按 `a` 核对待批版本并按 `y` 批准。按 `n` 或 Esc 返回原详情。也可在 Discussion 使用 `/approve 方案SHA256`。两个无依赖且分别获准修改不同路径的任务可以并行。
-3. Inbox 顶部列出需要你处理的事项。选中 `Review plan` 可查看当前待批方案，`Check attempt` 可查看需要核对的尝试编号和原因，`Check integration` 可核对组合交付的问题，`Accept delivery` 可查看待签收版本的补丁和检查。按回车只打开详情。下方仍可查阅历次候选，等待上游依赖的任务可在 Issues 查看。退回理由保存在相应尝试，调度器在获准的返工次数内把原候选和核对意见送回工作角色。每个新候选都需要自己的审查。
-4. 所有任务经审查后，工作台组合候选并重跑项目检查。主 Agent 汇总结果。打开 Inbox 中的 `Accept delivery` 查看补丁和检查，按 `a` 核对签收目标，再按 `y` 确认。调整终端大小后，按 `a` 重新核对同一版本，再确认。终端太小时可放大，或按 `n` 回到原详情。交付版本变化时，重新从 Inbox 打开最新版本。也可在主对话使用 `/accept 任务号 交付SHA256`。
+3. Inbox 顶部列出需要你处理的事项。选中 `Review plan` 可查看当前待批方案，`Check attempt` 可查看需要核对的尝试编号和原因，`Check integration` 可核对组合交付的问题，`Accept delivery` 可查看待签收版本的补丁和检查。按回车只打开详情。下方仍可查阅历次候选，等待上游依赖的任务可在 Issues 查看。退回理由保存在相应尝试，调度器在获准的返工次数内把原候选和核对意见送回工作角色。配置了审查 Agent 时，每个新候选都需要自己的审查；用 `bean workspace use-reviewer --none` 关闭自动审查后，任务通过项目检查即进入就绪。
+4. 所有任务就绪后（配置了审查 Agent 时须审查通过），工作台组合候选并重跑项目检查。主 Agent 汇总结果。打开 Inbox 中的 `Accept delivery` 查看补丁和检查，按 `a` 核对签收目标，再按 `y` 确认。调整终端大小后，按 `a` 重新核对同一版本，再确认。终端太小时可放大，或按 `n` 回到原详情。交付版本变化时，重新从 Inbox 打开最新版本。也可在主对话使用 `/accept 任务号 交付SHA256`。
 
 打开主对话后可直接输入，最近消息显示在输入区上方。按 Enter 发送，Ctrl+J 换行。Tab 保存草稿并切换工作台页面，Ctrl+G 保存草稿并浏览对话历史。浏览时选中 `Talk to …` 后按 Enter 可回到输入区。方向键左右移动，Home 和 End 移到当前行首尾。终端支持括号粘贴时，多行代码整段进入同一草稿。需要执行 `/plan` 等命令时，单独提交一行。每条消息最多 8,192 个 UTF-8 字节。
 
