@@ -221,10 +221,33 @@ func TestReadRequestRefusesUnapprovedInput(t *testing.T) {
 	}
 }
 
+func TestNativeResultAcceptsSingleObjectAndEventArray(t *testing.T) {
+	want := reply{Session: "native-fixture-session", Text: candidateText}
+	eventArray := `[{"type":"message","role":"user","content":[]},{"type":"message","role":"assistant","status":"completed"},` + fixtureResult + `]`
+	for _, tt := range []struct{ name, data string }{
+		{"single result object", fixtureResult},
+		{"single-item array", "[" + fixtureResult + "]"},
+		{"multi-event array", eventArray},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := readNativeResult([]byte(tt.data))
+			if err != nil || got != want {
+				t.Fatalf("valid native success rejected: got=%+v err=%v", got, err)
+			}
+		})
+	}
+}
+
 func TestNativeResultRequiresOneExplicitSuccess(t *testing.T) {
 	for _, data := range []string{
 		"native stdout prefix\n" + fixtureResult,
-		"[" + fixtureResult + "]",
+		"[]",
+		`[{"type":"message","role":"assistant"}]`,
+		"[" + fixtureResult + "," + fixtureResult + "]",
+		"[" + fixtureResult + `,{"type":"message","role":"assistant"}]`,
+		`[123,` + fixtureResult + `]`,
+		"[" + strings.Replace(fixtureResult, `"is_error":false`, `"is_error":true`, 1) + "]",
+		"[" + strings.Replace(fixtureResult, `"is_error":false`, `"is_error":true,"is_error":false`, 1) + "]",
 		fixtureResult + "\n" + fixtureResult,
 		fixtureResult[:len(fixtureResult)-1],
 		strings.Replace(fixtureResult, `"is_error":false,`, "", 1),

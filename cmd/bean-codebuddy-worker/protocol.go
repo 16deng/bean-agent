@@ -166,8 +166,77 @@ func uniqueObject(data []byte) (map[string]json.RawMessage, bool) {
 }
 
 func readNativeResult(data []byte) (reply, error) {
-	fields, ok := uniqueObject(data)
-	if !ok || string(fields["type"]) != `"result"` || string(fields["subtype"]) != `"success"` ||
+	if !utf8.Valid(data) || !json.Valid(data) {
+		return reply{}, errInvalidResult
+	}
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
+		return reply{}, errInvalidResult
+	}
+	switch trimmed[0] {
+	case '{':
+		fields, ok := uniqueObject(trimmed)
+		if !ok {
+			return reply{}, errInvalidResult
+		}
+		return parseNativeResultObject(fields)
+	case '[':
+		fields, ok := finalArrayResultObject(trimmed)
+		if !ok {
+			return reply{}, errInvalidResult
+		}
+		return parseNativeResultObject(fields)
+	default:
+		return reply{}, errInvalidResult
+	}
+}
+
+// CodeBuddy 2.x --output-format json emits a JSON array of event objects ending
+// with one final result object. Require every element to be a unique-key object,
+// disallow earlier result entries, and parse only the terminal result entry.
+func finalArrayResultObject(data []byte) (map[string]json.RawMessage, bool) {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	start, err := decoder.Token()
+	if err != nil || start != json.Delim('[') {
+		return nil, false
+	}
+	var items []json.RawMessage
+	for decoder.More() {
+		var item json.RawMessage
+		if decoder.Decode(&item) != nil {
+			return nil, false
+		}
+		items = append(items, item)
+	}
+	end, err := decoder.Token()
+	if err != nil || end != json.Delim(']') {
+		return nil, false
+	}
+	if _, err := decoder.Token(); err != io.EOF || len(items) == 0 {
+		return nil, false
+	}
+	var last map[string]json.RawMessage
+	for i, item := range items {
+		fields, ok := uniqueObject(item)
+		if !ok {
+			return nil, false
+		}
+		isResult := string(fields["type"]) == `"result"`
+		if i < len(items)-1 && isResult {
+			return nil, false
+		}
+		if i == len(items)-1 {
+			if !isResult {
+				return nil, false
+			}
+			last = fields
+		}
+	}
+	return last, true
+}
+
+func parseNativeResultObject(fields map[string]json.RawMessage) (reply, error) {
+	if string(fields["type"]) != `"result"` || string(fields["subtype"]) != `"success"` ||
 		string(fields["is_error"]) != "false" {
 		return reply{}, errInvalidResult
 	}
