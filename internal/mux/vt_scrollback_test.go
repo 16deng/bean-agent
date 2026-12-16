@@ -100,7 +100,9 @@ func TestVTScrollbackHistoryViewAndAnchoring(t *testing.T) {
 func TestVTScrollbackCapClearAndReset(t *testing.T) {
 	v := NewVT(2, 10)
 	var sb strings.Builder
-	const total = maxScrollbackLines + 10
+	// Exceed the cap by more than three compaction batches so the head-index
+	// compaction path runs repeatedly before assertions.
+	const total = maxScrollbackLines + 3*historyCompactBatch + 10
 	for i := 0; i < total; i++ {
 		fmt.Fprintf(&sb, "L%04d\r\n", i)
 	}
@@ -114,6 +116,20 @@ func TestVTScrollbackCapClearAndReset(t *testing.T) {
 	wantOldest := fmt.Sprintf("L%04d", total-1-maxScrollbackLines)
 	if strings.TrimSpace(top[0]) != wantOldest {
 		t.Fatalf("oldest retained line = %q, want %q", strings.TrimSpace(top[0]), wantOldest)
+	}
+	// New output that pushes out the oldest retained line keeps the scrolled
+	// view pinned at the oldest available content across a compaction boundary.
+	_, _ = v.Write([]byte("\r\nL_FINAL"))
+	wantNext := fmt.Sprintf("L%04d", total-maxScrollbackLines)
+	if got := strings.TrimSpace(vtLineTexts(v.SnapshotView())[0]); got != wantNext {
+		t.Fatalf("anchored oldest line after trim = %q, want %q", got, wantNext)
+	}
+	if v.ScrollOffset() != maxScrollbackLines {
+		t.Fatalf("scroll offset after trim = %d, want %d", v.ScrollOffset(), maxScrollbackLines)
+	}
+	v.ScrollToBottom()
+	if got := strings.Join(vtLineTexts(v.SnapshotView()), "|"); !strings.Contains(got, "L_FINAL") {
+		t.Fatalf("live view after trim = %q, want to contain L_FINAL", got)
 	}
 
 	// CSI 3J clears saved lines and returns to live output.
@@ -133,5 +149,48 @@ func TestVTScrollbackCapClearAndReset(t *testing.T) {
 	_, _ = v.Write([]byte("B1\r\nB2\r\nB3\r\nB4"))
 	if v.ScrollbackLen() == 0 {
 		t.Fatal("main screen should still record scrollback after RIS")
+	}
+}
+
+func TestVTScrollbackEdgeCases(t *testing.T) {
+	v := NewVT(2, 10)
+	_, _ = v.Write([]byte("中文AB\r\nsecond\r\nthird"))
+	if v.ScrollbackLen() != 1 {
+		t.Fatalf("scrollback len = %d, want 1", v.ScrollbackLen())
+	}
+	v.ScrollToTop()
+	if got := strings.TrimRight(v.SnapshotView().Lines[0], " "); got != "中文AB" {
+		t.Fatalf("wide history line = %q, want 中文AB", got)
+	}
+	v.Resize(2, 5)
+	if got := strings.TrimRight(v.SnapshotView().Lines[0], " "); got != "中文A" {
+		t.Fatalf("cols=5 wide history line = %q, want 中文A", got)
+	}
+	v.Resize(2, 3)
+	if got := strings.TrimRight(v.SnapshotView().Lines[0], " "); got != "中" {
+		t.Fatalf("cols=3 wide history line = %q, want 中", got)
+	}
+
+	// CSI 2J clears live content without discarding saved history.
+	before := v.ScrollbackLen()
+	_, _ = v.Write([]byte("\x1b[2J"))
+	if before == 0 || v.ScrollbackLen() != before {
+		t.Fatalf("CSI 2J should preserve history: before=%d after=%d", before, v.ScrollbackLen())
+	}
+
+	// Scrolling a partial DECSTBM region must not add main-screen history.
+	region := NewVT(3, 20)
+	_, _ = region.Write([]byte("a\r\nb\r\nc\r\nd\r\ne"))
+	h := region.ScrollbackLen()
+	if h == 0 {
+		t.Fatal("expected initial history for region test")
+	}
+	_, _ = region.Write([]byte("\x1b[2;3r\x1b[S"))
+	if region.ScrollbackLen() != h {
+		t.Fatalf("partial scroll region changed history: before=%d after=%d", h, region.ScrollbackLen())
+	}
+	_, _ = region.Write([]byte("\x1b[r\x1b[2S"))
+	if region.ScrollbackLen() != h+2 {
+		t.Fatalf("full-screen scroll after region reset should add 2 history lines, got %d want %d", region.ScrollbackLen(), h+2)
 	}
 }
