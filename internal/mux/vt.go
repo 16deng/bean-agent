@@ -14,17 +14,39 @@ type cell struct {
 	style string
 }
 
+// maxScrollbackLines bounds the per-session history kept for the main screen.
+const (
+	maxScrollbackLines  = 2000
+	historyCompactBatch = 512
+)
+
 type vtGrid struct {
-	rows   int
-	cols   int
-	cells  [][]cell
-	row    int
-	col    int
-	savedR int
-	savedC int
-	top    int
-	bottom int
-	wrap   bool
+	rows         int
+	cols         int
+	cells        [][]cell
+	history      [][]cell // lines scrolled off the main screen's top, oldest first
+	historyStart int      // index of the oldest retained line in history
+	scrollback   bool     // only the main screen records scrollback history
+	row          int
+	col          int
+	savedR       int
+	savedC       int
+	top          int
+	bottom       int
+	wrap         bool
+}
+
+func (g *vtGrid) historyLen() int {
+	return len(g.history) - g.historyStart
+}
+
+func (g *vtGrid) historyRow(i int) []cell {
+	return g.history[g.historyStart+i]
+}
+
+func (g *vtGrid) clearHistory() {
+	g.history = nil
+	g.historyStart = 0
 }
 
 func newVTGrid(rows, cols int) *vtGrid {
@@ -68,16 +90,35 @@ func (g *vtGrid) resize(rows, cols int) {
 	g.wrap = false
 }
 
-func (g *vtGrid) scrollUp(n int) {
+// scrollUp moves the scroll region up by n lines. When this grid records
+// scrollback and the full screen scrolls, the removed top lines are kept in
+// history; the return value counts those lines.
+func (g *vtGrid) scrollUp(n int) int {
 	if n <= 0 || g.top > g.bottom || g.bottom >= g.rows {
-		return
+		return 0
 	}
 	height := g.bottom - g.top + 1
+	recorded := 0
+	if g.scrollback && g.top == 0 && g.bottom == g.rows-1 {
+		recorded = min(n, height)
+		for r := 0; r < recorded; r++ {
+			g.history = append(g.history, g.cells[r])
+		}
+		// Advance a head index instead of copying the whole ring on every
+		// scrolled line, then compact in batches to bound retained memory.
+		if g.historyLen() > maxScrollbackLines {
+			g.historyStart += g.historyLen() - maxScrollbackLines
+		}
+		if g.historyStart >= historyCompactBatch {
+			g.history = append([][]cell(nil), g.history[g.historyStart:]...)
+			g.historyStart = 0
+		}
+	}
 	if n >= height {
 		for r := g.top; r <= g.bottom; r++ {
 			g.cells[r] = makeBlankRow(g.cols)
 		}
-		return
+		return recorded
 	}
 	for r := g.top; r <= g.bottom-n; r++ {
 		g.cells[r] = g.cells[r+n]
@@ -85,6 +126,7 @@ func (g *vtGrid) scrollUp(n int) {
 	for r := g.bottom - n + 1; r <= g.bottom; r++ {
 		g.cells[r] = makeBlankRow(g.cols)
 	}
+	return recorded
 }
 
 func (g *vtGrid) scrollDown(n int) {
@@ -108,15 +150,18 @@ func (g *vtGrid) scrollDown(n int) {
 
 // VTSnapshot is an immutable rendered copy of the terminal grid and metadata.
 type VTSnapshot struct {
-	Rows       int
-	Cols       int
-	Lines      []string
-	CursorRow  int
-	CursorCol  int
-	ShowCursor bool
-	Title      string
-	OSCState   string
-	OSCSummary string
+	Rows         int
+	Cols         int
+	Lines        []string
+	CursorRow    int
+	CursorCol    int
+	ShowCursor   bool
+	Title        string
+	OSCState     string
+	OSCSummary   string
+	Scrollback   int  // lines available in main-screen history
+	ScrollOffset int  // lines scrolled up from live output (0 = live)
+	AltScreen    bool // active screen is the alternate buffer
 }
 
 type parseState uint8
@@ -136,6 +181,7 @@ type VT struct {
 	main       *vtGrid
 	alt        *vtGrid
 	active     *vtGrid
+	viewOffset int // lines scrolled up from live output; 0 = live
 	style      string
 	showCursor bool
 	title      string
@@ -150,6 +196,7 @@ type VT struct {
 
 func NewVT(rows, cols int) *VT {
 	main := newVTGrid(rows, cols)
+	main.scrollback = true
 	alt := newVTGrid(rows, cols)
 	return &VT{
 		main:       main,
@@ -178,47 +225,164 @@ func (v *VT) Write(data []byte) (int, error) {
 func (v *VT) Snapshot() VTSnapshot {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	g := v.active
-	lines := make([]string, g.rows)
+	return v.snapshotLocked(false)
+}
+
+// SnapshotView renders the active screen at the current scrollback offset.
+func (v *VT) SnapshotView() VTSnapshot {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.snapshotLocked(true)
+}
+
+func renderRowCells(row []cell, cols int) string {
 	var sb strings.Builder
-	for r := range g.rows {
-		sb.Reset()
-		curStyle := ""
-		for c := 0; c < g.cols; c++ {
-			cell := g.cells[r][c]
-			if cell.width == 0 {
-				continue
-			}
-			if cell.style != curStyle {
-				if cell.style == "" {
-					sb.WriteString("\x1b[0m")
-				} else {
-					sb.WriteString("\x1b[0m")
-					sb.WriteString(cell.style)
-				}
-				curStyle = cell.style
-			}
-			if cell.r == 0 {
-				sb.WriteByte(' ')
+	curStyle := ""
+	for c := 0; c < cols; c++ {
+		cl := cell{r: ' ', width: 1}
+		if c < len(row) {
+			cl = row[c]
+		}
+		if cl.width == 2 && c+1 >= cols {
+			cl = cell{r: ' ', width: 1}
+		}
+		if cl.width == 0 {
+			continue
+		}
+		if cl.style != curStyle {
+			if cl.style == "" {
+				sb.WriteString("\x1b[0m")
 			} else {
-				sb.WriteRune(cell.r)
+				sb.WriteString("\x1b[0m")
+				sb.WriteString(cl.style)
+			}
+			curStyle = cl.style
+		}
+		if cl.r == 0 {
+			sb.WriteByte(' ')
+		} else {
+			sb.WriteRune(cl.r)
+		}
+	}
+	if curStyle != "" {
+		sb.WriteString("\x1b[0m")
+	}
+	return sb.String()
+}
+
+func (v *VT) snapshotLocked(useView bool) VTSnapshot {
+	g := v.active
+	scrollback := 0
+	offset := 0
+	if g == v.main {
+		scrollback = g.historyLen()
+		if useView {
+			offset = clampInt(v.viewOffset, 0, scrollback)
+		}
+	}
+	lines := make([]string, g.rows)
+	if offset == 0 {
+		for r := 0; r < g.rows; r++ {
+			lines[r] = renderRowCells(g.cells[r], g.cols)
+		}
+	} else {
+		total := scrollback + g.rows
+		bottom := total - offset
+		top := max(0, bottom-g.rows)
+		for r := 0; r < g.rows; r++ {
+			idx := top + r
+			switch {
+			case idx < scrollback:
+				lines[r] = renderRowCells(g.historyRow(idx), g.cols)
+			case idx < total:
+				lines[r] = renderRowCells(g.cells[idx-scrollback], g.cols)
+			default:
+				lines[r] = renderRowCells(nil, g.cols)
 			}
 		}
-		if curStyle != "" {
-			sb.WriteString("\x1b[0m")
-		}
-		lines[r] = sb.String()
 	}
 	return VTSnapshot{
-		Rows:       g.rows,
-		Cols:       g.cols,
-		Lines:      lines,
-		CursorRow:  g.row,
-		CursorCol:  g.col,
-		ShowCursor: v.showCursor,
-		Title:      v.title,
-		OSCState:   v.oscState,
-		OSCSummary: v.oscSummary,
+		Rows:         g.rows,
+		Cols:         g.cols,
+		Lines:        lines,
+		CursorRow:    g.row,
+		CursorCol:    g.col,
+		ShowCursor:   v.showCursor && offset == 0,
+		Title:        v.title,
+		OSCState:     v.oscState,
+		OSCSummary:   v.oscSummary,
+		Scrollback:   scrollback,
+		ScrollOffset: offset,
+		AltScreen:    g != v.main,
+	}
+}
+
+// ScrollbackLen returns the number of history lines available to scroll on the
+// active screen (0 while the alternate screen is active).
+func (v *VT) ScrollbackLen() int {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.active != v.main {
+		return 0
+	}
+	return v.main.historyLen()
+}
+
+// ScrollOffset returns the current number of lines scrolled up from live output.
+func (v *VT) ScrollOffset() int {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.active != v.main {
+		return 0
+	}
+	return clampInt(v.viewOffset, 0, v.main.historyLen())
+}
+
+// InAltScreen reports whether the alternate screen buffer is active.
+func (v *VT) InAltScreen() bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.active != v.main
+}
+
+// ScrollBy scrolls the main screen view by delta lines (positive = older) and
+// returns the clamped offset.
+func (v *VT) ScrollBy(delta int) int {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.active != v.main {
+		v.viewOffset = 0
+		return 0
+	}
+	v.viewOffset = clampInt(v.viewOffset+delta, 0, v.main.historyLen())
+	return v.viewOffset
+}
+
+// ScrollToTop scrolls the main screen view to the oldest retained line.
+func (v *VT) ScrollToTop() int {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.active != v.main {
+		v.viewOffset = 0
+		return 0
+	}
+	v.viewOffset = v.main.historyLen()
+	return v.viewOffset
+}
+
+// ScrollToBottom returns the view to live output.
+func (v *VT) ScrollToBottom() {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.viewOffset = 0
+}
+
+// scrollActiveUp records any scrollback produced by an upward scroll of the
+// active grid and keeps a scrolled-back viewport anchored to its content.
+func (v *VT) scrollActiveUp(n int) {
+	appended := v.active.scrollUp(n)
+	if appended > 0 && v.active == v.main && v.viewOffset > 0 {
+		v.viewOffset = min(v.main.historyLen(), v.viewOffset+appended)
 	}
 }
 
@@ -349,8 +513,10 @@ func (v *VT) handleESC(b byte) {
 		v.state = stateGround
 	case 'c':
 		v.main = newVTGrid(v.main.rows, v.main.cols)
+		v.main.scrollback = true
 		v.alt = newVTGrid(v.alt.rows, v.alt.cols)
 		v.active = v.main
+		v.viewOffset = 0
 		v.style = ""
 		v.showCursor = true
 		v.state = stateGround
@@ -442,11 +608,11 @@ func (v *VT) execCSI(raw string, cmd byte) {
 		if g.row >= g.top && g.row <= g.bottom {
 			savedTop := g.top
 			g.top = g.row
-			g.scrollUp(n)
+			v.scrollActiveUp(n)
 			g.top = savedTop
 		}
 	case 'S':
-		g.scrollUp(arg(0, 1))
+		v.scrollActiveUp(arg(0, 1))
 	case 'T':
 		g.scrollDown(arg(0, 1))
 	case 'P':
@@ -504,10 +670,12 @@ func (v *VT) execDECPrivate(raw string, cmd byte) {
 				if code == 1049 {
 					v.main.savedR, v.main.savedC = v.main.row, v.main.col
 				}
+				v.viewOffset = 0
 				v.alt = newVTGrid(v.main.rows, v.main.cols)
 				v.active = v.alt
 			} else {
 				v.active = v.main
+				v.viewOffset = 0
 				if code == 1049 {
 					v.main.row = clampInt(v.main.savedR, 0, v.main.rows-1)
 					v.main.col = clampInt(v.main.savedC, 0, v.main.cols-1)
@@ -560,9 +728,17 @@ func (v *VT) eraseDisplay(mode int) {
 			g.cells[r] = makeBlankRow(g.cols)
 		}
 		v.eraseLine(1)
-	case 2, 3:
+	case 2:
 		for r := range g.rows {
 			g.cells[r] = makeBlankRow(g.cols)
+		}
+	case 3:
+		for r := range g.rows {
+			g.cells[r] = makeBlankRow(g.cols)
+		}
+		if g.scrollback {
+			g.clearHistory()
+			v.viewOffset = 0
 		}
 	}
 }
@@ -587,7 +763,7 @@ func (v *VT) lineFeed() {
 	g := v.active
 	g.wrap = false
 	if g.row == g.bottom {
-		g.scrollUp(1)
+		v.scrollActiveUp(1)
 		return
 	}
 	if g.row < g.rows-1 {

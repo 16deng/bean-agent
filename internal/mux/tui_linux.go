@@ -35,6 +35,17 @@ const (
 	focusInspectTask
 )
 
+const (
+	seqPageUp        = "\x1b[5~"
+	seqPageDown      = "\x1b[6~"
+	seqShiftPageUp   = "\x1b[5;2~"
+	seqShiftPageDown = "\x1b[6;2~"
+	seqArrowUp       = "\x1b[A"
+	seqArrowDown     = "\x1b[B"
+	seqHome          = "\x1b[H"
+	seqEnd           = "\x1b[F"
+)
+
 type workerSpec struct {
 	name string
 	argv []string
@@ -92,6 +103,7 @@ func CommandWithControl(args []string, input *os.File, output, diagnostics io.Wr
 		case "-h", "--help":
 			fmt.Fprintln(output, "usage: bean mux [--dir PATH] [--name NAME] [--harnesses FILE] [--main HARNESS|COMMAND] [--worker NAME:HARNESS|COMMAND]... [--foreground] | daemon [--name NAME] ... | attach [NAME] | ls | stop NAME | harnesses [--harnesses FILE] | [--dir PATH] --plan-revision REV [--delivery-id ID [--accept]] | skill | dispatch | comment")
 			fmt.Fprintln(output, "By default bean mux attaches to the project's persistent background daemon, starting one when needed; closing the terminal or pressing Ctrl+Q detaches without stopping sessions. Use --foreground for the old single-terminal mode (Ctrl+Q then asks for confirmation) and `bean mux stop NAME` to stop a daemon.")
+			fmt.Fprintln(output, "Scrollback: in terminal focus PgUp/Shift+PgUp scrolls back through output history when available; PgDn/Down/End/Esc returns to live. Inspect view scrolls long patches with PgUp/PgDn or j/k.")
 			fmt.Fprintln(output, "Delivery view is read-only by default. --accept prompts for confirmation in the same terminal.")
 			return nil
 		case "--foreground":
@@ -448,6 +460,7 @@ type muxApp struct {
 	inspectDiffStat string
 	inspectPatch    string
 	inspectReady    bool
+	inspectScroll   int
 	nextWorker      int
 	worktreeRoot    string
 	statusMsg       string
@@ -675,6 +688,9 @@ func (a *muxApp) handleInput(data []byte) bool {
 	// Global sidebar toggle: Ctrl+G (0x07)
 	if len(data) == 1 && data[0] == 0x07 {
 		if a.focus == focusTerminal {
+			if a.selected >= 0 && a.selected < len(a.sessions) {
+				a.sessions[a.selected].VT.ScrollToBottom()
+			}
 			a.focus = focusSidebar
 		} else {
 			a.focus = focusTerminal
@@ -686,7 +702,10 @@ func (a *muxApp) handleInput(data []byte) bool {
 	switch a.focus {
 	case focusTerminal:
 		if a.selected >= 0 && a.selected < len(a.sessions) {
-			_ = a.sessions[a.selected].WriteInput(data)
+			sess := a.sessions[a.selected]
+			if !a.handleTerminalScrollLocked(sess, data) {
+				_ = sess.WriteInput(data)
+			}
 		}
 		return false
 
@@ -712,6 +731,44 @@ func (a *muxApp) handleInput(data []byte) bool {
 	return false
 }
 
+// handleTerminalScrollLocked consumes scrollback navigation keys when the
+// active session has scrolled-up history. Any other key exits scrollback and
+// falls through to the session so typing resumes live output.
+func (a *muxApp) handleTerminalScrollLocked(sess *Session, data []byte) bool {
+	s := string(data)
+	vt := sess.VT
+	_, _, _, paneRows, _ := a.paneGeometry()
+	page := max(1, paneRows-1)
+	if s == seqPageUp || s == seqShiftPageUp {
+		if vt.InAltScreen() || vt.ScrollbackLen() == 0 {
+			return false
+		}
+		vt.ScrollBy(page)
+		return true
+	}
+	if vt.ScrollOffset() == 0 {
+		return false
+	}
+	switch s {
+	case seqPageDown, seqShiftPageDown:
+		vt.ScrollBy(-page)
+	case seqArrowUp:
+		vt.ScrollBy(1)
+	case seqArrowDown:
+		vt.ScrollBy(-1)
+	case seqHome, "\x1b[1~", "\x1b[7~":
+		vt.ScrollToTop()
+	case seqEnd, "\x1b[4~", "\x1b[8~":
+		vt.ScrollToBottom()
+	case "\x1b", "q", "\r", "\n":
+		vt.ScrollToBottom()
+	default:
+		vt.ScrollToBottom()
+		return false
+	}
+	return true
+}
+
 func (a *muxApp) handleSidebarInputLocked(data []byte, quitArmed byte) bool {
 	s := string(data)
 	switch s {
@@ -729,18 +786,26 @@ func (a *muxApp) handleSidebarInputLocked(data []byte, quitArmed byte) bool {
 		}
 		a.statusMsg = "detach is only available in daemon mode (`bean mux daemon`)"
 	case "\r", "\n", "\x1b":
+		if a.selected >= 0 && a.selected < len(a.sessions) {
+			a.sessions[a.selected].VT.ScrollToBottom()
+		}
 		a.focus = focusTerminal
 		a.resizeAllLocked()
-	case "j", "\x1b[B":
+	case "j", seqArrowDown:
 		if a.selected < len(a.sessions)-1 {
 			a.selected++
+			a.sessions[a.selected].VT.ScrollToBottom()
 		}
-	case "k", "\x1b[A":
+	case "k", seqArrowUp:
 		if a.selected > 0 {
 			a.selected--
+			a.sessions[a.selected].VT.ScrollToBottom()
 		}
 	case "m":
 		a.selected = 0
+		if len(a.sessions) > 0 {
+			a.sessions[0].VT.ScrollToBottom()
+		}
 		a.focus = focusTerminal
 		a.resizeAllLocked()
 	case "c":
@@ -784,6 +849,9 @@ func (a *muxApp) handleSidebarInputLocked(data []byte, quitArmed byte) bool {
 			if a.selected >= len(a.sessions) {
 				a.selected = len(a.sessions) - 1
 			}
+			if a.selected >= 0 && a.selected < len(a.sessions) {
+				a.sessions[a.selected].VT.ScrollToBottom()
+			}
 			a.closeWG.Add(1)
 			go func(sess *Session, repoDir string) {
 				defer a.closeWG.Done()
@@ -806,6 +874,7 @@ func (a *muxApp) openTaskInspectLocked(sess *Session) {
 	a.inspectDiffStat = ""
 	a.inspectPatch = ""
 	a.inspectReady = false
+	a.inspectScroll = 0
 	a.focus = focusInspectTask
 	if task, ok := a.backend.TaskRecord(sess.ID); !ok || task.PlanID != sess.PlanID || sess.Worktree == "" || sess.BaseCommit == "" {
 		a.inspectDiffStat = "no patch from the current task attempt"
@@ -870,6 +939,32 @@ func (a *muxApp) handleInspectTaskInputLocked(data []byte) {
 	if !ok || a.inspectSession == nil || a.inspectSession.PlanID != rec.PlanID {
 		a.statusMsg = "task changed; reopen its current delivery"
 		a.focus = focusSidebar
+		return
+	}
+	_, _, _, paneRows, _ := a.paneGeometry()
+	body := inspectDiffLines(a.inspectDiffStat, a.inspectPatch)
+	bodyRows := inspectBodyRows(rec, paneRows)
+	maxScroll := max(0, len(body)-bodyRows)
+	a.inspectScroll = clampInt(a.inspectScroll, 0, maxScroll)
+	page := max(1, bodyRows-1)
+	switch string(data) {
+	case seqPageDown, seqShiftPageDown:
+		a.inspectScroll = min(maxScroll, a.inspectScroll+page)
+		return
+	case seqPageUp, seqShiftPageUp:
+		a.inspectScroll = max(0, a.inspectScroll-page)
+		return
+	case "j", seqArrowDown:
+		a.inspectScroll = min(maxScroll, a.inspectScroll+1)
+		return
+	case "k", seqArrowUp:
+		a.inspectScroll = max(0, a.inspectScroll-1)
+		return
+	case "g", seqHome, "\x1b[1~", "\x1b[7~":
+		a.inspectScroll = 0
+		return
+	case "G", seqEnd, "\x1b[4~", "\x1b[8~":
+		a.inspectScroll = maxScroll
 		return
 	}
 	switch string(data) {
@@ -1147,6 +1242,7 @@ func (a *muxApp) renderFrame() string {
 	inspectTaskID := a.inspectTaskID
 	inspectDiffStat := a.inspectDiffStat
 	inspectPatch := a.inspectPatch
+	inspectScroll := a.inspectScroll
 	statusMsg := a.statusMsg
 	daemonMode := a.daemonMode
 	sessions := append([]*Session(nil), a.sessions...)
@@ -1159,6 +1255,11 @@ func (a *muxApp) renderFrame() string {
 	var active *Session
 	if selected >= 0 && selected < len(sessions) {
 		active = sessions[selected]
+	}
+	scrollOffset, scrollback := 0, 0
+	if focus == focusTerminal && active != nil {
+		scrollOffset = active.VT.ScrollOffset()
+		scrollback = active.VT.ScrollbackLen()
 	}
 
 	var b strings.Builder
@@ -1192,6 +1293,9 @@ func (a *muxApp) renderFrame() string {
 		quitHint = "^Q detach"
 	}
 	header := fmt.Sprintf(" bean · %s  │  %s  │  [%s]  ^G sidebar · %s", a.project, activeLabel, focusTag, quitHint)
+	if scrollOffset > 0 {
+		header = fmt.Sprintf(" bean · %s  │  SCROLL %d/%d  │  PgUp more · PgDn/End live · %s", a.project, scrollOffset, scrollback, quitHint)
+	}
 	if hasPending && focus != focusConfirmPlan {
 		header = fmt.Sprintf(" bean · %s  │  ! PLAN PENDING (%d)  │  ^G then c to confirm", a.project, len(pendingPlan.Tasks))
 	}
@@ -1220,10 +1324,10 @@ func (a *muxApp) renderFrame() string {
 		rightLines = renderCommentTaskLines(rec, commentBuf, paneRows, paneCols)
 	case focusInspectTask:
 		rec, _ := a.backend.TaskRecord(inspectTaskID)
-		rightLines = renderInspectTaskLines(rec, inspectDiffStat, inspectPatch, paneRows, paneCols)
+		rightLines = renderInspectTaskLines(rec, inspectDiffStat, inspectPatch, inspectScroll, paneRows, paneCols)
 	default:
 		if active != nil {
-			snap = active.VT.Snapshot()
+			snap = active.VT.SnapshotView()
 			rightLines = snap.Lines
 		}
 	}
@@ -1253,7 +1357,7 @@ func (a *muxApp) renderFrame() string {
 	}
 
 	// Restore real cursor inside right pane when terminal is focused
-	if focus == focusTerminal && active != nil && snap.ShowCursor {
+	if focus == focusTerminal && active != nil && snap.ShowCursor && snap.ScrollOffset == 0 {
 		curR := paneRow + clampInt(snap.CursorRow, 0, paneRows-1)
 		curC := paneCol + clampInt(snap.CursorCol, 0, paneCols-1)
 		fmt.Fprintf(&b, "\x1b[%d;%dH\x1b[?25h", curR, curC)
@@ -1326,7 +1430,38 @@ func renderCommentTaskLines(rec TaskRuntime, buf string, rows, cols int) []strin
 	return lines
 }
 
-func renderInspectTaskLines(rec TaskRuntime, diffStat, patch string, rows, cols int) []string {
+// inspectBodyRows returns how many scrollable body lines fit in the inspect
+// view. The header is title, task title, optional last comment, and divider;
+// the footer is divider and key hints.
+func inspectBodyRows(rec TaskRuntime, rows int) int {
+	header := 3
+	if len(rec.Comments) > 0 {
+		header++
+	}
+	return max(1, rows-header-2)
+}
+
+// inspectDiffLines builds the scrollable diffstat + patch preview body.
+func inspectDiffLines(diffStat, patch string) []string {
+	lines := make([]string, 0, 8)
+	if strings.TrimSpace(diffStat) == "" {
+		lines = append(lines, " (no file changes in worktree yet)")
+	} else {
+		for _, dl := range strings.Split(diffStat, "\n") {
+			lines = append(lines, " "+sanitizeOneLine(dl))
+		}
+	}
+	if strings.TrimSpace(patch) != "" {
+		lines = append(lines, " --- diff preview ---")
+		trimmed := strings.TrimSuffix(patch, "\n")
+		for _, pl := range strings.Split(trimmed, "\n") {
+			lines = append(lines, " "+sanitizeOneLine(pl))
+		}
+	}
+	return lines
+}
+
+func renderInspectTaskLines(rec TaskRuntime, diffStat, patch string, scroll, rows, cols int) []string {
 	lines := make([]string, 0, rows)
 	add := func(styled string) {
 		if len(lines) < rows {
@@ -1341,31 +1476,33 @@ func renderInspectTaskLines(rec TaskRuntime, diffStat, patch string, rows, cols 
 			reviewLabel = "review:required"
 		}
 	}
-	add("\x1b[1;32m" + padClipASCII(fmt.Sprintf(" INSPECT & ACCEPT · %s [%s · %s]", rec.Task.ID, rec.Phase, reviewLabel), cols) + "\x1b[0m")
+	body := inspectDiffLines(diffStat, patch)
+	bodyRows := inspectBodyRows(rec, rows)
+	maxScroll := max(0, len(body)-bodyRows)
+	scroll = clampInt(scroll, 0, maxScroll)
+	title := fmt.Sprintf(" INSPECT & ACCEPT · %s [%s · %s]", rec.Task.ID, rec.Phase, reviewLabel)
+	if len(body) > bodyRows {
+		title += fmt.Sprintf("  · lines %d-%d/%d (PgUp/PgDn)", scroll+1, min(len(body), scroll+bodyRows), len(body))
+	}
+	add("\x1b[1;32m" + padClipASCII(title, cols) + "\x1b[0m")
 	add(padClipASCII(" Title: "+sanitizeOneLine(rec.Task.Title), cols))
 	if len(rec.Comments) > 0 {
 		last := rec.Comments[len(rec.Comments)-1]
 		add("\x1b[36m" + padClipASCII(" Last comment: "+sanitizeOneLine(last.Text), cols) + "\x1b[0m")
 	}
 	add("\x1b[90m" + strings.Repeat("─", cols) + "\x1b[0m")
-	if strings.TrimSpace(diffStat) == "" {
-		add("\x1b[90m" + padClipASCII(" (no file changes in worktree yet)", cols) + "\x1b[0m")
-	} else {
-		for _, dl := range strings.Split(diffStat, "\n") {
-			if len(lines) >= rows-2 {
-				break
-			}
-			add(padClipASCII(" "+sanitizeOneLine(dl), cols))
+	for i := 0; i < bodyRows; i++ {
+		idx := scroll + i
+		if idx >= len(body) {
+			add(strings.Repeat(" ", cols))
+			continue
 		}
-	}
-	if strings.TrimSpace(patch) != "" && len(lines) < rows-3 {
-		add("\x1b[90m" + padClipASCII(" --- diff preview ---", cols) + "\x1b[0m")
-		for _, pl := range strings.Split(patch, "\n") {
-			if len(lines) >= rows-2 {
-				break
-			}
-			add(padClipASCII(" "+sanitizeOneLine(pl), cols))
+		line := body[idx]
+		styled := padClipASCII(line, cols)
+		if line == " (no file changes in worktree yet)" || line == " --- diff preview ---" {
+			styled = "\x1b[90m" + styled + "\x1b[0m"
 		}
+		add(styled)
 	}
 	for len(lines) < rows-2 {
 		add(strings.Repeat(" ", cols))
