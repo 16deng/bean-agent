@@ -11,7 +11,7 @@ func TestDeskFooterKeepsKeyHintsAtNarrowWidth(t *testing.T) {
 	const wideDesk = "↑↓ Navigate  Enter Open  Ctrl+N Next  Tab Switch  q Back"
 	narrow := (deskAppearance{}).renderDesk(st, nil, nil, 40, 20, 0, 0, 0, deskDetail{}, "", nil)
 	if !strings.Contains(narrow, narrowDesk) || strings.Contains(narrow, "…") {
-		t.Errorf("40-column footer is incomplete:/n%s", narrow)
+		t.Errorf("40-column footer is incomplete:\n%s", narrow)
 	}
 	for _, tc := range []struct {
 		width int
@@ -24,7 +24,7 @@ func TestDeskFooterKeepsKeyHintsAtNarrowWidth(t *testing.T) {
 	} {
 		got := (deskAppearance{}).renderDesk(st, nil, nil, tc.width, 24, 0, 0, 0, deskDetail{}, "", nil)
 		if !strings.Contains(got, tc.want) || strings.Contains(got, "…") || strings.Contains(got, "Ctrl+N Next") != tc.extra {
-			t.Errorf("%d-column footer mismatch:/n%s", tc.width, got)
+			t.Errorf("%d-column footer mismatch:\n%s", tc.width, got)
 		}
 	}
 
@@ -43,7 +43,7 @@ func TestDeskFooterKeepsKeyHintsAtNarrowWidth(t *testing.T) {
 	} {
 		got := (&discussionComposer{issue: 2}).renderIssue(issue, tc.width, 20, "", "")
 		if !strings.Contains(got, tc.want) || strings.Contains(got, "…") || strings.Contains(got, "Ctrl+N Next") != tc.extra {
-			t.Errorf("%d-column issue footer mismatch:/n%s", tc.width, got)
+			t.Errorf("%d-column issue footer mismatch:\n%s", tc.width, got)
 		}
 	}
 
@@ -61,7 +61,7 @@ func TestDeskFooterKeepsKeyHintsAtNarrowWidth(t *testing.T) {
 	} {
 		got := renderDiscussionComposer(discussionDraft{Text: "hello", Cursor: 5}, "lead", nil, tc.width, 20, "", nil, "")
 		if !strings.Contains(got, tc.want) || strings.Contains(got, "…") || strings.Contains(got, "Ctrl+N Next") != tc.extra {
-			t.Errorf("%d-column discussion footer mismatch:/n%s", tc.width, got)
+			t.Errorf("%d-column discussion footer mismatch:\n%s", tc.width, got)
 		}
 	}
 }
