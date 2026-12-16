@@ -35,6 +35,9 @@ func bootstrapProject(ctx context.Context, repo, dir string, input *os.File, out
 	var summary strings.Builder
 	fmt.Fprintf(&summary, "Set up BeanAgent for %q\nDetected Agent CLIs and suggested roles:\n", root)
 	for _, name := range []string{c.Main, c.Reviewer} {
+		if name == "" {
+			continue
+		}
 		agent := c.Agents[name]
 		fmt.Fprintf(&summary, "  %s: %s (%q)\n", name, agent.Kind, agent.Command)
 	}

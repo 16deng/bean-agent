@@ -175,7 +175,7 @@ func TestWorkspaceRenameRejectsInvalidFiles(t *testing.T) {
 func TestInterruptedAttemptsRecoverOnlyTheirOwnDurableResult(t *testing.T) {
 	s := Store{Dir: t.TempDir()}
 	i := Issue{Number: 1, Digest: strings.Repeat("a", 64), Approved: true, Phase: "working",
-		Plan: Plan{Proposal: Proposal{Tickets: []Ticket{{ID: "saved"}, {ID: "lost"}}}, Config: Config{Parallelism: 2}},
+		Plan: Plan{Proposal: Proposal{Tickets: []Ticket{{ID: "saved"}, {ID: "lost"}}}, Config: Config{Reviewer: "reviewer", Parallelism: 2}},
 		Runs: map[string]Run{
 			"saved": {Status: "running", Attempts: []Attempt{{Number: 1}}},
 			"lost":  {Status: "running", Attempts: []Attempt{{Number: 1}}},
