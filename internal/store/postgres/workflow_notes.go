@@ -3,6 +3,7 @@ package postgres
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 
 	"github.com/16deng/bean-agent/internal/domain"
@@ -124,4 +125,121 @@ func (s *Store) WorkflowNote(ctx context.Context, actor, projectID, alias string
 		return domain.ProjectMarkdown{}, domain.BadArtifact
 	}
 	return note, nil
+}
+
+// ImportWorkflowQBaseNote freezes an owner-selected qbase file or UTF-8 slice
+// as a new private version in bean_v2_notes with sanitized provenance in source_json.
+func (s *Store) ImportWorkflowQBaseNote(ctx context.Context, actor, projectID, alias string, req domain.WorkflowQBaseNoteImport) (domain.WorkflowNoteQBaseOrigin, error) {
+	if actor != "owner" {
+		return domain.WorkflowNoteQBaseOrigin{}, domain.Denied
+	}
+	if !domain.ValidProjectID(projectID) || req.Validate(alias) != nil {
+		return domain.WorkflowNoteQBaseOrigin{}, domain.Invalid
+	}
+	sourceJSON, err := json.Marshal(req.Source)
+	if err != nil {
+		return domain.WorkflowNoteQBaseOrigin{}, domain.Invalid
+	}
+	expected := *req.Expected
+	origin := domain.WorkflowNoteQBaseOrigin{
+		ProjectMarkdownReceipt: domain.ProjectMarkdownReceipt{
+			Alias:   alias,
+			Version: expected + 1,
+			Digest:  req.Digest,
+		},
+		Source: req.Source,
+	}
+	err = pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		if err := lockWorkflowProject(ctx, tx, projectID); err != nil {
+			return err
+		}
+		var latest int
+		if err := tx.QueryRow(ctx, `SELECT COALESCE(max(version), 0) FROM bean_v2_notes WHERE project_id=$1 AND alias=$2`,
+			projectID, alias).Scan(&latest); err != nil {
+			return err
+		}
+		if latest != expected {
+			var replay bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM bean_v2_notes
+				WHERE project_id=$1 AND alias=$2 AND version=$3 AND sha256=$4 AND content COLLATE "C"=$5
+				AND created_by='owner' AND source_json=$6::jsonb)`,
+				projectID, alias, origin.Version, origin.Digest, string(req.Content), string(sourceJSON)).Scan(&replay); err != nil {
+				return err
+			}
+			if replay {
+				return nil
+			}
+			return domain.Stale
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO bean_v2_notes (project_id, alias, version, content, sha256, source_json, created_by)
+			VALUES ($1, $2, $3, $4, $5, $6::jsonb, 'owner')`,
+			projectID, alias, origin.Version, string(req.Content), origin.Digest, string(sourceJSON))
+		return err
+	})
+	if err != nil {
+		return domain.WorkflowNoteQBaseOrigin{}, err
+	}
+	return origin, nil
+}
+
+// WorkflowNoteQBaseSource reads sanitized qbase provenance for an exact V2 note version.
+// Owner can inspect any version in the project; current main can only inspect versions
+// already shared through an owner-approved plan.
+func (s *Store) WorkflowNoteQBaseSource(ctx context.Context, actor, projectID, alias string, version int) (domain.WorkflowNoteQBaseOrigin, error) {
+	if actor != "owner" && actor != "main" {
+		return domain.WorkflowNoteQBaseOrigin{}, domain.Denied
+	}
+	if !domain.ValidProjectID(projectID) || !domain.ValidProjectMarkdownAlias(alias) || version < 1 || version > domain.MaxProjectMarkdownVersion {
+		return domain.WorkflowNoteQBaseOrigin{}, domain.Invalid
+	}
+	var origin domain.WorkflowNoteQBaseOrigin
+	err := pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		if err := checkMainFence(ctx, tx); err != nil {
+			return err
+		}
+		var content, author string
+		var rawSource []byte
+		var shared bool
+		err := tx.QueryRow(ctx, `SELECT n.alias, n.version, n.sha256, n.content, n.created_by, n.source_json,
+			EXISTS (
+				SELECT 1 FROM bean_v2_shared_notes sh
+				WHERE sh.project_id=n.project_id AND sh.alias=n.alias AND sh.version=n.version AND sh.sha256=n.sha256
+			)
+			FROM bean_v2_notes n
+			WHERE n.project_id=$1 AND n.alias=$2 AND n.version=$3`,
+			projectID, alias, version).
+			Scan(&origin.Alias, &origin.Version, &origin.Digest, &content, &author, &rawSource, &shared)
+		if errors.Is(err, pgx.ErrNoRows) {
+			if actor == "main" {
+				return domain.Denied
+			}
+			return domain.Missing
+		}
+		if err != nil {
+			return err
+		}
+		if actor == "main" && !shared {
+			return domain.Denied
+		}
+		if author != "owner" || domain.Hash([]byte(content)) != origin.Digest {
+			return domain.BadArtifact
+		}
+		trimmed := bytes.TrimSpace(rawSource)
+		if bytes.Equal(trimmed, []byte("{}")) {
+			return domain.Missing
+		}
+		dec := json.NewDecoder(bytes.NewReader(trimmed))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&origin.Source); err != nil || dec.More() {
+			return domain.BadArtifact
+		}
+		if origin.Validate() != nil || origin.Source.Validate([]byte(content)) != nil {
+			return domain.BadArtifact
+		}
+		return nil
+	})
+	if err != nil {
+		return domain.WorkflowNoteQBaseOrigin{}, err
+	}
+	return origin, nil
 }

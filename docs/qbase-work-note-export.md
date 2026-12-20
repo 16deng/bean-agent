@@ -42,3 +42,5 @@ accepted_by: owner
   `go test -count=1 -v ./internal/qbase && go test -count=1 -v -run '^TestQBase' ./cmd/bean`
 - 真实 PostgreSQL 与控制端集成测试：
   `sh scripts/test-postgres.sh go test -count=1 -v ./cmd/bean -run '^TestQBaseExportWorkNotePostgres$'`
+
+从 qbase 只读选材冻结导入 V2 笔记见 [从 qbase 只读选材冻结发布到 V2 项目知识](qbase-note-import.md)。

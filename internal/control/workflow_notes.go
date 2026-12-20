@@ -9,8 +9,10 @@ import (
 
 func (h handler) registerWorkflowNotes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /v2/projects/{project_id}/notes/{alias}", h.auth(http.StatusOK, h.publishWorkflowNote))
+	mux.HandleFunc("PUT /v2/projects/{project_id}/notes/{alias}/qbase-import", h.auth(http.StatusOK, h.importWorkflowQBaseNote))
 	mux.HandleFunc("GET /v2/projects/{project_id}/notes", h.auth(http.StatusOK, h.searchWorkflowNotes))
 	mux.HandleFunc("GET /v2/projects/{project_id}/notes/{alias}/versions/{version}", h.auth(http.StatusOK, h.workflowNote))
+	mux.HandleFunc("GET /v2/projects/{project_id}/notes/{alias}/versions/{version}/qbase-source", h.auth(http.StatusOK, h.workflowNoteQBaseSource))
 }
 
 func (h handler) publishWorkflowNote(w http.ResponseWriter, r *http.Request, actor string) (any, error) {
@@ -39,4 +41,26 @@ func (h handler) workflowNote(_ http.ResponseWriter, r *http.Request, actor stri
 		return nil, err
 	}
 	return h.store.WorkflowNote(r.Context(), actor, r.PathValue("project_id"), r.PathValue("alias"), version)
+}
+
+func (h handler) importWorkflowQBaseNote(w http.ResponseWriter, r *http.Request, actor string) (any, error) {
+	if actor != "owner" {
+		return nil, domain.Denied
+	}
+	var req domain.WorkflowQBaseNoteImport
+	if err := input(w, r, &req); err != nil {
+		return nil, err
+	}
+	return h.store.ImportWorkflowQBaseNote(r.Context(), actor, r.PathValue("project_id"), r.PathValue("alias"), req)
+}
+
+func (h handler) workflowNoteQBaseSource(_ http.ResponseWriter, r *http.Request, actor string) (any, error) {
+	if actor != "owner" && actor != "main" {
+		return nil, domain.Denied
+	}
+	version, err := postgres.Revision(r.PathValue("version"))
+	if err != nil {
+		return nil, err
+	}
+	return h.store.WorkflowNoteQBaseSource(r.Context(), actor, r.PathValue("project_id"), r.PathValue("alias"), version)
 }
