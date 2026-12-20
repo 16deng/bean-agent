@@ -11,11 +11,28 @@ import (
 	"github.com/16deng/bean-agent/internal/store/postgres"
 )
 
-const workNoteUsage = "work-note append RUN ATTEMPT INPUT_SHA256 KEY | work-note list ISSUE [AFTER_ID] | work-note open ISSUE NOTE_ID SHA256"
+const workNoteUsage = "work-note append RUN ATTEMPT INPUT_SHA256 KEY | work-note list ISSUE [AFTER_ID] | work-note open ISSUE NOTE_ID SHA256 | work-note accepted PROJECT DELIVERY SHA256"
 
 func workNotes(ctx context.Context, c client.Client, args []string, in io.Reader, out io.Writer) error {
 	if len(args) < 2 {
 		return errors.New("usage: bean " + workNoteUsage)
+	}
+	if args[0] == "accepted" {
+		if len(args) != 4 {
+			return errors.New("usage: bean " + workNoteUsage)
+		}
+		if !domain.ValidProjectID(args[1]) || !domain.ValidRequestKey(args[2]) || !domain.ValidDigest(args[3]) {
+			return domain.Invalid
+		}
+		note, err := c.AcceptedWorkflowWorkNote(ctx, args[1], args[2], args[3])
+		if err != nil {
+			return err
+		}
+		n, err := out.Write([]byte(note.Body))
+		if err == nil && n != len(note.Body) {
+			return io.ErrShortWrite
+		}
+		return err
 	}
 	number, err := postgres.Revision(args[1])
 	if err != nil {

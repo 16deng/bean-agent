@@ -9,10 +9,79 @@ import (
 
 const deskReset = "\x1b[0m"
 
+type deskRollup struct {
+	needsYou int
+	urgent   bool
+	working  int
+	ready    int
+}
+
 type deskAppearance struct {
 	color   bool
 	pending int
+	rollup  deskRollup
 	layout  *deskDetailLayout
+}
+
+func computeDeskRollup(st State, pending []row) deskRollup {
+	r := deskRollup{needsYou: len(pending)}
+	for _, item := range pending {
+		if item.status == "needs_check" || item.status == "blocked" {
+			r.urgent = true
+			break
+		}
+	}
+	for _, i := range st.Issues {
+		for _, t := range i.Plan.Tickets {
+			run := i.Runs[t.ID]
+			switch {
+			case i.Approved && (run.Status == "running" || run.Status == "reviewing"):
+				r.working++
+			case run.Status == "ready":
+				r.ready++
+			}
+		}
+		if i.Phase == "accepted" && len(i.Plan.Tickets) == 0 {
+			r.ready++
+		}
+	}
+	return r
+}
+
+func (a deskAppearance) rollupLine(width int) string {
+	r := a.rollup
+	if r.needsYou == 0 && r.working == 0 && r.ready == 0 {
+		line := a.style("○", "90") + " idle"
+		fit, _ := fitDeskLine(line, width-1)
+		return fit
+	}
+	needsCode := "33"
+	if r.urgent {
+		needsCode = "31"
+	}
+	var wideParts, shortParts []string
+	if r.needsYou > 0 {
+		icon := a.style("◉", needsCode)
+		wideParts = append(wideParts, fmt.Sprintf("%s %d needs you", icon, r.needsYou))
+		shortParts = append(shortParts, fmt.Sprintf("%s%d", icon, r.needsYou))
+	}
+	if r.working > 0 {
+		icon := a.style("◐", "36")
+		wideParts = append(wideParts, fmt.Sprintf("%s %d working", icon, r.working))
+		shortParts = append(shortParts, fmt.Sprintf("%s%d", icon, r.working))
+	}
+	if r.ready > 0 {
+		icon := a.style("●", "32")
+		wideParts = append(wideParts, fmt.Sprintf("%s %d ready", icon, r.ready))
+		shortParts = append(shortParts, fmt.Sprintf("%s%d", icon, r.ready))
+	}
+	wide := strings.Join(wideParts, " · ")
+	if fit, _ := fitDeskLine(wide, width-1); fit == wide {
+		return wide
+	}
+	short := strings.Join(shortParts, " ")
+	fit, _ := fitDeskLine(short, width-1)
+	return fit
 }
 
 func (a deskAppearance) style(text, code string) string {

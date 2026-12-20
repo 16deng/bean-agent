@@ -197,6 +197,7 @@ var tools = []tool{
 			"delivery_id": {"string", "The exact delivery ID; no latest-delivery fallback."},
 		},
 	}},
+	workflowWorkNoteTool,
 }
 
 func callTool(ctx context.Context, c client.Client, name string, raw json.RawMessage) (any, *rpcError) {
@@ -284,6 +285,12 @@ func callTool(ctx context.Context, c client.Client, name string, raw json.RawMes
 			return toolError(domain.Invalid), nil
 		}
 		value, err = c.WorkflowDelivery(ctx, a.ProjectID, a.DeliveryID)
+	case "bean_get_accepted_work_note":
+		project, delivery, digest, ok := decodeAcceptedWorkNoteSelection(raw)
+		if !ok {
+			return toolError(domain.Invalid), nil
+		}
+		value, err = c.AcceptedWorkflowWorkNote(ctx, project, delivery, digest)
 	default:
 		return nil, &rpcError{-32602, "unknown tool"}
 	}

@@ -35,9 +35,26 @@ const (
 	focusInspectTask
 )
 
+const (
+	seqPageUp        = "\x1b[5~"
+	seqPageDown      = "\x1b[6~"
+	seqShiftPageUp   = "\x1b[5;2~"
+	seqShiftPageDown = "\x1b[6;2~"
+	seqArrowUp       = "\x1b[A"
+	seqArrowDown     = "\x1b[B"
+	seqHome          = "\x1b[H"
+	seqEnd           = "\x1b[F"
+)
+
 type workerSpec struct {
 	name string
 	argv []string
+	env  []string
+}
+
+type rawWorkerSpec struct {
+	name string
+	spec string
 }
 
 // Command runs `bean mux [--dir PATH] [--main CMD] [--worker NAME:CMD]...`
@@ -58,13 +75,25 @@ func CommandWithControl(args []string, input *os.File, output, diagnostics io.Wr
 			return dispatchCommand(args[1:], input, output)
 		case "comment":
 			return commentCommand(args[1:], output)
+		case "harnesses":
+			return harnessesCommand(args[1:], output)
+		case "daemon":
+			return daemonCommand(args[1:], output)
+		case "attach":
+			return attachCommand(args[1:], input, output)
+		case "ls":
+			return lsCommand(args[1:], output)
+		case "stop":
+			return stopCommand(args[1:], output)
 		}
 	}
-	var mainCmd, dirOverride string
-	var workers []workerSpec
+	var mainCmd, dirOverride, harnessesPath string
+	var rawWorkers []rawWorkerSpec
 	var planRevision int
 	var deliveryID string
 	var accept bool
+	var foreground bool
+	var sessionName string
 	// A missing value must not consume the operator's --accept flag.
 	missingValue := func(i int) bool {
 		return i+1 >= len(args) || args[i+1] == "" || args[i+1] == "--accept"
@@ -72,15 +101,37 @@ func CommandWithControl(args []string, input *os.File, output, diagnostics io.Wr
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "-h", "--help":
-			fmt.Fprintln(output, "usage: bean mux [--dir PATH] [--main COMMAND] [--worker NAME:COMMAND]... | [--dir PATH] --plan-revision REV [--delivery-id ID [--accept]] | skill | dispatch | comment")
+			fmt.Fprintln(output, "usage: bean mux [--dir PATH] [--name NAME] [--harnesses FILE] [--main HARNESS|COMMAND] [--worker NAME:HARNESS|COMMAND]... [--foreground] | daemon [--name NAME] ... | attach [NAME] | ls | stop NAME | harnesses [--harnesses FILE] | [--dir PATH] --plan-revision REV [--delivery-id ID [--accept]] | skill | dispatch | comment")
+			fmt.Fprintln(output, "By default bean mux attaches to the project's persistent background daemon, starting one when needed; closing the terminal or pressing Ctrl+Q detaches without stopping sessions. Use --foreground for the old single-terminal mode (Ctrl+Q then asks for confirmation) and `bean mux stop NAME` to stop a daemon.")
+			fmt.Fprintln(output, "Scrollback: in terminal focus PgUp/Shift+PgUp scrolls back through output history when available; PgDn/Down/End/Esc returns to live. Inspect view scrolls long patches with PgUp/PgDn or j/k.")
 			fmt.Fprintln(output, "Delivery view is read-only by default. --accept prompts for confirmation in the same terminal.")
 			return nil
+		case "--foreground":
+			if foreground {
+				return errors.New("--foreground may be specified only once")
+			}
+			foreground = true
+		case "--name":
+			if missingValue(i) || sessionName != "" || strings.TrimSpace(args[i+1]) == "" {
+				return errors.New("--name requires one session name")
+			}
+			i++
+			sessionName = args[i]
+			if err := ValidDaemonName(sessionName); err != nil {
+				return err
+			}
 		case "--dir":
 			if missingValue(i) || dirOverride != "" {
 				return errors.New("--dir requires one directory path")
 			}
 			i++
 			dirOverride = args[i]
+		case "--harnesses":
+			if missingValue(i) || harnessesPath != "" || strings.TrimSpace(args[i+1]) == "" {
+				return errors.New("--harnesses requires one file path")
+			}
+			i++
+			harnessesPath = args[i]
 		case "--main":
 			if missingValue(i) || mainCmd != "" || strings.TrimSpace(args[i+1]) == "" {
 				return errors.New("--main requires a command")
@@ -117,7 +168,7 @@ func CommandWithControl(args []string, input *os.File, output, diagnostics io.Wr
 			if !ok || strings.TrimSpace(name) == "" || strings.TrimSpace(cmdStr) == "" {
 				return errors.New("--worker must be formatted as NAME:COMMAND")
 			}
-			workers = append(workers, workerSpec{name: strings.TrimSpace(name), argv: splitCommand(cmdStr)})
+			rawWorkers = append(rawWorkers, rawWorkerSpec{name: strings.TrimSpace(name), spec: cmdStr})
 		default:
 			return fmt.Errorf("unknown bean mux argument %q", args[i])
 		}
@@ -127,6 +178,9 @@ func CommandWithControl(args []string, input *os.File, output, diagnostics io.Wr
 	}
 	if deliveryID != "" && planRevision == 0 {
 		return errors.New("--delivery-id requires --plan-revision")
+	}
+	if foreground && sessionName != "" {
+		return errors.New("--name cannot be combined with --foreground")
 	}
 
 	dir := dirOverride
@@ -138,8 +192,8 @@ func CommandWithControl(args []string, input *os.File, output, diagnostics io.Wr
 		}
 	}
 	if planRevision != 0 {
-		if mainCmd != "" || len(workers) != 0 {
-			return errors.New("--plan-revision cannot be combined with --main or --worker")
+		if mainCmd != "" || len(rawWorkers) != 0 || harnessesPath != "" || foreground || sessionName != "" {
+			return errors.New("--plan-revision cannot be combined with --main, --worker, --harnesses, --foreground, or --name")
 		}
 		if accept {
 			return runWorkflowAcceptance(context.Background(), dir, planRevision, deliveryID, input, output, workflowClient)
@@ -151,6 +205,38 @@ func CommandWithControl(args []string, input *os.File, output, diagnostics io.Wr
 	if input == nil || !ok || !term.IsTerminal(int(input.Fd())) || !term.IsTerminal(int(outFile.Fd())) {
 		return errors.New("bean mux requires an interactive terminal")
 	}
+	if !foreground {
+		absDir, err := filepath.Abs(dir)
+		if err != nil {
+			return err
+		}
+		name := sessionName
+		if name == "" {
+			name = sanitizeDaemonName(filepath.Base(absDir))
+		}
+		opts := DaemonOptions{
+			Name:          name,
+			Dir:           absDir,
+			HarnessesPath: harnessesPath,
+			MainCmd:       mainCmd,
+			Workers:       rawWorkers,
+		}
+		return runDefaultAttached(name, absDir, opts, input, outFile)
+	}
+
+	registry, err := LoadHarnessRegistry(harnessesPath)
+	if err != nil {
+		return err
+	}
+	workers := make([]workerSpec, 0, len(rawWorkers))
+	for _, rw := range rawWorkers {
+		_, argv, env, resolveErr := registry.Resolve(rw.spec, exec.LookPath)
+		if resolveErr != nil {
+			return fmt.Errorf("--worker %s: %w", rw.name, resolveErr)
+		}
+		workers = append(workers, workerSpec{name: rw.name, argv: argv, env: env})
+	}
+
 	projectName := filepath.Base(dir)
 	var projectID string
 	_, binding, bindingErr := project.ReadRepositoryBinding(context.Background(), dir)
@@ -160,14 +246,19 @@ func CommandWithControl(args []string, input *os.File, output, diagnostics io.Wr
 			projectName = binding.Name
 		}
 	}
-	discovered := DiscoverCLIs()
+	discovered := DiscoverCLIsWithRegistry(registry)
 	var mainArgv []string
+	var mainEnv []string
 	var mainLabel string
 	if strings.TrimSpace(mainCmd) != "" {
-		mainArgv = splitCommand(mainCmd)
-		mainLabel = filepath.Base(mainArgv[0])
+		var resolveErr error
+		mainLabel, mainArgv, mainEnv, resolveErr = registry.Resolve(mainCmd, exec.LookPath)
+		if resolveErr != nil {
+			return fmt.Errorf("--main: %w", resolveErr)
+		}
 	} else {
-		mainArgv = []string{discovered[0].Path}
+		mainArgv = append([]string{discovered[0].Path}, discovered[0].Args...)
+		mainEnv = discovered[0].Env
 		mainLabel = discovered[0].Label
 	}
 
@@ -178,6 +269,7 @@ func CommandWithControl(args []string, input *os.File, output, diagnostics io.Wr
 		project:       projectName,
 		projectID:     projectID,
 		branch:        gitBranch(dir),
+		registry:      registry,
 		discovered:    discovered,
 		backend:       NewMemoryDispatchBackend(),
 		localDispatch: errors.Is(bindingErr, domain.Missing),
@@ -192,7 +284,148 @@ func CommandWithControl(args []string, input *os.File, output, diagnostics io.Wr
 	case bindingErr != nil && !app.localDispatch:
 		app.statusMsg = "project binding unavailable: " + bindingErr.Error()
 	}
-	return app.run(mainLabel, mainArgv, workers)
+	return app.run(mainLabel, mainArgv, mainEnv, workers)
+}
+
+func harnessesCommand(args []string, output io.Writer) error {
+	var configPath string
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "-h", "--help":
+			_, err := fmt.Fprintln(output, "usage: bean mux harnesses [--harnesses FILE]")
+			return err
+		case "--harnesses":
+			if i+1 >= len(args) || strings.TrimSpace(args[i+1]) == "" || configPath != "" {
+				return errors.New("--harnesses requires one file path")
+			}
+			i++
+			configPath = args[i]
+		default:
+			return fmt.Errorf("unknown harnesses argument %q", args[i])
+		}
+	}
+	reg, err := LoadHarnessRegistry(configPath)
+	if err != nil {
+		return err
+	}
+	_, err = io.WriteString(output, FormatHarnessList(reg.Discover(exec.LookPath)))
+	return err
+}
+
+func daemonCommand(args []string, output io.Writer) error {
+	var opts DaemonOptions
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "-h", "--help":
+			_, err := fmt.Fprintln(output, "usage: bean mux daemon [--name NAME] [--dir PATH] [--harnesses FILE] [--main HARNESS|COMMAND] [--worker NAME:HARNESS|COMMAND]...")
+			return err
+		case "--name":
+			if i+1 >= len(args) || strings.TrimSpace(args[i+1]) == "" || opts.Name != "" {
+				return errors.New("--name requires one session name")
+			}
+			i++
+			opts.Name = args[i]
+		case "--dir":
+			if i+1 >= len(args) || strings.TrimSpace(args[i+1]) == "" || opts.Dir != "" {
+				return errors.New("--dir requires one directory path")
+			}
+			i++
+			opts.Dir = args[i]
+		case "--harnesses":
+			if i+1 >= len(args) || strings.TrimSpace(args[i+1]) == "" || opts.HarnessesPath != "" {
+				return errors.New("--harnesses requires one file path")
+			}
+			i++
+			opts.HarnessesPath = args[i]
+		case "--main":
+			if i+1 >= len(args) || strings.TrimSpace(args[i+1]) == "" || opts.MainCmd != "" {
+				return errors.New("--main requires a command")
+			}
+			i++
+			opts.MainCmd = args[i]
+		case "--worker":
+			if i+1 >= len(args) {
+				return errors.New("--worker requires NAME:COMMAND")
+			}
+			i++
+			name, cmdStr, ok := strings.Cut(args[i], ":")
+			if !ok || strings.TrimSpace(name) == "" || strings.TrimSpace(cmdStr) == "" {
+				return errors.New("--worker must be formatted as NAME:COMMAND")
+			}
+			opts.Workers = append(opts.Workers, rawWorkerSpec{name: strings.TrimSpace(name), spec: cmdStr})
+		default:
+			return fmt.Errorf("unknown daemon argument %q", args[i])
+		}
+	}
+	d, err := StartDaemon(opts)
+	if err != nil {
+		return err
+	}
+	info := d.Info()
+	_, _ = fmt.Fprintf(output, "bean mux daemon %q listening (pid=%d, socket=%s)\nAttach from desktop or mobile SSH: bean mux attach %s\n",
+		info.Name, info.PID, info.Socket, info.Name)
+
+	sigCh := make(chan os.Signal, 2)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
+	select {
+	case <-sigCh:
+		d.Close()
+	case <-d.doneCh:
+	}
+	return nil
+}
+
+func attachCommand(args []string, input *os.File, output io.Writer) error {
+	var name string
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "-h", "--help":
+			_, err := fmt.Fprintln(output, "usage: bean mux attach [NAME]")
+			return err
+		default:
+			if strings.HasPrefix(args[i], "-") || name != "" {
+				return fmt.Errorf("unknown attach argument %q", args[i])
+			}
+			name = args[i]
+		}
+	}
+	outFile, ok := output.(*os.File)
+	if !ok {
+		return errors.New("bean mux attach requires an interactive terminal")
+	}
+	return AttachDaemon(name, input, outFile)
+}
+
+func lsCommand(args []string, output io.Writer) error {
+	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
+		_, err := fmt.Fprintln(output, "usage: bean mux ls")
+		return err
+	}
+	if len(args) > 0 {
+		return fmt.Errorf("unknown ls argument %q", args[0])
+	}
+	items, err := ListDaemons()
+	if err != nil {
+		return err
+	}
+	_, err = io.WriteString(output, FormatDaemonList(items))
+	return err
+}
+
+func stopCommand(args []string, output io.Writer) error {
+	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
+		_, err := fmt.Fprintln(output, "usage: bean mux stop NAME")
+		return err
+	}
+	if len(args) != 1 || strings.TrimSpace(args[0]) == "" {
+		return errors.New("usage: bean mux stop NAME")
+	}
+	if err := StopDaemon(args[0]); err != nil {
+		return err
+	}
+	_, err := fmt.Fprintf(output, "stopped bean mux session %q\n", args[0])
+	return err
 }
 
 type muxApp struct {
@@ -202,13 +435,17 @@ type muxApp struct {
 	project       string
 	projectID     string
 	branch        string
+	registry      *HarnessRegistry
 	discovered    []DiscoveredCLI
 	backend       CollabBackend
 	localDispatch bool
+	daemonMode    bool
 	bridge        *BridgeServer
 	closeWG       sync.WaitGroup
 
 	mu              sync.Mutex
+	detachRequested bool
+	quitArmed       byte // 0, 0x11 (Ctrl+Q), or 'q' when quit confirmation is armed
 	rows            int
 	cols            int
 	sessions        []*Session
@@ -223,6 +460,7 @@ type muxApp struct {
 	inspectDiffStat string
 	inspectPatch    string
 	inspectReady    bool
+	inspectScroll   int
 	nextWorker      int
 	worktreeRoot    string
 	statusMsg       string
@@ -271,7 +509,7 @@ func (a *muxApp) baseSessionEnv() []string {
 	return env
 }
 
-func (a *muxApp) run(mainLabel string, mainArgv []string, workers []workerSpec) error {
+func (a *muxApp) run(mainLabel string, mainArgv, mainEnv []string, workers []workerSpec) error {
 	fd := int(a.in.Fd())
 	cols, rows, err := term.GetSize(int(a.out.Fd()))
 	if err != nil || cols <= 0 || rows <= 0 {
@@ -292,7 +530,8 @@ func (a *muxApp) run(mainLabel string, mainArgv []string, workers []workerSpec) 
 
 	_, _, _, paneRows, paneCols := a.paneGeometry()
 	baseEnv := a.baseSessionEnv()
-	mainSess, err := StartSessionWithEnv("main", "main ("+mainLabel+")", "main", a.dir, mainArgv, baseEnv, paneRows, paneCols, a.triggerRedraw)
+	mainSessionEnv := append(append([]string(nil), mainEnv...), baseEnv...)
+	mainSess, err := StartSessionWithEnv("main", "main ("+mainLabel+")", "main", a.dir, mainArgv, mainSessionEnv, paneRows, paneCols, a.triggerRedraw)
 	if err != nil {
 		return err
 	}
@@ -300,7 +539,8 @@ func (a *muxApp) run(mainLabel string, mainArgv []string, workers []workerSpec) 
 	for _, w := range workers {
 		a.nextWorker++
 		id := fmt.Sprintf("w-%d", a.nextWorker)
-		ws, err := StartSessionWithEnv(id, w.name, "worker", a.dir, w.argv, baseEnv, paneRows, paneCols, a.triggerRedraw)
+		workerEnv := append(append([]string(nil), w.env...), baseEnv...)
+		ws, err := StartSessionWithEnv(id, w.name, "worker", a.dir, w.argv, workerEnv, paneRows, paneCols, a.triggerRedraw)
 		if err != nil {
 			a.closeAll()
 			return err
@@ -426,15 +666,31 @@ func (a *muxApp) handleInput(data []byte) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.statusMsg = ""
+	wasArmed := a.quitArmed
+	a.quitArmed = 0
 
-	// Global quit: Ctrl+Q (0x11)
+	// Global quit/detach: Ctrl+Q (0x11). In persistent daemon mode this only
+	// detaches the client; foreground mode requires a second consecutive press.
 	if len(data) == 1 && data[0] == 0x11 {
-		return true
+		if a.daemonMode {
+			a.detachRequested = true
+			a.statusMsg = "detaching (background sessions kept running)"
+			return false
+		}
+		if wasArmed == 0x11 {
+			return true
+		}
+		a.quitArmed = 0x11
+		a.statusMsg = fmt.Sprintf("press Ctrl+Q again to quit and close %d session(s) · any other key cancels", len(a.sessions))
+		return false
 	}
 
 	// Global sidebar toggle: Ctrl+G (0x07)
 	if len(data) == 1 && data[0] == 0x07 {
 		if a.focus == focusTerminal {
+			if a.selected >= 0 && a.selected < len(a.sessions) {
+				a.sessions[a.selected].VT.ScrollToBottom()
+			}
 			a.focus = focusSidebar
 		} else {
 			a.focus = focusTerminal
@@ -446,12 +702,15 @@ func (a *muxApp) handleInput(data []byte) bool {
 	switch a.focus {
 	case focusTerminal:
 		if a.selected >= 0 && a.selected < len(a.sessions) {
-			_ = a.sessions[a.selected].WriteInput(data)
+			sess := a.sessions[a.selected]
+			if !a.handleTerminalScrollLocked(sess, data) {
+				_ = sess.WriteInput(data)
+			}
 		}
 		return false
 
 	case focusSidebar:
-		return a.handleSidebarInputLocked(data)
+		return a.handleSidebarInputLocked(data, wasArmed)
 
 	case focusNewSession:
 		a.handlePickerInputLocked(data)
@@ -472,24 +731,81 @@ func (a *muxApp) handleInput(data []byte) bool {
 	return false
 }
 
-func (a *muxApp) handleSidebarInputLocked(data []byte) bool {
+// handleTerminalScrollLocked consumes scrollback navigation keys when the
+// active session has scrolled-up history. Any other key exits scrollback and
+// falls through to the session so typing resumes live output.
+func (a *muxApp) handleTerminalScrollLocked(sess *Session, data []byte) bool {
+	s := string(data)
+	vt := sess.VT
+	_, _, _, paneRows, _ := a.paneGeometry()
+	page := max(1, paneRows-1)
+	if s == seqPageUp || s == seqShiftPageUp {
+		if vt.InAltScreen() || vt.ScrollbackLen() == 0 {
+			return false
+		}
+		vt.ScrollBy(page)
+		return true
+	}
+	if vt.ScrollOffset() == 0 {
+		return false
+	}
+	switch s {
+	case seqPageDown, seqShiftPageDown:
+		vt.ScrollBy(-page)
+	case seqArrowUp:
+		vt.ScrollBy(1)
+	case seqArrowDown:
+		vt.ScrollBy(-1)
+	case seqHome, "\x1b[1~", "\x1b[7~":
+		vt.ScrollToTop()
+	case seqEnd, "\x1b[4~", "\x1b[8~":
+		vt.ScrollToBottom()
+	case "\x1b", "q", "\r", "\n":
+		vt.ScrollToBottom()
+	default:
+		vt.ScrollToBottom()
+		return false
+	}
+	return true
+}
+
+func (a *muxApp) handleSidebarInputLocked(data []byte, quitArmed byte) bool {
 	s := string(data)
 	switch s {
 	case "q":
-		return true
+		if quitArmed == 'q' {
+			return true
+		}
+		a.quitArmed = 'q'
+		a.statusMsg = fmt.Sprintf("press q again to quit and close %d session(s) · any other key cancels", len(a.sessions))
+		return false
+	case "D":
+		if a.daemonMode {
+			a.detachRequested = true
+			return false
+		}
+		a.statusMsg = "detach is only available in daemon mode (`bean mux daemon`)"
 	case "\r", "\n", "\x1b":
+		if a.selected >= 0 && a.selected < len(a.sessions) {
+			a.sessions[a.selected].VT.ScrollToBottom()
+		}
 		a.focus = focusTerminal
 		a.resizeAllLocked()
-	case "j", "\x1b[B":
+	case "j", seqArrowDown:
 		if a.selected < len(a.sessions)-1 {
 			a.selected++
+			a.sessions[a.selected].VT.ScrollToBottom()
 		}
-	case "k", "\x1b[A":
+	case "k", seqArrowUp:
 		if a.selected > 0 {
 			a.selected--
+			a.sessions[a.selected].VT.ScrollToBottom()
 		}
 	case "m":
 		a.selected = 0
+		if len(a.sessions) > 0 {
+			a.sessions[0].VT.ScrollToBottom()
+		}
 		a.focus = focusTerminal
 		a.resizeAllLocked()
 	case "c":
@@ -533,6 +849,9 @@ func (a *muxApp) handleSidebarInputLocked(data []byte) bool {
 			if a.selected >= len(a.sessions) {
 				a.selected = len(a.sessions) - 1
 			}
+			if a.selected >= 0 && a.selected < len(a.sessions) {
+				a.sessions[a.selected].VT.ScrollToBottom()
+			}
 			a.closeWG.Add(1)
 			go func(sess *Session, repoDir string) {
 				defer a.closeWG.Done()
@@ -555,6 +874,7 @@ func (a *muxApp) openTaskInspectLocked(sess *Session) {
 	a.inspectDiffStat = ""
 	a.inspectPatch = ""
 	a.inspectReady = false
+	a.inspectScroll = 0
 	a.focus = focusInspectTask
 	if task, ok := a.backend.TaskRecord(sess.ID); !ok || task.PlanID != sess.PlanID || sess.Worktree == "" || sess.BaseCommit == "" {
 		a.inspectDiffStat = "no patch from the current task attempt"
@@ -619,6 +939,32 @@ func (a *muxApp) handleInspectTaskInputLocked(data []byte) {
 	if !ok || a.inspectSession == nil || a.inspectSession.PlanID != rec.PlanID {
 		a.statusMsg = "task changed; reopen its current delivery"
 		a.focus = focusSidebar
+		return
+	}
+	_, _, _, paneRows, _ := a.paneGeometry()
+	body := inspectDiffLines(a.inspectDiffStat, a.inspectPatch)
+	bodyRows := inspectBodyRows(rec, paneRows)
+	maxScroll := max(0, len(body)-bodyRows)
+	a.inspectScroll = clampInt(a.inspectScroll, 0, maxScroll)
+	page := max(1, bodyRows-1)
+	switch string(data) {
+	case seqPageDown, seqShiftPageDown:
+		a.inspectScroll = min(maxScroll, a.inspectScroll+page)
+		return
+	case seqPageUp, seqShiftPageUp:
+		a.inspectScroll = max(0, a.inspectScroll-page)
+		return
+	case "j", seqArrowDown:
+		a.inspectScroll = min(maxScroll, a.inspectScroll+1)
+		return
+	case "k", seqArrowUp:
+		a.inspectScroll = max(0, a.inspectScroll-1)
+		return
+	case "g", seqHome, "\x1b[1~", "\x1b[7~":
+		a.inspectScroll = 0
+		return
+	case "G", seqEnd, "\x1b[4~", "\x1b[8~":
+		a.inspectScroll = maxScroll
 		return
 	}
 	switch string(data) {
@@ -793,12 +1139,21 @@ func (a *muxApp) launchTasksLocked(planID string, tasks []DispatchTask) (int, er
 			RemoveTaskWorktree(a.dir, wtPath)
 			return launched, err
 		}
-		argv := splitCommand(task.Worker)
+		reg := a.registry
+		if reg == nil {
+			reg = NewHarnessRegistry()
+		}
+		workerLabel, argv, harnessEnv, err := reg.Resolve(task.Worker, exec.LookPath)
+		if err != nil {
+			RemoveTaskWorktree(a.dir, wtPath)
+			return launched, err
+		}
 		reviewVal := "0"
 		if task.RequireReview {
 			reviewVal = "1"
 		}
-		extra := append(append([]string(nil), baseEnv...),
+		extra := append(append([]string(nil), harnessEnv...), baseEnv...)
+		extra = append(extra,
 			"BEAN_TASK_ID="+task.ID,
 			"BEAN_TASK_TITLE="+task.Title,
 			"BEAN_TASK_BRIEF="+task.Brief,
@@ -806,7 +1161,7 @@ func (a *muxApp) launchTasksLocked(planID string, tasks []DispatchTask) (int, er
 			"BEAN_REQUIRE_REVIEW="+reviewVal,
 		)
 		a.nextWorker++
-		sess, err := StartSessionWithEnv(task.ID, task.ID+" ("+filepath.Base(argv[0])+")", "worker", wtPath, argv, extra, pr, pc, a.triggerRedraw)
+		sess, err := StartSessionWithEnv(task.ID, task.ID+" ("+workerLabel+")", "worker", wtPath, argv, extra, pr, pc, a.triggerRedraw)
 		if err != nil {
 			RemoveTaskWorktree(a.dir, wtPath)
 			return launched, err
@@ -844,7 +1199,9 @@ func (a *muxApp) handlePickerInputLocked(data []byte) {
 			id := fmt.Sprintf("w-%d", a.nextWorker)
 			name := fmt.Sprintf("%s-%d", cli.Label, a.nextWorker)
 			_, _, _, pr, pc := a.paneGeometry()
-			sess, err := StartSessionWithEnv(id, name, "worker", a.dir, []string{cli.Path}, a.baseSessionEnv(), pr, pc, a.triggerRedraw)
+			argv := append([]string{cli.Path}, cli.Args...)
+			extra := append(append([]string(nil), cli.Env...), a.baseSessionEnv()...)
+			sess, err := StartSessionWithEnv(id, name, "worker", a.dir, argv, extra, pr, pc, a.triggerRedraw)
 			if err != nil {
 				a.statusMsg = "start failed: " + err.Error()
 				a.focus = focusSidebar
@@ -866,6 +1223,13 @@ func (a *muxApp) resizeAllLocked() {
 }
 
 func (a *muxApp) render() {
+	if a.out == nil {
+		return
+	}
+	_, _ = io.WriteString(a.out, a.renderFrame())
+}
+
+func (a *muxApp) renderFrame() string {
 	a.mu.Lock()
 	rows, cols := a.rows, a.cols
 	sidebarW, paneRow, paneCol, paneRows, paneCols := a.paneGeometry()
@@ -878,7 +1242,9 @@ func (a *muxApp) render() {
 	inspectTaskID := a.inspectTaskID
 	inspectDiffStat := a.inspectDiffStat
 	inspectPatch := a.inspectPatch
+	inspectScroll := a.inspectScroll
 	statusMsg := a.statusMsg
+	daemonMode := a.daemonMode
 	sessions := append([]*Session(nil), a.sessions...)
 	discovered := append([]DiscoveredCLI(nil), a.discovered...)
 	a.mu.Unlock()
@@ -889,6 +1255,11 @@ func (a *muxApp) render() {
 	var active *Session
 	if selected >= 0 && selected < len(sessions) {
 		active = sessions[selected]
+	}
+	scrollOffset, scrollback := 0, 0
+	if focus == focusTerminal && active != nil {
+		scrollOffset = active.VT.ScrollOffset()
+		scrollback = active.VT.ScrollbackLen()
 	}
 
 	var b strings.Builder
@@ -917,7 +1288,14 @@ func (a *muxApp) render() {
 	case focusInspectTask:
 		focusTag = "INSPECT"
 	}
-	header := fmt.Sprintf(" bean · %s  │  %s  │  [%s]  ^G sidebar · ^Q quit", a.project, activeLabel, focusTag)
+	quitHint := "^Q quit"
+	if daemonMode {
+		quitHint = "^Q detach"
+	}
+	header := fmt.Sprintf(" bean · %s  │  %s  │  [%s]  ^G sidebar · %s", a.project, activeLabel, focusTag, quitHint)
+	if scrollOffset > 0 {
+		header = fmt.Sprintf(" bean · %s  │  SCROLL %d/%d  │  PgUp more · PgDn/End live · %s", a.project, scrollOffset, scrollback, quitHint)
+	}
 	if hasPending && focus != focusConfirmPlan {
 		header = fmt.Sprintf(" bean · %s  │  ! PLAN PENDING (%d)  │  ^G then c to confirm", a.project, len(pendingPlan.Tasks))
 	}
@@ -930,7 +1308,7 @@ func (a *muxApp) render() {
 	// Prepare sidebar lines
 	var sidebarLines []string
 	if sidebarW > 0 {
-		sidebarLines = buildSidebar(sidebarW, paneRows, sessions, allTasks, selected, focus, pickerIdx, discovered, a.branch, hasPending)
+		sidebarLines = buildSidebar(sidebarW, paneRows, sessions, allTasks, selected, focus, pickerIdx, discovered, a.branch, hasPending, quitHint)
 	}
 
 	// Render right pane: modal card or active terminal snapshot
@@ -946,10 +1324,10 @@ func (a *muxApp) render() {
 		rightLines = renderCommentTaskLines(rec, commentBuf, paneRows, paneCols)
 	case focusInspectTask:
 		rec, _ := a.backend.TaskRecord(inspectTaskID)
-		rightLines = renderInspectTaskLines(rec, inspectDiffStat, inspectPatch, paneRows, paneCols)
+		rightLines = renderInspectTaskLines(rec, inspectDiffStat, inspectPatch, inspectScroll, paneRows, paneCols)
 	default:
 		if active != nil {
-			snap = active.VT.Snapshot()
+			snap = active.VT.SnapshotView()
 			rightLines = snap.Lines
 		}
 	}
@@ -979,13 +1357,13 @@ func (a *muxApp) render() {
 	}
 
 	// Restore real cursor inside right pane when terminal is focused
-	if focus == focusTerminal && active != nil && snap.ShowCursor {
+	if focus == focusTerminal && active != nil && snap.ShowCursor && snap.ScrollOffset == 0 {
 		curR := paneRow + clampInt(snap.CursorRow, 0, paneRows-1)
 		curC := paneCol + clampInt(snap.CursorCol, 0, paneCols-1)
 		fmt.Fprintf(&b, "\x1b[%d;%dH\x1b[?25h", curR, curC)
 	}
 
-	_, _ = io.WriteString(a.out, b.String())
+	return b.String()
 }
 
 func renderConfirmPlanLines(plan DispatchPlan, selected, rows, cols int) []string {
@@ -1052,7 +1430,38 @@ func renderCommentTaskLines(rec TaskRuntime, buf string, rows, cols int) []strin
 	return lines
 }
 
-func renderInspectTaskLines(rec TaskRuntime, diffStat, patch string, rows, cols int) []string {
+// inspectBodyRows returns how many scrollable body lines fit in the inspect
+// view. The header is title, task title, optional last comment, and divider;
+// the footer is divider and key hints.
+func inspectBodyRows(rec TaskRuntime, rows int) int {
+	header := 3
+	if len(rec.Comments) > 0 {
+		header++
+	}
+	return max(1, rows-header-2)
+}
+
+// inspectDiffLines builds the scrollable diffstat + patch preview body.
+func inspectDiffLines(diffStat, patch string) []string {
+	lines := make([]string, 0, 8)
+	if strings.TrimSpace(diffStat) == "" {
+		lines = append(lines, " (no file changes in worktree yet)")
+	} else {
+		for _, dl := range strings.Split(diffStat, "\n") {
+			lines = append(lines, " "+sanitizeOneLine(dl))
+		}
+	}
+	if strings.TrimSpace(patch) != "" {
+		lines = append(lines, " --- diff preview ---")
+		trimmed := strings.TrimSuffix(patch, "\n")
+		for _, pl := range strings.Split(trimmed, "\n") {
+			lines = append(lines, " "+sanitizeOneLine(pl))
+		}
+	}
+	return lines
+}
+
+func renderInspectTaskLines(rec TaskRuntime, diffStat, patch string, scroll, rows, cols int) []string {
 	lines := make([]string, 0, rows)
 	add := func(styled string) {
 		if len(lines) < rows {
@@ -1067,31 +1476,33 @@ func renderInspectTaskLines(rec TaskRuntime, diffStat, patch string, rows, cols 
 			reviewLabel = "review:required"
 		}
 	}
-	add("\x1b[1;32m" + padClipASCII(fmt.Sprintf(" INSPECT & ACCEPT · %s [%s · %s]", rec.Task.ID, rec.Phase, reviewLabel), cols) + "\x1b[0m")
+	body := inspectDiffLines(diffStat, patch)
+	bodyRows := inspectBodyRows(rec, rows)
+	maxScroll := max(0, len(body)-bodyRows)
+	scroll = clampInt(scroll, 0, maxScroll)
+	title := fmt.Sprintf(" INSPECT & ACCEPT · %s [%s · %s]", rec.Task.ID, rec.Phase, reviewLabel)
+	if len(body) > bodyRows {
+		title += fmt.Sprintf("  · lines %d-%d/%d (PgUp/PgDn)", scroll+1, min(len(body), scroll+bodyRows), len(body))
+	}
+	add("\x1b[1;32m" + padClipASCII(title, cols) + "\x1b[0m")
 	add(padClipASCII(" Title: "+sanitizeOneLine(rec.Task.Title), cols))
 	if len(rec.Comments) > 0 {
 		last := rec.Comments[len(rec.Comments)-1]
 		add("\x1b[36m" + padClipASCII(" Last comment: "+sanitizeOneLine(last.Text), cols) + "\x1b[0m")
 	}
 	add("\x1b[90m" + strings.Repeat("─", cols) + "\x1b[0m")
-	if strings.TrimSpace(diffStat) == "" {
-		add("\x1b[90m" + padClipASCII(" (no file changes in worktree yet)", cols) + "\x1b[0m")
-	} else {
-		for _, dl := range strings.Split(diffStat, "\n") {
-			if len(lines) >= rows-2 {
-				break
-			}
-			add(padClipASCII(" "+sanitizeOneLine(dl), cols))
+	for i := 0; i < bodyRows; i++ {
+		idx := scroll + i
+		if idx >= len(body) {
+			add(strings.Repeat(" ", cols))
+			continue
 		}
-	}
-	if strings.TrimSpace(patch) != "" && len(lines) < rows-3 {
-		add("\x1b[90m" + padClipASCII(" --- diff preview ---", cols) + "\x1b[0m")
-		for _, pl := range strings.Split(patch, "\n") {
-			if len(lines) >= rows-2 {
-				break
-			}
-			add(padClipASCII(" "+sanitizeOneLine(pl), cols))
+		line := body[idx]
+		styled := padClipASCII(line, cols)
+		if line == " (no file changes in worktree yet)" || line == " --- diff preview ---" {
+			styled = "\x1b[90m" + styled + "\x1b[0m"
 		}
+		add(styled)
 	}
 	for len(lines) < rows-2 {
 		add(strings.Repeat(" ", cols))
@@ -1101,7 +1512,7 @@ func renderInspectTaskLines(rec TaskRuntime, diffStat, patch string, rows, cols 
 	return lines
 }
 
-func buildSidebar(width, height int, sessions []*Session, allTasks []TaskRuntime, selected int, focus focusMode, pickerIdx int, discovered []DiscoveredCLI, branch string, hasPending bool) []string {
+func buildSidebar(width, height int, sessions []*Session, allTasks []TaskRuntime, selected int, focus focusMode, pickerIdx int, discovered []DiscoveredCLI, branch string, hasPending bool, quitHint string) []string {
 	lines := make([]string, 0, height)
 	add := func(styled string) {
 		if len(lines) < height {
@@ -1188,7 +1599,7 @@ func buildSidebar(width, height int, sessions []*Session, allTasks []TaskRuntime
 		if focus == focusSidebar {
 			add("\x1b[36m" + padClipASCII(" i comment · d accept", width) + "\x1b[0m")
 		} else {
-			add("\x1b[90m" + padClipASCII(" ^G sidebar · ^Q quit", width) + "\x1b[0m")
+			add("\x1b[90m" + padClipASCII(" ^G sidebar · "+quitHint, width) + "\x1b[0m")
 		}
 	}
 	if len(lines) < height {

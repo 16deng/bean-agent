@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,48 @@ type deskConfirmation struct {
 	command        string
 	reviewRequired bool
 	approvePlan    bool
+}
+
+type deskApplyAction struct {
+	issue      int
+	digest     string
+	branch     string
+	files      []string
+	confirming bool
+}
+
+type ApplyResult struct {
+	Issue     int      `json:"issue"`
+	Digest    string   `json:"digest"`
+	Branch    string   `json:"branch"`
+	Created   bool     `json:"created"`
+	Files     []string `json:"files"`
+	FileCount int      `json:"file_count"`
+}
+
+func (a deskApplyAction) confirmationScreen(columns, height int, notice string) (string, rune) {
+	width := max(1, columns-1)
+	target := "current worktree"
+	if a.branch != "" {
+		target = "new branch " + a.branch
+	}
+	fileSummary := strings.Join(a.files, ", ")
+	if len(a.files) > 5 {
+		fileSummary = fmt.Sprintf("%s, ... (+%d more)", strings.Join(a.files[:5], ", "), len(a.files)-5)
+	}
+	lines := detailLines(fmt.Sprintf("Apply accepted delivery #%d to %s?", a.issue, target), width)
+	lines = append(lines, detailLines("SHA-256: "+a.digest, width)...)
+	lines = append(lines, detailLines(fmt.Sprintf("Files (%d): %s", len(a.files), fileSummary), width)...)
+	actions := detailLines("y Confirm apply  n Cancel", width)
+	spare := height - len(lines) - len(actions)
+	if columns < 2 || spare < 0 {
+		return "Resize to confirm\nn Cancel", 0
+	}
+	if notice != "" {
+		feedback := detailLines(notice, width)
+		lines = append(lines, feedback[:min(spare, len(feedback))]...)
+	}
+	return strings.Join(append(lines, actions...), "\n"), 'y'
 }
 
 func (a deskConfirmation) confirmationScreen(columns, height int, notice string) (string, rune) {
@@ -134,4 +177,110 @@ func (s Store) deliveryDetail(i Issue, task string, attempt int, sha string) (de
 		detail += "\n" + i.Summary + "\n"
 	}
 	return deskDetail{text: detail + "\n" + string(reports) + "\n", patch: string(c.Patch)}, nil
+}
+
+func (s Store) verifyAcceptedDelivery(ctx context.Context, issueNumber int, expectedDigest string) (State, *Issue, Candidate, error) {
+	state, err := s.read()
+	if err != nil {
+		return State{}, nil, Candidate{}, err
+	}
+	if err := state.verifyExecutionProject(ctx); err != nil {
+		return State{}, nil, Candidate{}, err
+	}
+	i, err := state.issue(issueNumber)
+	if err != nil {
+		return State{}, nil, Candidate{}, err
+	}
+	if !i.Accepted || i.Final == "" {
+		return State{}, nil, Candidate{}, fmt.Errorf("delivery #%d is not accepted yet; accept it before applying", issueNumber)
+	}
+	if expectedDigest != "" && i.Final != expectedDigest {
+		return State{}, nil, Candidate{}, fmt.Errorf("delivery #%d digest changed; reopen Inbox", issueNumber)
+	}
+	c, err := s.candidate(i, "integration", 1, i.Final)
+	if err != nil {
+		return State{}, nil, Candidate{}, err
+	}
+	if len(bytes.TrimSpace(c.Patch)) == 0 {
+		return State{}, nil, Candidate{}, fmt.Errorf("accepted delivery #%d has an empty patch", issueNumber)
+	}
+	return state, i, c, nil
+}
+
+func (s Store) CheckAcceptedPatch(ctx context.Context, issueNumber int, expectedDigest, branch string) (ApplyResult, error) {
+	state, i, c, err := s.verifyAcceptedDelivery(ctx, issueNumber, expectedDigest)
+	if err != nil {
+		return ApplyResult{}, err
+	}
+	if branch != "" {
+		if err := validGitBranchName(ctx, state.Repository, branch); err != nil {
+			return ApplyResult{}, err
+		}
+		exists, err := gitBranchExists(ctx, state.Repository, branch)
+		if err != nil {
+			return ApplyResult{}, err
+		}
+		if exists {
+			return ApplyResult{}, fmt.Errorf("branch %q already exists; refusing to overwrite", branch)
+		}
+	}
+	if err := gitCheckPatch(ctx, state.Repository, c.Patch); err != nil {
+		return ApplyResult{}, fmt.Errorf("patch check failed (%v); worktree unchanged — use \"bean workspace patch %d\" to apply manually", err, issueNumber)
+	}
+	files := patchAffectedFiles(c.Patch)
+	targetBranch := branch
+	if targetBranch == "" {
+		targetBranch = gitCurrentBranch(ctx, state.Repository)
+	}
+	return ApplyResult{
+		Issue:     i.Number,
+		Digest:    i.Final,
+		Branch:    targetBranch,
+		Created:   branch != "",
+		Files:     files,
+		FileCount: len(files),
+	}, nil
+}
+
+func (s Store) ApplyAcceptedPatch(ctx context.Context, issueNumber int, expectedDigest, branch string) (ApplyResult, error) {
+	state, i, c, err := s.verifyAcceptedDelivery(ctx, issueNumber, expectedDigest)
+	if err != nil {
+		return ApplyResult{}, err
+	}
+	if branch != "" {
+		if err := validGitBranchName(ctx, state.Repository, branch); err != nil {
+			return ApplyResult{}, err
+		}
+		exists, err := gitBranchExists(ctx, state.Repository, branch)
+		if err != nil {
+			return ApplyResult{}, err
+		}
+		if exists {
+			return ApplyResult{}, fmt.Errorf("branch %q already exists; refusing to overwrite", branch)
+		}
+	}
+	if err := gitCheckPatch(ctx, state.Repository, c.Patch); err != nil {
+		return ApplyResult{}, fmt.Errorf("patch check failed (%v); worktree unchanged — use \"bean workspace patch %d\" to apply manually", err, issueNumber)
+	}
+	if branch != "" {
+		if err := gitCreateAndSwitchBranch(ctx, state.Repository, branch); err != nil {
+			return ApplyResult{}, err
+		}
+	}
+	if err := gitApplyPatch(ctx, state.Repository, c.Patch); err != nil {
+		return ApplyResult{}, fmt.Errorf("patch apply failed (%v); use \"bean workspace patch %d\" to apply manually", err, issueNumber)
+	}
+	files := patchAffectedFiles(c.Patch)
+	targetBranch := branch
+	if targetBranch == "" {
+		targetBranch = gitCurrentBranch(ctx, state.Repository)
+	}
+	return ApplyResult{
+		Issue:     i.Number,
+		Digest:    i.Final,
+		Branch:    targetBranch,
+		Created:   branch != "",
+		Files:     files,
+		FileCount: len(files),
+	}, nil
 }

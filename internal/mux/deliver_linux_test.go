@@ -125,7 +125,7 @@ func TestMuxTUIDeliveryLandsCodeAndReportsSummaryToMain(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- Command([]string{"--dir", repo, "--main", mainScript}, slave, slave, os.Stderr)
+		done <- Command([]string{"--foreground", "--dir", repo, "--main", mainScript}, slave, slave, os.Stderr)
 	}()
 
 	go func() {
@@ -178,7 +178,9 @@ func TestMuxTUIDeliveryLandsCodeAndReportsSummaryToMain(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	_, _ = master.Write([]byte("y")) // accept & deliver
 	time.Sleep(250 * time.Millisecond)
-	_, _ = master.Write([]byte{0x11}) // Ctrl+Q -> quit
+	_, _ = master.Write([]byte{0x11}) // Ctrl+Q arms quit confirmation
+	time.Sleep(80 * time.Millisecond)
+	_, _ = master.Write([]byte{0x11}) // second Ctrl+Q confirms quit
 
 	select {
 	case err := <-done:

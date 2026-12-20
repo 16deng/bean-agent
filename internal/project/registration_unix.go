@@ -263,7 +263,6 @@ func validBindingFields(body []byte) bool {
 	token, err := dec.Token()
 	return err == nil && token == json.Delim('}')
 }
-
 func lockRegistration(ctx context.Context, fd int) error {
 	for {
 		if err := ctx.Err(); err != nil {
