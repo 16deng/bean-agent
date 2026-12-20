@@ -1,0 +1,180 @@
+// Package workercli contains the command-line helpers shared by bean-worker
+// and the legacy compatibility entrypoints.
+package workercli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+
+	"github.com/16deng/bean-agent/internal/client"
+	"github.com/16deng/bean-agent/internal/domain"
+	"github.com/16deng/bean-agent/internal/workerengine"
+)
+
+// OnceUsage documents the headless single-run worker invocation.
+const OnceUsage = "bean-worker run-once --url URL --state DIRECTORY --repo ROOT --project PROJECT --harness command --role ROLE --run RUN --attempt N --completion-key KEY -- /absolute/command [args...]"
+
+// EligibleRunsUsage documents worker eligibility discovery.
+const EligibleRunsUsage = "worker eligible-runs --url URL --state DIRECTORY --project PROJECT --harness HARNESS --role ROLE --kind execute|review"
+
+// PairUsage documents pairing a worker identity into a new state directory.
+const PairUsage = "worker pair --url URL --state NEW_DIRECTORY"
+
+// RunOnce executes one headless worker run and writes its receipt on completion.
+func RunOnce(ctx context.Context, args []string, out io.Writer) error {
+	if len(args) < 20 || args[0] != "--url" || args[2] != "--state" || args[4] != "--repo" ||
+		args[6] != "--project" || args[8] != "--harness" || args[9] != "command" || args[10] != "--role" ||
+		args[12] != "--run" || args[14] != "--attempt" || args[16] != "--completion-key" || args[18] != "--" {
+		return errors.New(OnceUsage)
+	}
+	attempt, err := strconv.Atoi(args[15])
+	if err != nil || strconv.Itoa(attempt) != args[15] || attempt < 1 {
+		return errors.New(OnceUsage)
+	}
+	receipt, err := workerengine.RunOnce(ctx, workerengine.OnceOptions{
+		URL: args[1], State: args[3], Repository: args[5], ProjectID: args[7], Role: args[11],
+		RunID: args[13], Attempt: attempt, CompletionKey: args[17], Command: args[19:],
+	})
+	if receipt.DeliveryID != "" {
+		if writeErr := json.NewEncoder(out).Encode(receipt); writeErr != nil {
+			return errors.Join(err, errors.New("completion acknowledged but could not write receipt"))
+		}
+	}
+	return err
+}
+
+// ListEligibleRuns queries the control plane for work this device may claim.
+func ListEligibleRuns(ctx context.Context, args []string, out io.Writer) error {
+	if len(args) != 12 || args[0] != "--url" || args[2] != "--state" || args[4] != "--project" ||
+		args[6] != "--harness" || args[8] != "--role" || args[10] != "--kind" {
+		return errors.New(EligibleRunsUsage)
+	}
+	request := domain.WorkflowEligibleRunsRequest{Harness: args[7], Role: args[9], Kind: args[11], Limit: domain.MaxWorkflowEligibleRuns}
+	if !domain.ValidProjectID(args[5]) || request.Validate() != nil {
+		return domain.Invalid
+	}
+	session, err := workerengine.LoadSession(args[3])
+	if err != nil {
+		return err
+	}
+	// A paired identity does not store an origin. Require the operator's explicit loopback URL.
+	device, err := client.NewDeviceClient(args[1], session.Ticket)
+	if err != nil {
+		return err
+	}
+	runs, err := device.ListWorkflowEligibleRuns(ctx, args[5], request)
+	if err != nil {
+		return err
+	}
+	// An otherwise well-formed selector could echo a credential inside a prefixed ID.
+	raw, err := json.Marshal(runs)
+	if err != nil || bytes.Contains(raw, []byte(session.Ticket)) || bytes.Contains(raw, []byte(session.Generation)) ||
+		bytes.Contains(raw, []byte(domain.Hash([]byte(session.Ticket)))) {
+		return errors.New("invalid eligible Run selectors")
+	}
+	if _, err := out.Write(append(raw, '\n')); err != nil {
+		return errors.New("could not write eligible Run selectors")
+	}
+	return nil
+}
+
+// Pair redeems a pairing envelope and atomically publishes a private worker state directory.
+func Pair(ctx context.Context, args []string, in io.Reader, out io.Writer) error {
+	if len(args) != 4 || args[0] != "--url" || args[2] != "--state" || args[3] == "" {
+		return errors.New(PairUsage)
+	}
+	p, err := client.NewPairing(args[1])
+	if err != nil {
+		return err
+	}
+	raw, err := io.ReadAll(io.LimitReader(in, 1025))
+	if err != nil || len(raw) > 1024 {
+		return domain.Invalid
+	}
+	envelope, err := client.DecodePairing(raw)
+	if err != nil {
+		return err
+	}
+	state := workerengine.StateDir(args[3])
+	// The operator must choose a trusted parent directory, not a shared or
+	// attacker-writable location. Never remove anything recursively.
+	// Split and append without cleaning away a symlink followed by "..".
+	parentPath, _ := filepath.Split(state)
+	if parentPath == "" {
+		parentPath = "."
+	}
+	parent, err := os.Open(parentPath)
+	if err != nil {
+		return errors.New("cannot open worker state parent")
+	}
+	defer parent.Close()
+	if os.Mkdir(state, 0700) != nil {
+		return errors.New("cannot create new worker state directory")
+	}
+	var tmp string
+	file := state + string(filepath.Separator) + workerengine.SessionFile
+	linked, committed := false, false
+	defer func() {
+		if !committed {
+			if tmp != "" {
+				_ = os.Remove(tmp)
+			}
+			if linked {
+				_ = os.Remove(file)
+			}
+			_ = os.Remove(state)
+			_ = parent.Sync()
+		}
+	}()
+	if os.Chmod(state, 0700) != nil {
+		return errors.New("cannot secure worker state directory")
+	}
+	dir, err := os.Open(state)
+	if err != nil {
+		return errors.New("cannot open new worker state directory")
+	}
+	defer dir.Close()
+	f, err := os.CreateTemp(state, ".worker-*")
+	if err != nil {
+		return errors.New("cannot prepare private worker state")
+	}
+	tmp = f.Name()
+	defer f.Close()
+	if f.Chmod(0600) != nil || dir.Sync() != nil || parent.Sync() != nil {
+		return errors.New("cannot prepare durable private worker state")
+	}
+	s, err := p.Redeem(ctx, envelope)
+	if err != nil {
+		if err == domain.InvalidPairing {
+			return err
+		}
+		return errors.New("pairing not confirmed; the owner must revoke the original device and generation before issuing a new code")
+	}
+	lost := errors.New("cannot save worker identity; the owner must revoke the original device and generation before issuing a new code")
+	if json.NewEncoder(f).Encode(s) != nil || f.Sync() != nil || f.Close() != nil {
+		return lost
+	}
+	// Link publishes the fully synced file atomically and cannot overwrite.
+	if os.Link(tmp, file) != nil {
+		return lost
+	}
+	linked = true
+	if os.Remove(tmp) != nil {
+		return lost
+	}
+	tmp = ""
+	if dir.Sync() != nil {
+		return lost
+	}
+	committed = true
+	if json.NewEncoder(out).Encode(map[string]string{"device": s.Device, "thread_id": s.Thread, "path": file}) != nil {
+		return errors.New("worker identity saved but could not write confirmation")
+	}
+	return nil
+}

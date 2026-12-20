@@ -10,18 +10,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/16deng/bean-agent/internal/adapter/codex"
 )
 
-// A harness exchanges one scoped request for a reply and native session ID.
-// Model discovery is local to the same configured harness.
 type harness interface {
-	Run(context.Context, request, func(codex.TurnUpdate)) (reply, error)
+	Run(context.Context, request) (reply, error)
 	ListModels(context.Context) (string, error)
 }
 
@@ -30,41 +25,28 @@ type reply struct {
 	Text    string `json:"text"`
 }
 
-type harnessTurn func(ctx context.Context, profile Agent, dir string, req request, body []byte, observe func(codex.TurnUpdate)) (reply, error)
-
 type localHarness struct {
 	profile Agent
-	turn    harnessTurn
 }
 
 func newHarness(profile Agent) (harness, error) {
-	var turn harnessTurn
 	switch profile.Kind {
-	case "codex":
-		turn = runCodex
-	case "claude":
-		turn = runClaude
-	case "command":
-		turn = runCommandHarness
+	case "codex", "claude", "command":
+		return localHarness{profile: profile}, nil
 	default:
 		return nil, errors.New("unknown Agent runtime")
 	}
-	return localHarness{profile: profile, turn: turn}, nil
 }
 
 func callAgent(ctx context.Context, profile Agent, req request) (reply, error) {
-	return callAgentWithUpdates(ctx, profile, req, nil)
-}
-
-func callAgentWithUpdates(ctx context.Context, profile Agent, req request, observe func(codex.TurnUpdate)) (reply, error) {
 	h, err := newHarness(profile)
 	if err != nil {
 		return reply{}, err
 	}
-	return h.Run(ctx, req, observe)
+	return h.Run(ctx, req)
 }
 
-func (h localHarness) Run(parent context.Context, req request, observe func(codex.TurnUpdate)) (reply, error) {
+func (h localHarness) Run(parent context.Context, req request) (reply, error) {
 	ctx, cancel := context.WithTimeout(parent, 8*time.Minute)
 	defer cancel()
 	body, err := json.Marshal(req)
@@ -79,7 +61,14 @@ func (h localHarness) Run(parent context.Context, req request, observe func(code
 		return reply{}, err
 	}
 	defer os.RemoveAll(dir)
-	return h.turn(ctx, h.profile, dir, req, body, observe)
+	switch h.profile.Kind {
+	case "codex":
+		return runCodex(ctx, h.profile, dir, req, body)
+	case "claude":
+		return runClaude(ctx, h.profile, dir, req, body)
+	default:
+		return runCommandHarness(ctx, h.profile, dir, body)
+	}
 }
 
 func (h localHarness) ListModels(parent context.Context) (string, error) {
@@ -95,25 +84,13 @@ func (h localHarness) ListModels(parent context.Context) (string, error) {
 	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
 	defer cancel()
 	output, err := runAdapter(ctx, dir, argv[0], argv[1:], nil)
-	if ctx.Err() != nil {
-		return "", ctx.Err()
-	}
 	if err != nil {
 		return "", err
 	}
-	catalog := strings.ReplaceAll(string(output), "\r\n", "\n")
-	if !utf8.Valid(output) || strings.ContainsFunc(catalog, func(r rune) bool {
-		return unicode.IsControl(r) && r != '\n' && r != '\t'
-	}) {
-		return "", errors.New("model list contains invalid terminal output")
-	}
-	if strings.TrimSpace(catalog) == "" {
-		return "", errors.New("model-listing command returned no output")
-	}
-	return strings.TrimRight(catalog, "\n"), nil
+	return string(output), nil
 }
 
-func runCodex(ctx context.Context, profile Agent, dir string, req request, body []byte, observe func(codex.TurnUpdate)) (reply, error) {
+func runCodex(ctx context.Context, profile Agent, dir string, req request, body []byte) (reply, error) {
 	canary := filepath.Join(dir, "unselected")
 	if err := os.WriteFile(canary, []byte("outside selection\n"), fileMode); err != nil {
 		return reply{}, err
@@ -127,15 +104,11 @@ func runCodex(ctx context.Context, profile Agent, dir string, req request, body 
 	handle := func(context.Context, string, json.RawMessage) (any, error) {
 		return nil, errors.New("tool is outside this session's grant")
 	}
-	if req.issueInbox != nil {
-		answer, err := s.TurnWithInbox(ctx, string(body), handle, req.issueInbox)
-		return reply{Session: s.ID, Text: answer}, err
-	}
-	answer, err := s.TurnWithUpdates(ctx, string(body), handle, observe)
+	answer, err := s.TurnWithUpdates(ctx, string(body), handle, nil)
 	return reply{Session: s.ID, Text: answer}, err
 }
 
-func runClaude(ctx context.Context, profile Agent, dir string, req request, body []byte, _ func(codex.TurnUpdate)) (reply, error) {
+func runClaude(ctx context.Context, profile Agent, dir string, req request, body []byte) (reply, error) {
 	cli := profile.Command
 	if cli == "" {
 		cli = "claude"
@@ -160,7 +133,7 @@ func runClaude(ctx context.Context, profile Agent, dir string, req request, body
 	return reply{Session: result.Session, Text: result.Text}, nil
 }
 
-func runCommandHarness(ctx context.Context, profile Agent, dir string, _ request, body []byte, _ func(codex.TurnUpdate)) (reply, error) {
+func runCommandHarness(ctx context.Context, profile Agent, dir string, body []byte) (reply, error) {
 	raw, err := runAdapter(ctx, dir, profile.Command, profile.commandArgs(), body)
 	if err != nil {
 		return reply{}, err
