@@ -120,7 +120,7 @@ func checkMuxTerminalWithoutLocalDispatch(t *testing.T, binding, projectID, stat
 	time.Sleep(150 * time.Millisecond)
 	_, _ = master.Write([]byte("printf 'MUX_MAIN_OK=%s:%s\\n' \"$BEAN_PROJECT_ID\" \"${BEAN_MUX_SOCKET-unset}\"\n"))
 	time.Sleep(150 * time.Millisecond)
-	_, _ = master.Write([]byte{0x07}) // Ctrl+G -> sidebar
+	_, _ = master.Write([]byte{0x02, 's'}) // prefix (Ctrl+B) + s -> sidebar
 	time.Sleep(80 * time.Millisecond)
 	_, _ = master.Write([]byte("j")) // select worker "api"
 	time.Sleep(80 * time.Millisecond)

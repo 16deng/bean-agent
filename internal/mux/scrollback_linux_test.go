@@ -146,15 +146,15 @@ func TestMuxTerminalScrollbackLiveIntegration(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 
-	// Ctrl+G resets scrollback when leaving terminal focus for the sidebar.
+	// prefix+s resets scrollback when leaving terminal focus for the sidebar.
 	s.VT.ScrollBy(3)
-	app.handleInput([]byte{0x07})
+	app.handleInput([]byte{0x02, 's'})
 	if app.focus != focusSidebar || s.VT.ScrollOffset() != 0 {
-		t.Fatalf("Ctrl+G should open sidebar and reset scrollback: focus=%v offset=%d", app.focus, s.VT.ScrollOffset())
+		t.Fatalf("prefix+s should open sidebar and reset scrollback: focus=%v offset=%d", app.focus, s.VT.ScrollOffset())
 	}
-	app.handleInput([]byte{0x07})
+	app.handleInput([]byte{0x02, 's'})
 	if app.focus != focusTerminal {
-		t.Fatalf("second Ctrl+G should return to terminal focus, got %v", app.focus)
+		t.Fatalf("second prefix+s should return to terminal focus, got %v", app.focus)
 	}
 }
 
