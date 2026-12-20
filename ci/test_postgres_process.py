@@ -28,7 +28,7 @@ sys.exit(reply["status"])
 
 
 def _go_json(action):
-    package = "github.com/16deng/bean-agent/cmd/bean"
+    package = "github.com/16deng/bean-agent/cmd/bean-server"
     test = {"Package": package, "Test": "TestUpgradeFromBA01"}
     records = [
         {"Action": "start", "Package": package},
