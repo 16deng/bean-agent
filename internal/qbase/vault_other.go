@@ -24,6 +24,10 @@ func (v *Vault) ReadSource(string, string, int) ([]byte, error) {
 	return nil, domain.Unavailable
 }
 
+func (v *Vault) CheckOutputSubdir(string, string) error {
+	return domain.Unavailable
+}
+
 func (v *Vault) PublishOutput(string, string, string, []byte, int) (PublishReceipt, error) {
 	return PublishReceipt{}, domain.Unavailable
 }
