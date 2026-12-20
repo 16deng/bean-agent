@@ -43,8 +43,9 @@
 - [Work notes on an Issue](work-notes.md)
 - [读取 owner 已签收交付的精确工作记录](v2-accepted-work-note-read.md)
 
-## Worker 适配、终端、MCP 与运维
+## Agent 适配、终端、MCP 与运维
 
+- [WORKSPACE-AGY-MAIN-01 用 Antigravity 担任主 Agent](workspace-antigravity-main.md)
 - [WORKSPACE-AGY-REVIEW-01 用 Antigravity 审查候选](workspace-antigravity-review.md)
 - [WORKSPACE-CODEBUDDY-01 使用 CodeBuddy 开发 Worker](workspace-codebuddy-worker.md)
 - [Pair a ledger worker](device-pairing.md)
