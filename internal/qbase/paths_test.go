@@ -54,6 +54,7 @@ func TestValidateProjectDir(t *testing.T) {
 		"domains",
 		"domains/finance",
 		"projects",
+		"projects/.hidden",
 		"projects/ledger/.hidden",
 		"custom/other",
 	}
@@ -129,6 +130,22 @@ func TestMarkdownFilenameAndFallback(t *testing.T) {
 	want := "delivery_1-bean-" + digest[:8] + ".md"
 	if backup != want {
 		t.Fatalf("FallbackMarkdownName = %q, want %q", backup, want)
+	}
+
+	maxStem := strings.Repeat("a", 128) + ".md"
+	if _, err := ValidateMarkdownFilename(maxStem); err != nil {
+		t.Fatalf("maxStem should be valid: %v", err)
+	}
+	longBackup, err := FallbackMarkdownName(maxStem, digest)
+	if err != nil {
+		t.Fatalf("FallbackMarkdownName(maxStem) error: %v", err)
+	}
+	if _, err := ValidateMarkdownFilename(longBackup); err != nil {
+		t.Fatalf("FallbackMarkdownName result %q failed ValidateMarkdownFilename: %v", longBackup, err)
+	}
+	wantLongBackup := strings.Repeat("a", 114) + "-bean-" + digest[:8] + ".md"
+	if longBackup != wantLongBackup {
+		t.Fatalf("FallbackMarkdownName(maxStem) = %q, want %q", longBackup, wantLongBackup)
 	}
 }
 

@@ -5,6 +5,8 @@ package qbase
 import (
 	"bytes"
 	"errors"
+	"math"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -119,6 +121,8 @@ func TestOpenRejectsInvalidVaultRootsAndUnsafeMarkers(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "does-not-exist")
 	if _, err := Open(missing); !errors.Is(err, domain.Missing) {
 		t.Fatalf("missing Open err = %v, want domain.Missing", err)
+	} else if strings.Contains(err.Error(), missing) {
+		t.Fatalf("missing Open err leaked host path: %v", err)
 	}
 
 	fileRoot := filepath.Join(t.TempDir(), "file")
@@ -127,6 +131,8 @@ func TestOpenRejectsInvalidVaultRootsAndUnsafeMarkers(t *testing.T) {
 	}
 	if _, err := Open(fileRoot); !errors.Is(err, domain.Denied) {
 		t.Fatalf("file Open err = %v, want domain.Denied", err)
+	} else if strings.Contains(err.Error(), fileRoot) {
+		t.Fatalf("file Open err leaked host path: %v", err)
 	}
 
 	realVault := makeSyntheticVault(t, true)
@@ -359,5 +365,84 @@ func TestPublishOutputExclusiveIdempotentAndConflictPreserving(t *testing.T) {
 	}
 	if _, err := v.PublishOutput("projects/ledger", "notes", "symlinked.md", body, domain.MaxCheckpoint); !errors.Is(err, domain.Denied) {
 		t.Fatalf("symlink target publish err = %v, want domain.Denied", err)
+	}
+
+	// 7. Oversized maxBytes (including math.MaxInt) is rejected before writing any file.
+	for _, badLimit := range []int{0, -1, MaxInspectSourceBytes + 1, math.MaxInt} {
+		if _, err := v.PublishOutput("projects/ledger", "notes", "overflow.md", body, badLimit); !errors.Is(err, domain.Invalid) {
+			t.Fatalf("PublishOutput(maxBytes=%d) err = %v, want domain.Invalid", badLimit, err)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(vaultRoot, "projects/ledger/bean/notes/overflow.md")); !os.IsNotExist(err) {
+		t.Fatalf("rejected PublishOutput left orphan file on disk: %v", err)
+	}
+}
+
+func TestReadBoundedOverflowGuardAndSpecialFiles(t *testing.T) {
+	vaultRoot := makeSyntheticVault(t, true)
+	f, err := os.Open(filepath.Join(vaultRoot, "wiki/rule.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	for _, bad := range []int{0, -5, math.MaxInt} {
+		if _, err := readBounded(f, bad); !errors.Is(err, domain.Invalid) {
+			t.Fatalf("readBounded(%d) err = %v, want domain.Invalid", bad, err)
+		}
+	}
+
+	v, err := Open(vaultRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Close()
+
+	// Unix domain socket in source path must be classified as domain.Denied.
+	sockPath := filepath.Join(vaultRoot, "wiki/sock.md")
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatalf("listen unix socket: %v", err)
+	}
+	defer ln.Close()
+	if _, err := v.Inspect("projects/ledger", "", "wiki/sock.md"); !errors.Is(err, domain.Denied) {
+		t.Fatalf("unix socket source err = %v, want domain.Denied", err)
+	}
+}
+
+func TestPhysicalOverlapHelpers(t *testing.T) {
+	root := dirNode{dev: 1, ino: 1, rel: "."}
+	proj := dirNode{dev: 1, ino: 10, rel: "projects"}
+	ledger := dirNode{dev: 1, ino: 20, rel: "projects/ledger"}
+	beanDir := dirNode{dev: 1, ino: 30, rel: "projects/ledger/bean"}
+	specs := dirNode{dev: 1, ino: 40, rel: "projects/ledger/specs"}
+	aliasToBean := dirNode{dev: 1, ino: 30, rel: "raw/alias"}
+	aliasToLedger := dirNode{dev: 1, ino: 20, rel: "raw/mirror"}
+
+	outNodes := []dirNode{root, proj, ledger, beanDir}
+
+	// Same physical directory (different lexical path, same dev:ino).
+	if !hasPhysicalOverlap([]dirNode{root, aliasToBean}, outNodes, true) {
+		t.Fatal("expected overlap for same dev:ino")
+	}
+	// Source dir is physical ancestor of output dir.
+	if !hasPhysicalOverlap([]dirNode{root, aliasToLedger}, outNodes, false) {
+		t.Fatal("expected overlap when source is physical ancestor of output")
+	}
+	// Output dir is physical ancestor of source dir.
+	if !hasPhysicalOverlap([]dirNode{root, aliasToBean, {dev: 1, ino: 31, rel: "raw/alias/sub"}}, outNodes, true) {
+		t.Fatal("expected overlap when output is physical ancestor of source")
+	}
+	// Disjoint sibling directories do not overlap.
+	if hasPhysicalOverlap([]dirNode{root, proj, ledger, specs}, outNodes, true) {
+		t.Fatal("unexpected overlap for disjoint sibling directories")
+	}
+
+	// File parent inside physical output directory.
+	if !hasFileInOutput([]dirNode{root, aliasToBean}, outNodes, true) {
+		t.Fatal("expected file in physical output dir to be detected")
+	}
+	// Sibling file in projects/ledger/README.md (parent is ledger, not bean).
+	if hasFileInOutput([]dirNode{root, proj, ledger}, outNodes, true) {
+		t.Fatal("unexpected detection for sibling file outside output dir")
 	}
 }

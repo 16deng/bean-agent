@@ -90,6 +90,42 @@ func TestQBaseInspectCLI(t *testing.T) {
 		t.Fatalf("inspect modified vault filesystem: %v", err)
 	}
 
+	// Plain compatible directory (without .qbase/) and relative --vault path.
+	plainParent := t.TempDir()
+	plainVault := filepath.Join(plainParent, "plain-vault")
+	if err := os.MkdirAll(filepath.Join(plainVault, "raw"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	plainFile := []byte("# Plain Note\n")
+	if err := os.WriteFile(filepath.Join(plainVault, "raw/note.md"), plainFile, 0600); err != nil {
+		t.Fatal(err)
+	}
+	relCmd := exec.Command(bin,
+		"qbase", "inspect",
+		"--vault", "./plain-vault",
+		"--project-dir", "projects/ledger",
+		"--source", "raw/note.md",
+	)
+	relCmd.Dir = plainParent
+	relCmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME")}
+	var relOut, relErr bytes.Buffer
+	relCmd.Stdout = &relOut
+	relCmd.Stderr = &relErr
+	if err := relCmd.Run(); err != nil {
+		t.Fatalf("relative plain vault inspect failed: %v\nstderr=%s", err, relErr.String())
+	}
+	if strings.Contains(relOut.String(), plainParent) {
+		t.Fatalf("relative inspect stdout leaked host path: %s", relOut.String())
+	}
+	var plainReport qbase.Inspection
+	if err := json.Unmarshal(relOut.Bytes(), &plainReport); err != nil {
+		t.Fatalf("invalid plain JSON stdout: %v\n%s", err, relOut.String())
+	}
+	if plainReport.Protocol != qbase.ProtocolPlain || plainReport.VaultName != "" ||
+		plainReport.Source == nil || plainReport.Source.SHA256 != domain.Hash(plainFile) {
+		t.Fatalf("unexpected plain report: %+v", plainReport)
+	}
+
 	// Rejection paths: forbidden output roots, traversal, symlink vault, hardlink source, overlap, bad CLI flags.
 	if err := os.Link(filepath.Join(vault, "works/essay.md"), filepath.Join(vault, "wiki/hard.md")); err != nil {
 		t.Fatal(err)
@@ -102,10 +138,12 @@ func TestQBaseInspectCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	missingVault := filepath.Join(t.TempDir(), "nonexistent-host-vault")
 	rejectCases := []struct {
 		name string
 		args []string
 	}{
+		{"missing_vault_dir", []string{"qbase", "inspect", "--vault", missingVault, "--project-dir", "projects/ledger"}},
 		{"forbidden_raw", []string{"qbase", "inspect", "--vault", vault, "--project-dir", "raw/samples"}},
 		{"forbidden_works", []string{"qbase", "inspect", "--vault", vault, "--project-dir", "works/book"}},
 		{"forbidden_daily", []string{"qbase", "inspect", "--vault", vault, "--project-dir", "daily/2026"}},
@@ -136,6 +174,9 @@ func TestQBaseInspectCLI(t *testing.T) {
 			}
 			if strings.TrimSpace(errOut) == "" {
 				t.Fatalf("expected diagnostic stderr on failure for %s", tc.name)
+			}
+			if strings.Contains(errOut, vault) || strings.Contains(errOut, vaultLink) || strings.Contains(errOut, missingVault) {
+				t.Fatalf("stderr leaked absolute host vault path for %s: %q", tc.name, errOut)
 			}
 		})
 	}

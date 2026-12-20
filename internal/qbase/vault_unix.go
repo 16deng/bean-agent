@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -40,7 +41,7 @@ func Open(rootPath string) (*Vault, error) {
 	clean := filepath.Clean(rootPath)
 	fd, err := unix.Open(clean, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return nil, classifyDirOpenErr(clean, err)
+		return nil, classifyDirOpenErr("vault root", err)
 	}
 	var st unix.Stat_t
 	if err := unix.Fstat(fd, &st); err != nil {
@@ -181,19 +182,8 @@ func (v *Vault) checkDisjointSourceDir(sourceDir, outNorm string, outNodes []dir
 	if !srcExists {
 		return "", fmt.Errorf("source directory %q does not exist: %w", srcNorm, domain.Missing)
 	}
-	srcLeaf := srcNodes[len(srcNodes)-1]
-	for _, n := range outNodes {
-		if sameDir(srcLeaf, n) {
-			return "", fmt.Errorf("source directory %q physically overlaps output directory %q: %w", srcNorm, outNorm, domain.Denied)
-		}
-	}
-	if outExists {
-		outLeaf := outNodes[len(outNodes)-1]
-		for _, n := range srcNodes {
-			if sameDir(outLeaf, n) {
-				return "", fmt.Errorf("output directory %q physically overlaps source directory %q: %w", outNorm, srcNorm, domain.Denied)
-			}
-		}
+	if hasPhysicalOverlap(srcNodes, outNodes, outExists) {
+		return "", fmt.Errorf("source directory %q physically overlaps output directory %q: %w", srcNorm, outNorm, domain.Denied)
 	}
 	return srcNorm, nil
 }
@@ -249,13 +239,8 @@ func (v *Vault) readSourceWithOutput(sourceFile, outNorm string, outNodes []dirN
 	}
 	defer parentDir.Close()
 
-	if outExists {
-		outLeaf := outNodes[len(outNodes)-1]
-		for _, n := range srcNodes {
-			if sameDir(outLeaf, n) {
-				return "", nil, fmt.Errorf("source file %q physically lies inside output directory %q: %w", srcNorm, outNorm, domain.Denied)
-			}
-		}
+	if hasFileInOutput(srcNodes, outNodes, outExists) {
+		return "", nil, fmt.Errorf("source file %q physically lies inside output directory %q: %w", srcNorm, outNorm, domain.Denied)
 	}
 
 	f, _, err := openRegularNoFollow(parentDir, base)
@@ -290,7 +275,7 @@ func (v *Vault) PublishOutput(projectDir, subdir, filename string, content []byt
 	if err != nil {
 		return PublishReceipt{}, err
 	}
-	if maxBytes <= 0 || len(content) == 0 || len(content) > maxBytes || !utf8.Valid(content) || bytes.IndexByte(content, 0) >= 0 {
+	if maxBytes <= 0 || maxBytes > MaxInspectSourceBytes || len(content) == 0 || len(content) > maxBytes || !utf8.Valid(content) || bytes.IndexByte(content, 0) >= 0 {
 		return PublishReceipt{}, domain.Invalid
 	}
 
@@ -443,6 +428,40 @@ func sameDir(a, b dirNode) bool {
 	return a.dev == b.dev && a.ino == b.ino
 }
 
+func hasPhysicalOverlap(srcNodes, outNodes []dirNode, outExists bool) bool {
+	if len(srcNodes) == 0 || len(outNodes) == 0 {
+		return false
+	}
+	srcLeaf := srcNodes[len(srcNodes)-1]
+	for _, n := range outNodes {
+		if sameDir(srcLeaf, n) {
+			return true
+		}
+	}
+	if outExists {
+		outLeaf := outNodes[len(outNodes)-1]
+		for _, n := range srcNodes {
+			if sameDir(outLeaf, n) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasFileInOutput(srcNodes, outNodes []dirNode, outExists bool) bool {
+	if !outExists || len(srcNodes) == 0 || len(outNodes) == 0 {
+		return false
+	}
+	outLeaf := outNodes[len(outNodes)-1]
+	for _, n := range srcNodes {
+		if sameDir(outLeaf, n) {
+			return true
+		}
+	}
+	return false
+}
+
 func classifyDirOpenErr(target string, err error) error {
 	switch {
 	case errors.Is(err, unix.ENOENT):
@@ -458,10 +477,14 @@ func openRegularNoFollow(dir *os.File, name string) (*os.File, unix.Stat_t, erro
 	var st unix.Stat_t
 	fd, err := unix.Openat(int(dir.Fd()), name, unix.O_NOFOLLOW|unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
-		if errors.Is(err, unix.ELOOP) {
+		switch {
+		case errors.Is(err, unix.ELOOP):
 			return nil, st, fmt.Errorf("symlink %q is not allowed: %w", name, domain.Denied)
+		case errors.Is(err, unix.ENXIO), errors.Is(err, unix.EOPNOTSUPP):
+			return nil, st, fmt.Errorf("special file %q is not allowed: %w", name, domain.Denied)
+		default:
+			return nil, st, err
 		}
-		return nil, st, err
 	}
 	f := os.NewFile(uintptr(fd), name)
 	if err := unix.Fstat(fd, &st); err != nil {
@@ -476,6 +499,9 @@ func openRegularNoFollow(dir *os.File, name string) (*os.File, unix.Stat_t, erro
 }
 
 func readBounded(f *os.File, limit int) ([]byte, error) {
+	if limit <= 0 || int64(limit) >= math.MaxInt64 {
+		return nil, domain.Invalid
+	}
 	b, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
 	if err != nil {
 		return nil, err

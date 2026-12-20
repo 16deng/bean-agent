@@ -123,13 +123,13 @@ func ValidateProjectDir(rel string) (string, error) {
 	if len(parts) < 2 {
 		return "", fmt.Errorf("output project directory %q must specify a project under projects/: %w", rel, domain.Denied)
 	}
-	if !projectSlugPattern.MatchString(parts[1]) {
-		return "", fmt.Errorf("invalid project directory slug %q: %w", parts[1], domain.Invalid)
-	}
 	for _, part := range parts[1:] {
 		if strings.HasPrefix(part, ".") {
 			return "", fmt.Errorf("hidden segment %q is not allowed in output path: %w", part, domain.Denied)
 		}
+	}
+	if !projectSlugPattern.MatchString(parts[1]) {
+		return "", fmt.Errorf("invalid project directory slug %q: %w", parts[1], domain.Invalid)
 	}
 	return rel, nil
 }
@@ -182,6 +182,7 @@ func ValidateMarkdownFilename(name string) (string, error) {
 }
 
 // FallbackMarkdownName builds the deterministic conflict-preserving backup filename.
+// The result always satisfies ValidateMarkdownFilename.
 func FallbackMarkdownName(name, digest string) (string, error) {
 	if _, err := ValidateMarkdownFilename(name); err != nil {
 		return "", err
@@ -189,7 +190,11 @@ func FallbackMarkdownName(name, digest string) (string, error) {
 	if !domain.ValidDigest(digest) {
 		return "", domain.Invalid
 	}
+	const maxFallbackStem = 114 // 114 + len("-bean-") + 8 == 128
 	stem := strings.TrimSuffix(name, ".md")
+	if len(stem) > maxFallbackStem {
+		stem = stem[:maxFallbackStem]
+	}
 	return stem + "-bean-" + digest[:8] + ".md", nil
 }
 
