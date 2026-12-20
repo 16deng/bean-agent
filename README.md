@@ -92,6 +92,8 @@ sh scripts/try-coding.sh
 | 核对退回原因，重新审查修正版 | [版本审查与返工](docs/ba-09-review.md) |
 | 在 Linux 上带走已签收的交付 | [导出 ZIP](docs/issue-export.md) |
 
+完整文档按主题导航见 [文档总索引](docs/README.md)。
+
 ## 开发
 
 ```sh

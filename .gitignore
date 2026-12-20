@@ -1,0 +1,15 @@
+# Local build outputs
+/bean
+/bean.exe
+/out/
+
+# Python caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# OS and editor artifacts
+.DS_Store
+Thumbs.db
+*.swp
+*.tmp
