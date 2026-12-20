@@ -62,8 +62,8 @@
 
 - [BA-03 原始运行记录](evidence/ba-03-coding.json)
 - aw v1.3 设计参考（原始参考资料，保持原样）：
-  - [产品需求](references/aw-v1.3/aw-v1-product.md)
-  - [技术架构](references/aw-v1.3/aw-v1-architecture.md)
-  - [实施与验证](references/aw-v1.3/aw-v1-development.md)
-  - [开发规范](references/aw-v1.3/aw-v1-development-standards.md)
-  - [软件设计说明书](references/aw-v1.3/aw-v1-sdd.md)
+  - 产品需求
+  - 技术架构
+  - 实施与验证
+  - 开发规范
+  - 软件设计说明书

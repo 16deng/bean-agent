@@ -214,6 +214,32 @@ func run(args []string) error {
 		_, e = os.Stdout.Write(v.File)
 		return e
 	}
+	if args[0] == "fixture-main" || args[0] == "fixture-worker" {
+		if len(args) < 2 {
+			return errors.New(clientUsage)
+		}
+		id, e := postgres.Revision(args[1])
+		if e != nil {
+			return e
+		}
+		var d domain.Delivery
+		switch {
+		case args[0] == "fixture-main" && len(args) == 3:
+			d, e = legacyFixtureMain(ctx, c, domain.Selection{Revision: id, Digest: args[2]}, func(q domain.Delivery) error { return json.NewEncoder(os.Stdout).Encode(q) })
+		case args[0] == "fixture-worker" && len(args) == 2:
+			d, e = legacyFixtureWorker(ctx, c, id)
+		default:
+			return errors.New(clientUsage)
+		}
+		if e != nil {
+			var fault domain.Fault
+			if errors.As(e, &fault) {
+				_ = json.NewEncoder(os.Stdout).Encode(map[string]string{"error": string(fault)})
+			}
+			return e
+		}
+		return json.NewEncoder(os.Stdout).Encode(d)
+	}
 	method, path, body, e := request(args)
 	if e != nil {
 		return e

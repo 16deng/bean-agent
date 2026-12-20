@@ -19,7 +19,7 @@ bash ci/check_go.sh
 
 当根目录有 `go.mod` 时，工作流按它指定的 Go 版本构建、执行 `go vet` 和测试。Ubuntu 运行 `bash ci/check_go.sh --postgres`，启动临时 PostgreSQL 实例供测试使用。macOS 仍运行 `bash ci/check_go.sh`，沿用 `go test -count=1 ./...`，不启动临时数据库，也不校验测试事件。缺少根目录的 `go.mod` 时，默认模式明确显示跳过并成功退出，`--postgres` 模式则报错并以非零状态退出。
 
-PostgreSQL 模式运行一次 `go test -json -count=1 ./...`。即使测试命令成功退出，也必须在 `github.com/16deng/bean-agent/cmd/bean` 包里有一条 JSON 事件的 `Test` 精确等于 `TestUpgradeFromBA01`，且 `Action` 为 `pass`。包级通过、子测试通过或日志中出现测试名都不能替代这条事件。目标测试被跳过或未找到这条通过事件时，校验失败。
+PostgreSQL 模式运行一次 `go test -json -count=1 ./...`。即使测试命令成功退出，也必须在 `github.com/16deng/bean-agent/cmd/bean-server` 包里有一条 JSON 事件的 `Test` 精确等于 `TestUpgradeFromBA01`，且 `Action` 为 `pass`。包级通过、子测试通过或日志中出现测试名都不能替代这条事件。目标测试被跳过或未找到这条通过事件时，校验失败。
 
 缺少 PostgreSQL 服务端程序或临时实例初始化、启动失败属于环境准备错误。Go 构建或 `go vet` 失败会直接中止检查。Go 测试命令本身失败时保留其非零退出状态，不按事件缺失处理。
 

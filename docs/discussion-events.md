@@ -18,7 +18,7 @@ bean events 64
 
 移植基于 AW 分支 `goal/v1-delivery` 的提交 `72271b32d11c82ec3aabca91cec36204a8fe7444`。AW 的 `internal/store/postgres/store.go` 在事件事务中递增讨论序号，`internal/store/postgres/main_packet.go` 的 `MainPacket` 在只读快照中读取最多 64 条元数据，再计算下一页游标。BeanAgent 复用了这段分页读取逻辑，用自己的 ledger 讨论、权限和方案版本字段接入。独立的时钟行和数据库触发器用于兼容只认识旧字段的写入端。本次不包含 AW 的主会话换任、设备传输或知识权限。
 
-从仓库根目录可用以下命令在临时 PostgreSQL 中复验。[并发写入测试](../cmd/bean/event_order_test.go)实际等待后一笔事务被前一笔阻塞，[终端续读测试](../cmd/bean/events_cli_test.go)覆盖跨页、重启和空页，[升级测试](../cmd/bean/event_upgrade_test.go)覆盖旧记录和旧写入语句。
+从仓库根目录可用以下命令在临时 PostgreSQL 中复验。[并发写入测试](../cmd/bean-server/event_order_test.go)实际等待后一笔事务被前一笔阻塞，[终端续读测试](../cmd/bean-server/events_cli_test.go)覆盖跨页、重启和空页，[升级测试](../cmd/bean-server/event_upgrade_test.go)覆盖旧记录和旧写入语句。
 
 ```sh
 sh scripts/test-postgres.sh go test -race -count=1 -run '^(TestDiscussionEventCommitOrder|TestDiscussionEventsCLIResumesAfterRestart|TestEventCursorUpgradeFrom001|TestLedgerEventAPI|TestEvents|TestEventsRejectsNegativeCursor)$' ./cmd/bean ./internal/client
