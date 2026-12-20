@@ -398,8 +398,9 @@ func TestReadBoundedOverflowGuardAndSpecialFiles(t *testing.T) {
 	defer v.Close()
 
 	// Unix domain socket in source path must be classified as domain.Denied.
-	sockPath := filepath.Join(vaultRoot, "wiki/sock.md")
-	ln, err := net.Listen("unix", sockPath)
+	// Bind with a short relative name so long macOS $TMPDIR paths never exceed sun_path limits.
+	t.Chdir(filepath.Join(vaultRoot, "wiki"))
+	ln, err := net.Listen("unix", "sock.md")
 	if err != nil {
 		t.Fatalf("listen unix socket: %v", err)
 	}

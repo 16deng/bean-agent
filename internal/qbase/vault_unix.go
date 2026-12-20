@@ -499,7 +499,7 @@ func openRegularNoFollow(dir *os.File, name string) (*os.File, unix.Stat_t, erro
 }
 
 func readBounded(f *os.File, limit int) ([]byte, error) {
-	if limit <= 0 || int64(limit) >= math.MaxInt64 {
+	if limit <= 0 || limit == math.MaxInt {
 		return nil, domain.Invalid
 	}
 	b, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
