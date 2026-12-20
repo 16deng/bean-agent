@@ -79,7 +79,13 @@ func run(args []string) error {
 		})
 	}
 	if args[0] == "qbase" {
-		return runQBase(args[1:], os.Stdout)
+		return runQBase(args[1:], os.Stdout, func() (client.Client, error) {
+			addr, err := address()
+			if err != nil {
+				return client.Client{}, err
+			}
+			return commandClient(addr)
+		})
 	}
 	if args[0] == "shell" {
 		if len(args) != 1 {

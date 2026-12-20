@@ -259,6 +259,20 @@ func (v *Vault) readSourceWithOutput(sourceFile, outNorm string, outNodes []dirN
 	return srcNorm, data, nil
 }
 
+// CheckOutputSubdir validates <projectDir>/bean/<subdir> read-only without creating directories.
+func (v *Vault) CheckOutputSubdir(projectDir, subdir string) error {
+	projNorm, err := ValidateProjectDir(projectDir)
+	if err != nil {
+		return err
+	}
+	subNorm, err := ValidateOutputSubdir(subdir)
+	if err != nil {
+		return err
+	}
+	_, _, err = v.walkExistingDirs(path.Join(OutputDir(projNorm), subNorm))
+	return err
+}
+
 // PublishOutput exclusively publishes UTF-8 Markdown into <projectDir>/bean/<subdir>/<filename>.
 // Existing byte-identical files succeed idempotently; differing existing files are preserved
 // and a deterministic fallback name is tried once before returning ErrFileConflict.
