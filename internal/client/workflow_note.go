@@ -92,3 +92,81 @@ func workflowNotesPath(projectID string) string {
 func workflowNoteFields(note *domain.ProjectMarkdownReceipt) map[string]any {
 	return map[string]any{"alias": &note.Alias, "version": &note.Version, "sha256": &note.Digest}
 }
+
+func (c Client) ImportWorkflowQBaseNote(ctx context.Context, projectID, alias string, req domain.WorkflowQBaseNoteImport) (domain.WorkflowNoteQBaseOrigin, error) {
+	if !domain.ValidProjectID(projectID) || req.Validate(alias) != nil {
+		return domain.WorkflowNoteQBaseOrigin{}, domain.Invalid
+	}
+	path := workflowNotesPath(projectID) + "/" + url.PathEscape(alias) + "/qbase-import"
+	raw, err := c.call(ctx, http.MethodPut, path, req, http.StatusOK)
+	if err != nil {
+		return domain.WorkflowNoteQBaseOrigin{}, err
+	}
+	origin, ok := parseWorkflowNoteQBaseOrigin(raw)
+	if !ok || origin.Alias != alias || origin.Version != *req.Expected+1 || origin.Digest != req.Digest || !equalQBaseSource(origin.Source, req.Source) {
+		return domain.WorkflowNoteQBaseOrigin{}, invalidReply
+	}
+	return origin, nil
+}
+
+func (c Client) WorkflowNoteQBaseSource(ctx context.Context, projectID, alias string, version int) (domain.WorkflowNoteQBaseOrigin, error) {
+	if !domain.ValidProjectID(projectID) || !domain.ValidProjectMarkdownAlias(alias) || version < 1 || version > domain.MaxProjectMarkdownVersion {
+		return domain.WorkflowNoteQBaseOrigin{}, domain.Invalid
+	}
+	path := workflowNotesPath(projectID) + "/" + url.PathEscape(alias) + "/versions/" + strconv.Itoa(version) + "/qbase-source"
+	raw, err := c.call(ctx, http.MethodGet, path, nil, http.StatusOK)
+	if err != nil {
+		return domain.WorkflowNoteQBaseOrigin{}, err
+	}
+	origin, ok := parseWorkflowNoteQBaseOrigin(raw)
+	if !ok || origin.Alias != alias || origin.Version != version {
+		return domain.WorkflowNoteQBaseOrigin{}, invalidReply
+	}
+	return origin, nil
+}
+
+func parseWorkflowNoteQBaseOrigin(raw []byte) (domain.WorkflowNoteQBaseOrigin, bool) {
+	var origin domain.WorkflowNoteQBaseOrigin
+	var rawSource json.RawMessage
+	fields := workflowNoteFields(&origin.ProjectMarkdownReceipt)
+	fields["source"] = &rawSource
+	if !exactFields(raw, fields) || len(rawSource) == 0 {
+		return domain.WorkflowNoteQBaseOrigin{}, false
+	}
+	var vaultName, rangeRaw json.RawMessage
+	if !receiptFields(rawSource,
+		map[string]any{"kind": &origin.Source.Kind, "rel_path": &origin.Source.RelPath, "source_sha256": &origin.Source.SourceSHA256},
+		map[string]any{"vault_name": &vaultName, "range_bytes": &rangeRaw},
+	) {
+		return domain.WorkflowNoteQBaseOrigin{}, false
+	}
+	if len(vaultName) != 0 {
+		if vaultName[0] != '"' || json.Unmarshal(vaultName, &origin.Source.VaultName) != nil || origin.Source.VaultName == "" {
+			return domain.WorkflowNoteQBaseOrigin{}, false
+		}
+	}
+	if len(rangeRaw) != 0 {
+		var r domain.QBaseByteRange
+		if rangeRaw[0] != '[' || json.Unmarshal(rangeRaw, &r) != nil {
+			return domain.WorkflowNoteQBaseOrigin{}, false
+		}
+		origin.Source.RangeBytes = &r
+	}
+	if origin.Validate() != nil {
+		return domain.WorkflowNoteQBaseOrigin{}, false
+	}
+	return origin, true
+}
+
+func equalQBaseSource(a, b domain.QBaseFileSource) bool {
+	if a.Kind != b.Kind || a.VaultName != b.VaultName || a.RelPath != b.RelPath || a.SourceSHA256 != b.SourceSHA256 {
+		return false
+	}
+	if (a.RangeBytes == nil) != (b.RangeBytes == nil) {
+		return false
+	}
+	if a.RangeBytes != nil && *a.RangeBytes != *b.RangeBytes {
+		return false
+	}
+	return true
+}

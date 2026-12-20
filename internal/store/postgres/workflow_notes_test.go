@@ -251,3 +251,97 @@ func TestWorkflowNoteConcurrentExpectedVersions(t *testing.T) {
 		t.Fatalf("concurrent publication stored %d versions, want 1", count)
 	}
 }
+
+func TestWorkflowNoteQBaseImportAndSourceIsolation(t *testing.T) {
+	s := newWorkflowPlanStore(t)
+	ctx := t.Context()
+	bootstrap := domain.Hash([]byte("qbase store fixture main"))
+	activeMain := WithMainCredential(ctx, bootstrap, bootstrap)
+
+	body := []byte("# Month Rules\n\nUse Asia/Shanghai.\n")
+	exp0 := 0
+	imp := domain.WorkflowQBaseNoteImport{
+		ProjectMarkdownSave: domain.ProjectMarkdownSave{Expected: &exp0, Digest: domain.Hash(body), Content: body},
+		Source: domain.QBaseFileSource{
+			Kind:         domain.QBaseFileSourceKind,
+			VaultName:    "ledger-vault",
+			RelPath:      "wiki/month-rules.md",
+			SourceSHA256: domain.Hash(body),
+		},
+	}
+
+	// Non-owner cannot import.
+	if _, err := s.ImportWorkflowQBaseNote(activeMain, "main", workflowProject, "rules", imp); err != domain.Denied {
+		t.Fatalf("main import err = %v, want domain.Denied", err)
+	}
+	if _, err := s.ImportWorkflowQBaseNote(ctx, "device:worker", workflowProject, "rules", imp); err != domain.Denied {
+		t.Fatalf("device import err = %v, want domain.Denied", err)
+	}
+
+	// Owner imports v1; exact replay succeeds idempotently; differing source at same expected fails with Stale.
+	v1, err := s.ImportWorkflowQBaseNote(ctx, "owner", workflowProject, "rules", imp)
+	if err != nil || v1.Version != 1 || v1.Alias != "rules" || v1.Source.RelPath != "wiki/month-rules.md" {
+		t.Fatalf("v1 import = (%+v, %v)", v1, err)
+	}
+	replay, err := s.ImportWorkflowQBaseNote(ctx, "owner", workflowProject, "rules", imp)
+	if err != nil || replay.Version != 1 || replay.Digest != v1.Digest || replay.Source.RelPath != v1.Source.RelPath {
+		t.Fatalf("exact replay = (%+v, %v)", replay, err)
+	}
+	diffSource := imp
+	diffSource.Source.RelPath = "wiki/other-rules.md"
+	if _, err := s.ImportWorkflowQBaseNote(ctx, "owner", workflowProject, "rules", diffSource); err != domain.Stale {
+		t.Fatalf("different source replay err = %v, want domain.Stale", err)
+	}
+	// Plain PublishWorkflowNote replay must not collide with a qbase-imported version.
+	if _, err := s.PublishWorkflowNote(ctx, "owner", workflowProject, "rules", imp.ProjectMarkdownSave); err != domain.Stale {
+		t.Fatalf("plain publish replay against qbase version err = %v, want domain.Stale", err)
+	}
+
+	// Manual note without qbase source returns Missing on WorkflowNoteQBaseSource.
+	manual := publishWorkflowNoteFixture(t, s, workflowProject, "manual", 0, "# Manual\n")
+	if _, err := s.WorkflowNoteQBaseSource(ctx, "owner", workflowProject, manual.Alias, manual.Version); err != domain.Missing {
+		t.Fatalf("manual note qbase source err = %v, want domain.Missing", err)
+	}
+
+	// Before approval: owner sees qbase source; main and device cannot see unshared version.
+	gotOwner, err := s.WorkflowNoteQBaseSource(ctx, "owner", workflowProject, "rules", 1)
+	if err != nil || gotOwner.Digest != v1.Digest || gotOwner.Source.RelPath != "wiki/month-rules.md" {
+		t.Fatalf("owner qbase source = (%+v, %v)", gotOwner, err)
+	}
+	if _, err := s.WorkflowNoteQBaseSource(activeMain, "main", workflowProject, "rules", 1); err != domain.Denied {
+		t.Fatalf("unshared main qbase source err = %v, want domain.Denied", err)
+	}
+	if _, err := s.WorkflowNoteQBaseSource(ctx, "device:worker", workflowProject, "rules", 1); err != domain.Denied {
+		t.Fatalf("device qbase source err = %v, want domain.Denied", err)
+	}
+
+	// After owner approves a plan referencing v1, active main can read v1's qbase source.
+	reading := domain.KnowledgeRead{Hash: v1.Digest, Text: string(body)}
+	titleLayer, err := reading.Layer("title", domain.MaxKnowledgeBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	summaryLayer, err := reading.Layer("summary", domain.MaxKnowledgeBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := workflowPlanFixture()
+	spec.Issues[0].KnowledgeManifest = &domain.KnowledgeManifest{
+		BudgetBytes: 512,
+		Entries: []domain.KnowledgeEntry{{
+			KnowledgeChoice: domain.KnowledgeChoice{ProjectMarkdownReceipt: v1.ProjectMarkdownReceipt, Reason: "Use qbase rules"},
+			TitleHash:       titleLayer.LayerHash,
+			SummaryHash:     summaryLayer.LayerHash,
+		}},
+	}
+	plan := draftWorkflowPlanFixture(t, s, workflowProject, spec)
+	approveWorkflowPlanFixture(t, s, plan)
+
+	gotMain, err := s.WorkflowNoteQBaseSource(activeMain, "main", workflowProject, "rules", 1)
+	if err != nil || gotMain.Digest != v1.Digest || gotMain.Source.RelPath != "wiki/month-rules.md" {
+		t.Fatalf("approved main qbase source = (%+v, %v)", gotMain, err)
+	}
+	if _, err := s.WorkflowNoteQBaseSource(activeMain, "main", otherWorkflowProject, "rules", 1); err != domain.Denied {
+		t.Fatalf("cross-project main qbase source err = %v, want domain.Denied", err)
+	}
+}

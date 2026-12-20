@@ -187,6 +187,83 @@ func TestWorkflowNoteRejectsInvalidInputsBeforeHTTP(t *testing.T) {
 	if _, err := c.WorkflowNote(t.Context(), "demo_1", "guide", 0); err != domain.Invalid {
 		t.Fatalf("version validation = %v", err)
 	}
+	if _, err := c.WorkflowNoteQBaseSource(t.Context(), "demo_1", "guide", 0); err != domain.Invalid {
+		t.Fatalf("qbase source version validation = %v", err)
+	}
+	badImport := domain.WorkflowQBaseNoteImport{
+		ProjectMarkdownSave: valid,
+		Source: domain.QBaseFileSource{
+			Kind:         domain.QBaseFileSourceKind,
+			RelPath:      "works/private.md",
+			SourceSHA256: valid.Digest,
+		},
+	}
+	if _, err := c.ImportWorkflowQBaseNote(t.Context(), "demo_1", "guide", badImport); err != domain.Invalid {
+		t.Fatalf("qbase import validation = %v", err)
+	}
+}
+
+func TestImportAndReadWorkflowQBaseNote(t *testing.T) {
+	content := []byte("# Imported Rule\n\nSummary.\n")
+	expected := 0
+	hash := domain.Hash(content)
+	rng := domain.QBaseByteRange{10, 10 + len(content)}
+	fullHash := domain.Hash([]byte("full-file-content"))
+	req := domain.WorkflowQBaseNoteImport{
+		ProjectMarkdownSave: domain.ProjectMarkdownSave{Expected: &expected, Digest: hash, Content: content},
+		Source: domain.QBaseFileSource{
+			Kind:         domain.QBaseFileSourceKind,
+			VaultName:    "my-qbase",
+			RelPath:      "wiki/rule.md",
+			SourceSHA256: fullHash,
+			RangeBytes:   &rng,
+		},
+	}
+	wantOrigin := domain.WorkflowNoteQBaseOrigin{
+		ProjectMarkdownReceipt: domain.ProjectMarkdownReceipt{Alias: "rule", Version: 1, Digest: hash},
+		Source:                 req.Source,
+	}
+	reply := workflowNoteJSON(t, wantOrigin)
+
+	c := workflowNoteClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPut && r.URL.RequestURI() == "/v2/projects/demo_1/notes/rule/qbase-import":
+			fmt.Fprint(w, reply)
+		case r.Method == http.MethodGet && r.URL.RequestURI() == "/v2/projects/demo_1/notes/rule/versions/1/qbase-source":
+			fmt.Fprint(w, reply)
+		default:
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL)
+		}
+	})
+
+	got, err := c.ImportWorkflowQBaseNote(t.Context(), "demo_1", "rule", req)
+	if err != nil || !reflect.DeepEqual(got, wantOrigin) {
+		t.Fatalf("ImportWorkflowQBaseNote = (%+v, %v), want %+v", got, err, wantOrigin)
+	}
+	gotSrc, err := c.WorkflowNoteQBaseSource(t.Context(), "demo_1", "rule", 1)
+	if err != nil || !reflect.DeepEqual(gotSrc, wantOrigin) {
+		t.Fatalf("WorkflowNoteQBaseSource = (%+v, %v), want %+v", gotSrc, err, wantOrigin)
+	}
+
+	// Reject malformed server replies (wrong range arity, extra fields, mismatched source).
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"three_element_range", strings.Replace(reply, `[10,36]`, `[10,36,99]`, 1)},
+		{"extra_source_field", strings.Replace(reply, `"kind":"qbase_file"`, `"kind":"qbase_file","host":"/etc"`, 1)},
+		{"mismatched_rel_path", strings.Replace(reply, `"wiki/rule.md"`, `"wiki/other.md"`, 1)},
+		{"empty_vault_name", strings.Replace(reply, `"my-qbase"`, `""`, 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			badClient := workflowNoteClient(t, func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprint(w, tc.body)
+			})
+			if _, err := badClient.ImportWorkflowQBaseNote(t.Context(), "demo_1", "rule", req); err != invalidReply {
+				t.Fatalf("%s: err = %v, want invalidReply", tc.name, err)
+			}
+		})
+	}
 }
 
 type workflowNoteTransport http.HandlerFunc

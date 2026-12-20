@@ -188,6 +188,16 @@ func (v *Vault) checkDisjointSourceDir(sourceDir, outNorm string, outNodes []dir
 	return srcNorm, nil
 }
 
+// ReadSourceFile safely reads a verified read-only source file up to maxBytes
+// without requiring an output project-dir mapping.
+func (v *Vault) ReadSourceFile(sourceFile string, maxBytes int) ([]byte, error) {
+	if maxBytes <= 0 || maxBytes > MaxInspectSourceBytes {
+		return nil, domain.Invalid
+	}
+	_, data, err := v.readSourceWithOutput(sourceFile, "", nil, false, "", maxBytes)
+	return data, err
+}
+
 // ReadSource safely reads a verified read-only source file up to maxBytes.
 func (v *Vault) ReadSource(sourceFile, projectDir string, maxBytes int) ([]byte, error) {
 	if maxBytes <= 0 || maxBytes > MaxInspectSourceBytes {
@@ -225,7 +235,7 @@ func (v *Vault) readSourceWithOutput(sourceFile, outNorm string, outNodes []dirN
 	if err != nil {
 		return "", nil, err
 	}
-	if pathWithin(srcNorm, outNorm) {
+	if outNorm != "" && pathWithin(srcNorm, outNorm) {
 		return "", nil, fmt.Errorf("source file %q lies inside output directory %q: %w", srcNorm, outNorm, domain.Denied)
 	}
 	if requiredDir != "" && !pathWithin(srcNorm, requiredDir) {

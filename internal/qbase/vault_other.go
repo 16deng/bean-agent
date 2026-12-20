@@ -20,6 +20,10 @@ func (v *Vault) CheckDisjointDirs(string, string) error {
 	return domain.Unavailable
 }
 
+func (v *Vault) ReadSourceFile(string, int) ([]byte, error) {
+	return nil, domain.Unavailable
+}
+
 func (v *Vault) ReadSource(string, string, int) ([]byte, error) {
 	return nil, domain.Unavailable
 }
