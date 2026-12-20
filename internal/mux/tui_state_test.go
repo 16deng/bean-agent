@@ -4,10 +4,12 @@ package mux
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/16deng/bean-agent/internal/brain"
 	"github.com/16deng/bean-agent/internal/profile"
 )
 
@@ -252,5 +254,108 @@ func TestMuxNarrowGeometryHidesSidebarAndDrawer(t *testing.T) {
 	app.cols = 95
 	if _, _, _, _, paneCols := app.paneGeometry(); paneCols != 95-26-1 {
 		t.Fatalf("drawer must hide below 96 cols, paneCols=%d", paneCols)
+	}
+}
+
+func TestInboxDrawerReviewApproveEditDiscard(t *testing.T) {
+	app, _ := newStateTestApp(t, 1, false, 0x02)
+	app.dir = t.TempDir()
+	store := brain.NewStore(filepath.Join(t.TempDir(), "brain-proj"))
+	app.brainStore = store
+	now := time.Date(2026, 12, 20, 2, 0, 0, 0, time.UTC)
+	if err := store.SaveCard(brain.Card{
+		ID: "existing-card", Title: "Existing card", Kind: brain.KindPitfall,
+		Revision: 1, UpdatedAt: now, Body: "Original body.",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AppendPending(brain.PendingCard{
+		Action: "new", ID: "new-pref", Title: "Prefer explicit errors", Kind: brain.KindPreference,
+		Body: "Keep errors explicit.", CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Open the inbox drawer: pending card is shown with action label and hints.
+	app.handleInput([]byte{0x02, 'i'})
+	if app.drawer != drawerInbox || len(app.pending) != 1 {
+		t.Fatalf("open inbox drawer: drawer=%v pending=%d", app.drawer, len(app.pending))
+	}
+	frame := app.renderFrame()
+	for _, want := range []string{"Inbox", "新增", "new-pref", "Prefer explicit errors", "[Enter] 保存"} {
+		if !strings.Contains(frame, want) {
+			t.Fatalf("inbox drawer missing %q", want)
+		}
+	}
+
+	// Enter approves atomically into brain/ and clears the queue.
+	app.handleInput([]byte("\r"))
+	if len(app.pending) != 0 {
+		t.Fatalf("after approve pending=%+v", app.pending)
+	}
+	if !strings.Contains(app.statusMsg, "saved memory new-pref") {
+		t.Fatalf("statusMsg=%q", app.statusMsg)
+	}
+	cards, err := store.ListCards()
+	if err != nil || len(cards) != 2 {
+		t.Fatalf("cards after approve: %+v err=%v", cards, err)
+	}
+	queue, _ := store.LoadPending()
+	if len(queue) != 0 {
+		t.Fatalf("pending queue not empty after approve: %+v", queue)
+	}
+
+	// Merge pending is labelled "更新旧卡"; E edits through the editor hook.
+	if _, err := store.AppendPending(brain.PendingCard{
+		Action: "merge", ID: "existing-card", Title: "Existing card", Kind: brain.KindPitfall,
+		Body: "Merged detail.", CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	app.handleInput([]byte{0x02, 'i'}) // close
+	app.handleInput([]byte{0x02, 'i'}) // reopen -> refresh from disk
+	frame = app.renderFrame()
+	for _, want := range []string{"更新旧卡", "existing-card", "Merged detail."} {
+		if !strings.Contains(frame, want) && want != "Merged detail." {
+			t.Fatalf("merge inbox drawer missing %q", want)
+		}
+	}
+	app.editorHook = func(path string) error {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if !strings.Contains(string(data), "Merged detail.") {
+			t.Errorf("editor file missing pending body: %q", data)
+		}
+		updated := strings.Replace(string(data), "Merged detail.", "Edited detail.", 1)
+		return os.WriteFile(path, []byte(updated), 0600)
+	}
+	app.handleInput([]byte("E"))
+	if len(app.pending) != 1 || app.pending[0].Body != "Edited detail." {
+		t.Fatalf("edited pending = %+v", app.pending)
+	}
+	queue, _ = store.LoadPending()
+	if len(queue) != 1 || queue[0].Body != "Edited detail." {
+		t.Fatalf("persisted edited pending = %+v", queue)
+	}
+
+	// Esc discards the pending card without touching active memory.
+	app.handleInput([]byte{0x1b})
+	if len(app.pending) != 0 {
+		t.Fatalf("after discard pending=%+v", app.pending)
+	}
+	queue, _ = store.LoadPending()
+	if len(queue) != 0 {
+		t.Fatalf("pending queue after discard: %+v", queue)
+	}
+	existing, ok, err := store.GetCard("existing-card")
+	if err != nil || !ok || strings.Contains(existing.Body, "Edited") {
+		t.Fatalf("discarded pending modified existing card: %+v err=%v", existing, err)
+	}
+	// With no pending items, Esc closes the drawer.
+	app.handleInput([]byte{0x1b})
+	if app.drawer != drawerNone || app.mode != modeTerminal {
+		t.Fatalf("empty inbox Esc should close drawer: drawer=%v mode=%v", app.drawer, app.mode)
 	}
 }

@@ -473,39 +473,43 @@ type muxApp struct {
 	bridge        *BridgeServer
 	closeWG       sync.WaitGroup
 
-	mu              sync.Mutex
-	detachRequested bool
-	quitArmed       byte // 0, 0x11 (Ctrl+Q), or 'q' when quit confirmation is armed
-	rows            int
-	cols            int
-	sessions        []*Session
-	selected        int
-	focus           focusMode
-	mode            inputMode
-	drawer          drawerKind
-	prefixKey       byte
-	prefixName      string
-	brainStore      *brain.Store
-	brainCards      []brain.Card
-	brainReceipt    *brain.ContextReceipt
-	mainProfileID   string
-	detectors       map[string]*StateDetector
-	baseStates      map[string]AgentState
-	states          map[string]AgentState
-	unread          map[string]bool
-	pickerIdx       int
-	confirmIdx      int
-	commentTaskID   string
-	commentBuf      string
-	inspectTaskID   string
-	inspectSession  *Session
-	inspectDiffStat string
-	inspectPatch    string
-	inspectReady    bool
-	inspectScroll   int
-	nextWorker      int
-	worktreeRoot    string
-	statusMsg       string
+	mu                  sync.Mutex
+	detachRequested     bool
+	quitArmed           byte // 0, 0x11 (Ctrl+Q), or 'q' when quit confirmation is armed
+	rows                int
+	cols                int
+	sessions            []*Session
+	selected            int
+	focus               focusMode
+	mode                inputMode
+	drawer              drawerKind
+	prefixKey           byte
+	prefixName          string
+	brainStore          *brain.Store
+	brainCards          []brain.Card
+	brainReceipt        *brain.ContextReceipt
+	pending             []brain.PendingCard
+	pendingIdx          int
+	extractionTriggered map[string]bool
+	editorHook          func(path string) error
+	mainProfileID       string
+	detectors           map[string]*StateDetector
+	baseStates          map[string]AgentState
+	states              map[string]AgentState
+	unread              map[string]bool
+	pickerIdx           int
+	confirmIdx          int
+	commentTaskID       string
+	commentBuf          string
+	inspectTaskID       string
+	inspectSession      *Session
+	inspectDiffStat     string
+	inspectPatch        string
+	inspectReady        bool
+	inspectScroll       int
+	nextWorker          int
+	worktreeRoot        string
+	statusMsg           string
 
 	redrawCh chan struct{}
 }
@@ -567,6 +571,180 @@ func (a *muxApp) refreshBrainDrawerLocked() {
 	}
 }
 
+func (a *muxApp) refreshPendingLocked() {
+	if a.brainStore == nil {
+		a.pending = nil
+		a.pendingIdx = 0
+		return
+	}
+	if items, err := a.brainStore.LoadPending(); err == nil {
+		a.pending = items
+	}
+	if len(a.pending) == 0 {
+		a.pendingIdx = 0
+	} else {
+		a.pendingIdx = clampInt(a.pendingIdx, 0, len(a.pending)-1)
+	}
+}
+
+func (a *muxApp) savePendingQueueLocked() {
+	if a.brainStore == nil {
+		return
+	}
+	if err := a.brainStore.SavePending(a.pending); err != nil {
+		a.statusMsg = "save pending queue: " + err.Error()
+	}
+}
+
+func (a *muxApp) approvePendingLocked() {
+	if a.brainStore == nil || len(a.pending) == 0 {
+		return
+	}
+	a.pendingIdx = clampInt(a.pendingIdx, 0, len(a.pending)-1)
+	item := a.pending[a.pendingIdx]
+	card, err := a.brainStore.ApprovePending(item, time.Now())
+	if err != nil {
+		a.statusMsg = "memory save failed: " + err.Error()
+		return
+	}
+	a.pending = append(a.pending[:a.pendingIdx], a.pending[a.pendingIdx+1:]...)
+	if len(a.pending) == 0 {
+		a.pendingIdx = 0
+	} else if a.pendingIdx >= len(a.pending) {
+		a.pendingIdx = len(a.pending) - 1
+	}
+	a.savePendingQueueLocked()
+	a.refreshBrainDrawerLocked()
+	a.statusMsg = "saved memory " + card.ID
+}
+
+func (a *muxApp) discardPendingLocked() {
+	if len(a.pending) == 0 {
+		return
+	}
+	a.pendingIdx = clampInt(a.pendingIdx, 0, len(a.pending)-1)
+	id := a.pending[a.pendingIdx].ID
+	a.pending = append(a.pending[:a.pendingIdx], a.pending[a.pendingIdx+1:]...)
+	if len(a.pending) == 0 {
+		a.pendingIdx = 0
+	} else if a.pendingIdx >= len(a.pending) {
+		a.pendingIdx = len(a.pending) - 1
+	}
+	a.savePendingQueueLocked()
+	a.statusMsg = "discarded pending memory " + id
+}
+
+func (a *muxApp) editPendingLocked() {
+	if a.brainStore == nil || len(a.pending) == 0 {
+		return
+	}
+	a.pendingIdx = clampInt(a.pendingIdx, 0, len(a.pending)-1)
+	item := a.pending[a.pendingIdx]
+	rendered, err := brain.RenderPendingCard(item)
+	if err != nil {
+		a.statusMsg = "edit pending: " + err.Error()
+		return
+	}
+	tmp, err := os.CreateTemp("", "bean-pending-*.md")
+	if err != nil {
+		a.statusMsg = "edit pending: " + err.Error()
+		return
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if err := tmp.Chmod(0600); err == nil {
+		_, _ = tmp.Write(rendered)
+	}
+	_ = tmp.Close()
+
+	if err := a.runEditor(tmpPath); err != nil {
+		a.statusMsg = "editor failed: " + err.Error()
+		return
+	}
+	edited, err := os.ReadFile(tmpPath)
+	if err != nil {
+		a.statusMsg = "edit pending: " + err.Error()
+		return
+	}
+	updated, err := brain.ParsePendingCard(edited)
+	if err != nil {
+		a.statusMsg = "edited memory invalid: " + err.Error()
+		return
+	}
+	updated.CreatedAt = item.CreatedAt
+	a.pending[a.pendingIdx] = updated
+	a.savePendingQueueLocked()
+	a.statusMsg = "updated pending memory " + updated.ID
+}
+
+func (a *muxApp) runEditor(path string) error {
+	if a.editorHook != nil {
+		return a.editorHook(path)
+	}
+	editor := strings.TrimSpace(os.Getenv("EDITOR"))
+	if editor == "" {
+		editor = strings.TrimSpace(os.Getenv("VISUAL"))
+	}
+	if editor == "" {
+		editor = "vi"
+	}
+	parts := splitHarnessCommand(editor)
+	if len(parts) == 0 {
+		return errors.New("empty editor command")
+	}
+	cmd := exec.Command(parts[0], append(parts[1:], path)...)
+	if a.in != nil {
+		cmd.Stdin = a.in
+	} else {
+		cmd.Stdin = os.Stdin
+	}
+	if a.out != nil {
+		cmd.Stdout = a.out
+		cmd.Stderr = a.out
+	} else {
+		cmd.Stdout = os.Stdout
+		cmd.Stderr = os.Stderr
+	}
+	return cmd.Run()
+}
+
+// triggerExtractionLocked launches the "less is more" background extraction
+// once per main session after it exits normally. Failures are silent.
+func (a *muxApp) triggerExtractionLocked(sess *Session) {
+	if a.brainStore == nil || sess == nil {
+		return
+	}
+	runtime := strings.ToLower(strings.TrimSpace(a.mainProfileID))
+	if runtime != "claude" && runtime != "codex" {
+		return
+	}
+	if a.extractionTriggered == nil {
+		a.extractionTriggered = make(map[string]bool)
+	}
+	if a.extractionTriggered[sess.ID] {
+		return
+	}
+	a.extractionTriggered[sess.ID] = true
+	store := a.brainStore
+	repoDir := a.dir
+	go func() {
+		outcome, err := brain.ExtractMemory(context.Background(), brain.ExtractOptions{
+			Store:   store,
+			RepoDir: repoDir,
+			Runtime: runtime,
+			Timeout: brain.ExtractionTimeout,
+		})
+		if err != nil || outcome.Skipped || len(outcome.Pending) == 0 {
+			return
+		}
+		a.mu.Lock()
+		a.refreshPendingLocked()
+		a.statusMsg = fmt.Sprintf("%d 条新记忆待确认 (prefix i)", len(a.pending))
+		a.mu.Unlock()
+		a.triggerRedraw()
+	}()
+}
+
 func (a *muxApp) observeStatesLocked(sessions []*Session) {
 	if a.detectors == nil {
 		a.detectors = make(map[string]*StateDetector)
@@ -583,6 +761,9 @@ func (a *muxApp) observeStatesLocked(sessions []*Session) {
 	for i, s := range sessions {
 		if s == nil || s.VT == nil {
 			continue
+		}
+		if s.Role == "main" && s.Exited() {
+			a.triggerExtractionLocked(s)
 		}
 		det := a.detectors[s.ID]
 		if det == nil {
@@ -881,6 +1062,26 @@ func (a *muxApp) handleInput(data []byte) bool {
 				return a.handlePrefixInputLocked(data[1:], wasArmed)
 			}
 		}
+		// Inbox review drawer: Enter approves, E opens $EDITOR, Esc discards.
+		if a.mode == modeTerminal && a.focus == focusTerminal && a.drawer == drawerInbox && len(data) == 1 {
+			switch data[0] {
+			case '\r', '\n':
+				if len(a.pending) > 0 {
+					a.approvePendingLocked()
+					return false
+				}
+			case 'E':
+				if len(a.pending) > 0 {
+					a.editPendingLocked()
+					return false
+				}
+			case 0x1b:
+				if len(a.pending) > 0 {
+					a.discardPendingLocked()
+					return false
+				}
+			}
+		}
 		// Esc closes an open drawer before returning to the session.
 		if a.mode == modeTerminal && a.focus == focusTerminal && a.drawer != drawerNone && string(data) == "\x1b" {
 			a.drawer = drawerNone
@@ -991,6 +1192,9 @@ func (a *muxApp) toggleDrawerLocked(kind drawerKind) {
 		a.drawer = kind
 		if kind == drawerBrain {
 			a.refreshBrainDrawerLocked()
+		}
+		if kind == drawerInbox {
+			a.refreshPendingLocked()
 		}
 	}
 	a.resizeAllLocked()
@@ -1571,6 +1775,8 @@ func (a *muxApp) renderFrame() string {
 		states[id] = st
 	}
 	brainCards := append([]brain.Card(nil), a.brainCards...)
+	pending := append([]brain.PendingCard(nil), a.pending...)
+	pendingIdx := a.pendingIdx
 	var brainReceipt *brain.ContextReceipt
 	if a.brainReceipt != nil {
 		r := *a.brainReceipt
@@ -1690,7 +1896,7 @@ func (a *muxApp) renderFrame() string {
 	if rightW > 0 && drawer != drawerNone {
 		drawerCol := cols - rightW + 1
 		contentW := max(1, rightW-1)
-		drawerLines := buildDrawerLines(drawer, contentW, paneRows, projectName, brainCards, brainReceipt)
+		drawerLines := buildDrawerLines(drawer, contentW, paneRows, projectName, brainCards, brainReceipt, pending, pendingIdx)
 		for r := 0; r < paneRows; r++ {
 			termRow := paneRow + r
 			fmt.Fprintf(&b, "\x1b[%d;%dH\x1b[0m\x1b[90m│\x1b[0m", termRow, drawerCol)
@@ -2004,7 +2210,7 @@ func agentStateGlyph(st AgentState) (string, string) {
 // buildDrawerLines renders the right-side drawer content. Every returned line
 // is exactly contentWidth display columns wide (styles are wrapped around
 // pre-padded plain text, consistent with the sidebar renderer).
-func buildDrawerLines(kind drawerKind, contentWidth, height int, project string, cards []brain.Card, receipt *brain.ContextReceipt) []string {
+func buildDrawerLines(kind drawerKind, contentWidth, height int, project string, cards []brain.Card, receipt *brain.ContextReceipt, pending []brain.PendingCard, pendingIdx int) []string {
 	lines := make([]string, 0, height)
 	if contentWidth <= 0 || height <= 0 {
 		return lines
@@ -2076,9 +2282,33 @@ func buildDrawerLines(kind drawerKind, contentWidth, height int, project string,
 		addStyled("\x1b[1;36m", " Inbox · 待收记忆 · "+project)
 		addStyled("\x1b[2;37m", " [Esc 关]")
 		divider()
-		addPlain(" 暂无待收卡片")
-		addStyled("\x1b[90m", " 后台记忆提炼将在后续步骤接入")
+		if len(pending) == 0 {
+			addPlain(" 暂无待收卡片")
+			addStyled("\x1b[90m", " 后台记忆提炼将在会话正常结束后触发")
+			fill()
+			return lines
+		}
+		for i, p := range pending {
+			if len(lines) >= height-3 {
+				break
+			}
+			marker := "  "
+			if i == pendingIdx {
+				marker = "▸ "
+			}
+			head := fmt.Sprintf(" %s[%s] %s (%s)", marker, p.ActionLabel(), p.ID, p.Kind)
+			if i == pendingIdx {
+				add("\x1b[7;36m" + padClipASCII(head, contentWidth) + "\x1b[0m")
+			} else {
+				addStyled("\x1b[36m", head)
+			}
+			addPlain("    " + sanitizeOneLine(p.Title))
+		}
 		fill()
+		if height >= 4 && len(lines) >= 1 {
+			// Replace the last row with the review key hints.
+			lines[height-1] = "\x1b[90m" + padClipASCII(" [Enter] 保存 · [E] 编辑 · [Esc] 丢弃", contentWidth) + "\x1b[0m"
+		}
 		return lines
 
 	case drawerReview:
