@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/16deng/bean-agent/internal/domain"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -147,64 +146,4 @@ func (f *fixture) call(token, want string, args ...string) map[string]any {
 		f.t.Fatalf("%s: want error %q, got %v %v", args[0], want, v, e)
 	}
 	return v
-}
-func TestApprovalFromCLI(t *testing.T) {
-	f := setup(t)
-	orig := []byte("# 账本导出\n\n金额合计 12.50。\n")
-	file := filepath.Join(f.root, domain.Report)
-	if e := os.MkdirAll(filepath.Dir(file), 0700); e != nil {
-		t.Fatal(e)
-	}
-	if e := os.WriteFile(file, orig, 0600); e != nil {
-		t.Fatal(e)
-	}
-	check := func(approvals, comments float64) {
-		t.Helper()
-		s := f.call(f.main, "", "status")
-		if s["run_count"] != 0.0 || s["approval_count"] != approvals || s["comment_count"] != comments {
-			t.Fatalf("unexpected state: %v", s)
-		}
-		b, e := os.ReadFile(file)
-		if e != nil || !bytes.Equal(b, orig) {
-			t.Fatalf("report changed: %v", e)
-		}
-	}
-	draft := f.call(f.main, "", "draft", "三月账本导出", "main")
-	hash := draft["sha256"].(string)
-	spec := domain.Spec{Path: domain.Report, Operation: domain.FirstLine, Title: "三月账本导出", Acceptor: "main"}
-	specJSON, _ := json.Marshal(draft["spec"])
-	var shown domain.Spec
-	if json.Unmarshal(specJSON, &shown) != nil || shown != spec || hash != spec.Digest() || draft["revision"] != 1.0 {
-		t.Fatal(draft)
-	}
-	f.call(f.main, "plan_not_approved", "delegate", "1", hash)
-	f.call(f.owner, "", "comment", "同意")
-	f.call(f.main, "plan_not_approved", "delegate", "1", hash)
-	f.call(f.main, "scope_denied", "approve", "1", hash)
-	f.call("unknown", "unauthenticated", "approve", "1", hash)
-	f.call(f.owner, "stale_revision", "approve", "1", strings.Repeat("0", 64))
-	check(0, 1)
-	a := f.call(f.owner, "", "approve", "1", hash)
-	if a["approved_by"] != "owner" || a["active"] != true || a["approved_at"] == nil {
-		t.Fatal(a)
-	}
-	f.stop()
-	f.start()
-	for _, v := range []map[string]any{f.call(f.main, "", "show", "1"), f.call(f.owner, "", "approve", "1", hash)} {
-		if v["sha256"] != hash || v["approved_at"] != a["approved_at"] || v["approved_by"] != "owner" || v["active"] != true {
-			t.Fatal(v)
-		}
-	}
-	b := f.call(f.main, "", "draft", "四月账本导出", "owner")
-	hash2 := b["sha256"].(string)
-	f.call(f.main, "plan_not_approved", "delegate", "2", hash2)
-	if f.call(f.main, "", "show", "1")["active"] != true {
-		t.Fatal("draft revoked existing approval")
-	}
-	check(1, 1)
-	f.call(f.owner, "", "approve", "2", hash2)
-	f.call(f.main, "plan_not_approved", "delegate", "1", hash)
-	f.call(f.owner, "stale_revision", "approve", "1", hash)
-	check(2, 1)
-	t.Logf("fixture: original/reopened plan v1=%s actor=owner; report before/after=%s; declined runs=0", hash, domain.Hash(orig))
 }

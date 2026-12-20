@@ -151,7 +151,7 @@ func TestRD03MCPWorkflowNoteSearchApproved(t *testing.T) {
 	checkPage(f.main, project, domain.ProjectMarkdownSearch{Query: "Foreign-only reference"}, nil, "")
 	call(f.main, in("proj_note_search_missing", domain.ProjectMarkdownSearch{}), string(domain.Missing))
 	const next = "fixture-coordinator-note-search-next"
-	if _, err := owner.Call(ctx, http.MethodPost, "/v1/threads/ledger/main", domain.MainHandoff{
+	if _, err := owner.Call(ctx, http.MethodPost, "/v2/main", domain.MainHandoff{
 		ExpectedEpoch: 1, Name: "next-fixture-main", Digest: domain.Hash([]byte(next)),
 	}); err != nil {
 		t.Fatal(err)

@@ -116,7 +116,7 @@ func TestRD03MCPPlanReadHistory(t *testing.T) {
 	read(f.main, workflowPlanReadInput("proj_unknown_plan", first.Revision), string(domain.Missing))
 
 	const nextToken = "fixture-coordinator-plan-read-next"
-	if _, err := owner.Call(ctx, http.MethodPost, "/v1/threads/ledger/main", domain.MainHandoff{
+	if _, err := owner.Call(ctx, http.MethodPost, "/v2/main", domain.MainHandoff{
 		ExpectedEpoch: 1, Name: "next-fixture-main", Digest: domain.Hash([]byte(nextToken)),
 	}); err != nil {
 		t.Fatal(err)

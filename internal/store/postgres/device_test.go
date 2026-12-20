@@ -83,11 +83,11 @@ func TestDeviceUpgradeAndLifecycle(t *testing.T) {
 		return nil
 	}))
 	var before, after int
-	must(base.QueryRow(ctx, "SELECT latest FROM bean_thread").Scan(&before))
+	must(base.QueryRow(ctx, "SELECT latest FROM bean_v2_thread").Scan(&before))
 	s, err := Open(ctx, privateDSN)
 	must(err)
 	defer s.Close()
-	must(s.Pool.QueryRow(ctx, "SELECT latest FROM bean_thread").Scan(&after))
+	must(s.Pool.QueryRow(ctx, "SELECT latest FROM bean_v2_thread").Scan(&after))
 	if before != after {
 		t.Fatal("upgrade changed the existing ledger")
 	}

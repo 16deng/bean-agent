@@ -80,7 +80,7 @@ func TestRD02WorkflowExecuteClaimHTTP(t *testing.T) {
 	legacyWorker := strings.Repeat("w", 40)
 	profile := domain.WorkflowClaimScope{ProjectID: projectID, Device: worker.Device, Generation: worker.Generation,
 		Harness: request.Harness, Role: "developer", Kind: "execute"}
-	handler, err := control.NewWithWorkflowAdmission(&postgres.Store{Pool: pool}, f.owner, f.main, legacyWorker, nil, nil,
+	handler, err := control.NewWithWorkflowAdmission(&postgres.Store{Pool: pool}, f.owner, f.main, legacyWorker, nil,
 		func(scope domain.WorkflowClaimScope) bool { return scope == profile })
 	if err != nil {
 		t.Fatal(err)

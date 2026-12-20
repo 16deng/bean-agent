@@ -29,7 +29,7 @@ sys.exit(reply["status"])
 
 def _go_json(action):
     package = "github.com/16deng/bean-agent/cmd/bean-server"
-    test = {"Package": package, "Test": "TestUpgradeFromBA01"}
+    test = {"Package": package, "Test": "TestV2WorkflowPostgresSentinel"}
     records = [
         {"Action": "start", "Package": package},
         {"Action": "run", **test},

@@ -162,9 +162,6 @@ func TestWorkflowExecuteRetryQueuesOnceAndPreservesLateEvidence(t *testing.T) {
 	if n := workflowPlanCount(t, s, `SELECT count(*) FROM bean_v2_runs WHERE issue_id=$1`, old.IssueID); n != 2 {
 		t.Fatalf("expected original attempt and one replacement, found %d", n)
 	}
-	if n := workflowPlanCount(t, s, `SELECT count(*) FROM bean_runs`); n != 0 {
-		t.Fatalf("retry changed %d legacy Runs", n)
-	}
 }
 
 func TestWorkflowExecuteRetryDifferentKeysHaveOneWinner(t *testing.T) {
@@ -335,7 +332,7 @@ func TestWorkflowExecuteRetryMigrationUpgradesConcurrently(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer other.Close(ctx)
-	if _, err := conn.Exec(ctx, `INSERT INTO bean_events(kind, actor, detail) VALUES ('commented','owner','preserve fixture')`); err != nil {
+	if _, err := conn.Exec(ctx, `INSERT INTO bean_v2_events(kind, actor, detail) VALUES ('commented','owner','preserve fixture')`); err != nil {
 		t.Fatal(err)
 	}
 	start := make(chan struct{})
@@ -363,7 +360,7 @@ func TestWorkflowExecuteRetryMigrationUpgradesConcurrently(t *testing.T) {
 	}
 	requireMigrationCompatReceipt(t, conn, added, string(body), "applied")
 	var count int
-	if err := conn.QueryRow(ctx, `SELECT count(*) FROM bean_events WHERE detail='preserve fixture'`).Scan(&count); err != nil || count != 1 {
+	if err := conn.QueryRow(ctx, `SELECT count(*) FROM bean_v2_events WHERE detail='preserve fixture'`).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("expected preserved legacy record: %d (%v)", count, err)
 	}
 }

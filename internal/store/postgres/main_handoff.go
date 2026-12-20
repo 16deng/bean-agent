@@ -59,7 +59,7 @@ func (s *Store) ReplaceMain(ctx context.Context, actor, bootstrap string, h doma
 
 		// Immutable terms record successful transitions, even after they are superseded.
 		var recorded domain.Coordinator
-		err := tx.QueryRow(ctx, `SELECT epoch,name FROM bean_main_terms WHERE epoch=$1 AND name=$2 AND token_sha=$3`, h.ExpectedEpoch+1, h.Name, h.Digest).Scan(&recorded.Epoch, &recorded.Name)
+		err := tx.QueryRow(ctx, `SELECT epoch,name FROM bean_v2_main_terms WHERE epoch=$1 AND name=$2 AND token_sha=$3`, h.ExpectedEpoch+1, h.Name, h.Digest).Scan(&recorded.Epoch, &recorded.Name)
 		if err == nil {
 			recorded.Thread = domain.Thread
 			out = recorded
@@ -87,7 +87,7 @@ func (s *Store) ReplaceMain(ctx context.Context, actor, bootstrap string, h doma
 		}
 
 		var used bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM bean_main_terms WHERE token_sha=$1)`, h.Digest).Scan(&used); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM bean_v2_main_terms WHERE token_sha=$1)`, h.Digest).Scan(&used); err != nil {
 			return err
 		}
 		if used {
@@ -95,7 +95,7 @@ func (s *Store) ReplaceMain(ctx context.Context, actor, bootstrap string, h doma
 		}
 
 		if !seeded {
-			if _, err := tx.Exec(ctx, `INSERT INTO bean_main_terms(epoch,name,token_sha) VALUES (1,'main',$1)`, bootstrapDigest); err != nil {
+			if _, err := tx.Exec(ctx, `INSERT INTO bean_v2_main_terms(epoch,name,token_sha) VALUES (1,'main',$1)`, bootstrapDigest); err != nil {
 				return err
 			}
 		}
@@ -105,10 +105,10 @@ func (s *Store) ReplaceMain(ctx context.Context, actor, bootstrap string, h doma
 			Name:   h.Name,
 			Epoch:  current.Epoch + 1,
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO bean_main_terms(epoch,name,token_sha) VALUES ($1,$2,$3)`, next.Epoch, next.Name, h.Digest); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO bean_v2_main_terms(epoch,name,token_sha) VALUES ($1,$2,$3)`, next.Epoch, next.Name, h.Digest); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO bean_events(kind,actor,detail) VALUES ('main_changed','owner',$1)`, fmt.Sprintf("epoch=%d name=%s", next.Epoch, next.Name)); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO bean_v2_events(kind,actor,detail) VALUES ('main_changed','owner',$1)`, fmt.Sprintf("epoch=%d name=%s", next.Epoch, next.Name)); err != nil {
 			return err
 		}
 		out = next
@@ -121,7 +121,7 @@ func currentMain(ctx context.Context, q queryer, bootstrapDigest string) (domain
 	var c domain.Coordinator
 	c.Thread = domain.Thread
 
-	err := q.QueryRow(ctx, `SELECT epoch,name,token_sha FROM bean_main_terms ORDER BY epoch DESC LIMIT 1`).Scan(&c.Epoch, &c.Name, &bootstrapDigest)
+	err := q.QueryRow(ctx, `SELECT epoch,name,token_sha FROM bean_v2_main_terms ORDER BY epoch DESC LIMIT 1`).Scan(&c.Epoch, &c.Name, &bootstrapDigest)
 	if err == nil {
 		return c, bootstrapDigest, true, nil
 	}

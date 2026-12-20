@@ -94,7 +94,7 @@ func TestWorkflowNotePublicationAndExactRead(t *testing.T) {
 	if count := workflowPlanCount(t, s, `SELECT count(*) FROM bean_v2_notes WHERE created_by='owner' AND source_json='{}'`); count != 3 {
 		t.Fatalf("expected three manual owner publications, got %d", count)
 	}
-	for _, table := range []string{"bean_v2_shared_notes", "bean_project_markdown", "bean_events"} {
+	for _, table := range []string{"bean_v2_shared_notes", "bean_v2_events"} {
 		if count := workflowPlanCount(t, s, "SELECT count(*) FROM "+table); count != 0 {
 			t.Fatalf("publication changed %d rows in %s", count, table)
 		}

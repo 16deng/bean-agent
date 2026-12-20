@@ -8,7 +8,7 @@ import tempfile
 
 _DSN_ENV = "BEAN_TEST_DATABASE_URL"
 _SENTINEL_PACKAGE = "github.com/16deng/bean-agent/cmd/bean-server"
-_SENTINEL_TEST = "TestUpgradeFromBA01"
+_SENTINEL_TEST = "TestV2WorkflowPostgresSentinel"
 _SENTINEL = f"{_SENTINEL_PACKAGE}:{_SENTINEL_TEST}"
 _BUILD_ACTIONS = {"build-output", "build-fail"}
 _RESULT_ACTIONS = {"pass", "skip", "fail"}

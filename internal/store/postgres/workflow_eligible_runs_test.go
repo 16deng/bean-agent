@@ -332,7 +332,7 @@ func TestWorkflowEligibleRunsValidatesAdmissionAndFencesRevocation(t *testing.T)
 	for {
 		var waiting bool
 		if err := s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
-			WHERE $1=ANY(pg_blocking_pids(pid)) AND query='SELECT latest FROM bean_thread FOR UPDATE')`,
+			WHERE $1=ANY(pg_blocking_pids(pid)) AND query='SELECT latest FROM bean_v2_thread WHERE id=''main'' FOR UPDATE')`,
 			holder.Conn().PgConn().PID()).Scan(&waiting); err != nil {
 			t.Fatal(err)
 		}
