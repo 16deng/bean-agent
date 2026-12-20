@@ -3,7 +3,6 @@
 package workspace
 
 import (
-	"fmt"
 	"os"
 	"sync"
 
@@ -23,7 +22,7 @@ func lock(path string, nonblocking bool) (func(), error) {
 	if err = unix.Flock(fd, how); err != nil {
 		_ = file.Close()
 		if err == unix.EWOULDBLOCK {
-			return nil, fmt.Errorf("workspace operation is already running")
+			return nil, ErrLocked
 		}
 		return nil, err
 	}

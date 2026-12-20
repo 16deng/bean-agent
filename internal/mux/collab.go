@@ -14,9 +14,10 @@ import (
 type TaskPhase string
 
 const (
-	TaskWaitingDeps TaskPhase = "waiting_deps"
-	TaskRunning     TaskPhase = "running"
-	TaskAccepted    TaskPhase = "accepted"
+	TaskWaitingDeps     TaskPhase = "waiting_deps"
+	TaskWaitingLocalDir TaskPhase = "waiting_local_directory"
+	TaskRunning         TaskPhase = "running"
+	TaskAccepted        TaskPhase = "accepted"
 )
 
 // TaskComment records a Multica-style steering comment left on a task.

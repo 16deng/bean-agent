@@ -12,10 +12,10 @@ import (
 )
 
 const (
-	fileMode     = 0600
-	maxFile      = 128 << 10
-	maxMaterial  = 768 << 10
-	maxResponse  = 2 << 20
+	fileMode    = 0600
+	maxFile     = 128 << 10
+	maxMaterial = 768 << 10
+	maxResponse = 2 << 20
 )
 
 var namePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,47}$`)

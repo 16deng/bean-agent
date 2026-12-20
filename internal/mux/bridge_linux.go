@@ -4,6 +4,7 @@ package mux
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/16deng/bean-agent/internal/workspace"
 )
 
 const muxSocketEnv = "BEAN_MUX_SOCKET"
@@ -254,6 +257,10 @@ func CreateTaskWorktree(repoDir, parentDir, taskID string) (string, error) {
 	cmd := exec.Command("git", "-C", repoRoot, "worktree", "add", "--detach", wtPath, "HEAD")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("create worktree for %s: %w (%s)", taskID, err, strings.TrimSpace(string(out)))
+	}
+	if _, err := workspace.CopyWorktreeInclude(context.Background(), repoRoot, wtPath); err != nil {
+		_ = workspace.RemoveWorktree(context.Background(), repoRoot, wtPath)
+		return "", fmt.Errorf("copy .worktreeinclude for %s: %w", taskID, err)
 	}
 	return wtPath, nil
 }
