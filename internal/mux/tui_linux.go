@@ -19,8 +19,10 @@ import (
 
 	"golang.org/x/term"
 
+	"github.com/16deng/bean-agent/internal/brain"
 	"github.com/16deng/bean-agent/internal/client"
 	"github.com/16deng/bean-agent/internal/domain"
+	"github.com/16deng/bean-agent/internal/profile"
 	"github.com/16deng/bean-agent/internal/project"
 )
 
@@ -33,6 +35,26 @@ const (
 	focusConfirmPlan
 	focusCommentTask
 	focusInspectTask
+)
+
+// inputMode is the four-state input machine layered above focusMode.
+type inputMode uint8
+
+const (
+	modeTerminal inputMode = iota
+	modePrefix
+	modeNavigate
+	modeCopy
+)
+
+// drawerKind selects the optional right-side drawer.
+type drawerKind uint8
+
+const (
+	drawerNone drawerKind = iota
+	drawerBrain
+	drawerInbox
+	drawerReview
 )
 
 const (
@@ -250,16 +272,23 @@ func CommandWithControl(args []string, input *os.File, output, diagnostics io.Wr
 	var mainArgv []string
 	var mainEnv []string
 	var mainLabel string
+	var mainProfileID string
 	if strings.TrimSpace(mainCmd) != "" {
 		var resolveErr error
 		mainLabel, mainArgv, mainEnv, resolveErr = registry.Resolve(mainCmd, exec.LookPath)
 		if resolveErr != nil {
 			return fmt.Errorf("--main: %w", resolveErr)
 		}
+		if tokens := splitHarnessCommand(mainCmd); len(tokens) > 0 {
+			if p, ok := registry.Lookup(tokens[0]); ok {
+				mainProfileID = p.ID
+			}
+		}
 	} else {
 		mainArgv = append([]string{discovered[0].Path}, discovered[0].Args...)
 		mainEnv = discovered[0].Env
 		mainLabel = discovered[0].Label
+		mainProfileID = discovered[0].ID
 	}
 
 	app := &muxApp{
@@ -274,6 +303,7 @@ func CommandWithControl(args []string, input *os.File, output, diagnostics io.Wr
 		backend:       NewMemoryDispatchBackend(),
 		localDispatch: errors.Is(bindingErr, domain.Missing),
 		focus:         focusTerminal,
+		mainProfileID: mainProfileID,
 		redrawCh:      make(chan struct{}, 1),
 	}
 	switch {
@@ -451,6 +481,18 @@ type muxApp struct {
 	sessions        []*Session
 	selected        int
 	focus           focusMode
+	mode            inputMode
+	drawer          drawerKind
+	prefixKey       byte
+	prefixName      string
+	brainStore      *brain.Store
+	brainCards      []brain.Card
+	brainReceipt    *brain.ContextReceipt
+	mainProfileID   string
+	detectors       map[string]*StateDetector
+	baseStates      map[string]AgentState
+	states          map[string]AgentState
+	unread          map[string]bool
 	pickerIdx       int
 	confirmIdx      int
 	commentTaskID   string
@@ -475,25 +517,148 @@ func (a *muxApp) triggerRedraw() {
 	}
 }
 
+// muxPrefixKey resolves the effective prefix key for the mux client.
+func muxPrefixKey(p profile.Profile, inTmux bool) (byte, string) {
+	return profile.ResolvePrefixKey(p, inTmux)
+}
+
+func (a *muxApp) effectivePrefixKey() byte {
+	if a.prefixKey != 0 {
+		return a.prefixKey
+	}
+	return 0x02
+}
+
+// initLocalIdentity loads the local profile for the prefix key and brain store.
+// It is read-only with respect to the business repository.
+func (a *muxApp) initLocalIdentity() {
+	p, err := profile.Load("")
+	if err != nil {
+		p = profile.Default()
+	}
+	a.prefixKey, a.prefixName = muxPrefixKey(p, os.Getenv("TMUX") != "")
+	if a.brainStore == nil && strings.TrimSpace(a.dir) != "" {
+		if dir, err := brain.StoreDir(p.QBase.VaultDir, a.dir); err == nil {
+			a.brainStore = brain.NewStore(dir)
+		}
+	}
+}
+
+func (a *muxApp) refreshBrainDrawerLocked() {
+	if a.brainStore == nil {
+		return
+	}
+	if cards, err := a.brainStore.ListCards(); err == nil {
+		a.brainCards = cards
+	}
+	if strings.TrimSpace(a.dir) != "" {
+		res, err := brain.Assemble(brain.AssembleOptions{
+			Store:                a.brainStore,
+			RepoDir:              a.dir,
+			Runtime:              "session",
+			Branch:               a.branch,
+			Now:                  time.Now(),
+			SupportsSystemPrompt: true,
+		})
+		if err == nil {
+			receipt := res.Receipt
+			a.brainReceipt = &receipt
+		}
+	}
+}
+
+func (a *muxApp) observeStatesLocked(sessions []*Session) {
+	if a.detectors == nil {
+		a.detectors = make(map[string]*StateDetector)
+	}
+	if a.baseStates == nil {
+		a.baseStates = make(map[string]AgentState)
+	}
+	if a.states == nil {
+		a.states = make(map[string]AgentState)
+	}
+	if a.unread == nil {
+		a.unread = make(map[string]bool)
+	}
+	for i, s := range sessions {
+		if s == nil || s.VT == nil {
+			continue
+		}
+		det := a.detectors[s.ID]
+		if det == nil {
+			det = NewStateDetector()
+			a.detectors[s.ID] = det
+		}
+		_, oscState, oscSummary := s.VT.Meta()
+		res := det.Observe(DetectInput{
+			Seq:        s.VT.ContentSeq(),
+			OSCState:   oscState,
+			OSCSummary: oscSummary,
+			Bottom:     s.VT.BottomLines(8),
+		})
+		focused := i == a.selected
+		prevBase := a.baseStates[s.ID]
+		if prevBase == StateWorking && res.State == StateIdle && !focused {
+			a.unread[s.ID] = true
+		}
+		if focused {
+			a.unread[s.ID] = false
+		}
+		a.baseStates[s.ID] = res.State
+		a.states[s.ID] = DisplayState(res.State, focused, a.unread[s.ID])
+	}
+}
+
+func (a *muxApp) drawerWidth(cols int) int {
+	if a.drawer == drawerNone || cols < 96 {
+		return 0
+	}
+	return min(44, cols/3)
+}
+
+// injectBrainPrompt appends the assembled Project Brain fragment to a harness
+// argv only when the profile supports system prompt flags. It never writes to
+// the business repository; unsupported profiles receive the argv unchanged.
+func (a *muxApp) injectBrainPrompt(argv []string) []string {
+	if a.registry == nil || a.brainStore == nil || a.mainProfileID == "" {
+		return argv
+	}
+	p, ok := a.registry.Lookup(a.mainProfileID)
+	if !ok || !p.SupportsSystemPrompt() {
+		return argv
+	}
+	res, err := brain.Assemble(brain.AssembleOptions{
+		Store:                a.brainStore,
+		RepoDir:              a.dir,
+		Runtime:              p.ID,
+		Branch:               a.branch,
+		Now:                  time.Now(),
+		SupportsSystemPrompt: true,
+	})
+	if err != nil || strings.TrimSpace(res.Fragment) == "" {
+		return argv
+	}
+	return p.WithSystemPrompt(argv, res.Fragment)
+}
+
 func (a *muxApp) paneGeometry() (sidebarW, paneRow, paneCol, paneRows, paneCols int) {
 	cols := max(20, a.cols)
 	rows := max(6, a.rows)
 	sidebarW = 26
-	if cols < 68 {
-		if a.focus == focusSidebar || a.focus == focusNewSession {
-			sidebarW = min(26, cols-4)
-		} else {
-			sidebarW = 0
-		}
+	// Narrow terminals (<80 cols) always hide the sidebar and drawers so the
+	// main pane spans the full width without wrapping or cursor overlap.
+	if cols < 80 {
+		sidebarW = 0
 	}
+	rightW := a.drawerWidth(cols)
 	paneRow = 2 // 1-indexed (row 1 is header)
 	paneRows = max(1, rows-1)
 	if sidebarW > 0 {
 		paneCol = sidebarW + 2 // 1-indexed after divider
-		paneCols = max(1, cols-sidebarW-1)
+		paneCols = max(1, cols-sidebarW-1-rightW)
 	} else {
 		paneCol = 1
-		paneCols = cols
+		paneCols = max(1, cols-rightW)
 	}
 	return
 }
@@ -516,6 +681,7 @@ func (a *muxApp) run(mainLabel string, mainArgv, mainEnv []string, workers []wor
 		cols, rows = 80, 24
 	}
 	a.rows, a.cols = rows, cols
+	a.initLocalIdentity()
 
 	if a.localDispatch {
 		bridge, err := StartBridgeServerWithCallbacks(a.backend, a.triggerRedraw, a.deliverCommentToSession)
@@ -531,6 +697,7 @@ func (a *muxApp) run(mainLabel string, mainArgv, mainEnv []string, workers []wor
 	_, _, _, paneRows, paneCols := a.paneGeometry()
 	baseEnv := a.baseSessionEnv()
 	mainSessionEnv := append(append([]string(nil), mainEnv...), baseEnv...)
+	mainArgv = a.injectBrainPrompt(mainArgv)
 	mainSess, err := StartSessionWithEnv("main", "main ("+mainLabel+")", "main", a.dir, mainArgv, mainSessionEnv, paneRows, paneCols, a.triggerRedraw)
 	if err != nil {
 		return err
@@ -665,6 +832,9 @@ func (a *muxApp) closeAll() {
 func (a *muxApp) handleInput(data []byte) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if len(data) == 0 {
+		return false
+	}
 	a.statusMsg = ""
 	wasArmed := a.quitArmed
 	a.quitArmed = 0
@@ -684,29 +854,174 @@ func (a *muxApp) handleInput(data []byte) bool {
 		a.statusMsg = fmt.Sprintf("press Ctrl+Q again to quit and close %d session(s) · any other key cancels", len(a.sessions))
 		return false
 	}
+	// Second q confirming a prefix-q quit request from terminal focus.
+	if wasArmed == 'q' && len(data) == 1 && data[0] == 'q' && a.focus == focusTerminal && a.mode == modeTerminal {
+		return true
+	}
 
-	// Global sidebar toggle: Ctrl+G (0x07)
-	if len(data) == 1 && data[0] == 0x07 {
-		if a.focus == focusTerminal {
-			if a.selected >= 0 && a.selected < len(a.sessions) {
-				a.sessions[a.selected].VT.ScrollToBottom()
-			}
-			a.focus = focusSidebar
-		} else {
-			a.focus = focusTerminal
+	if a.mode == modeCopy {
+		if string(data) == "\x1b" || string(data) == "q" {
+			a.mode = modeTerminal
 		}
-		a.resizeAllLocked()
 		return false
 	}
 
-	switch a.focus {
-	case focusTerminal:
-		if a.selected >= 0 && a.selected < len(a.sessions) {
-			sess := a.sessions[a.selected]
-			if !a.handleTerminalScrollLocked(sess, data) {
-				_ = sess.WriteInput(data)
+	prefix := a.effectivePrefixKey()
+	if a.focus == focusTerminal || a.focus == focusSidebar {
+		if a.mode == modePrefix {
+			return a.handlePrefixInputLocked(data, wasArmed)
+		}
+		if a.mode == modeTerminal || a.mode == modeNavigate {
+			if data[0] == prefix {
+				if len(data) == 1 {
+					a.mode = modePrefix
+					return false
+				}
+				a.mode = modePrefix
+				return a.handlePrefixInputLocked(data[1:], wasArmed)
 			}
 		}
+		// Esc closes an open drawer before returning to the session.
+		if a.mode == modeTerminal && a.focus == focusTerminal && a.drawer != drawerNone && string(data) == "\x1b" {
+			a.drawer = drawerNone
+			a.resizeAllLocked()
+			return false
+		}
+	}
+
+	quit := a.handleFocusInputLocked(data, wasArmed)
+	a.syncModeLocked()
+	return quit
+}
+
+// handlePrefixInputLocked handles keys pressed after <Prefix>. Any target key
+// or Esc finishes prefix mode and returns to modeTerminal/modeNavigate.
+func (a *muxApp) handlePrefixInputLocked(data []byte, wasArmed byte) bool {
+	prefix := a.effectivePrefixKey()
+	for i := 0; i < len(data); i++ {
+		b := data[i]
+		if a.mode != modePrefix {
+			if a.focus == focusTerminal {
+				a.writeTerminalInputLocked(data[i:])
+			}
+			return false
+		}
+		switch b {
+		case prefix:
+			// Pressing <Prefix> twice passes one literal prefix byte through.
+			a.writeTerminalInputLocked([]byte{prefix})
+			a.mode = modeTerminal
+		case 0x1b:
+			if a.drawer != drawerNone {
+				a.drawer = drawerNone
+				a.resizeAllLocked()
+			}
+			a.mode = modeTerminal
+			if a.focus == focusSidebar {
+				a.focus = focusTerminal
+				a.resizeAllLocked()
+			}
+		case 'c':
+			a.pickerIdx = 0
+			a.focus = focusNewSession
+			a.mode = modeNavigate
+			a.resizeAllLocked()
+		case '1', '2', '3', '4', '5', '6', '7', '8', '9':
+			idx := int(b - '1')
+			if idx < len(a.sessions) {
+				a.selected = idx
+				a.sessions[idx].VT.ScrollToBottom()
+				if a.unread != nil {
+					a.unread[a.sessions[idx].ID] = false
+				}
+			}
+			a.focus = focusTerminal
+			a.mode = modeTerminal
+			a.resizeAllLocked()
+		case 's':
+			a.toggleSidebarLocked()
+		case 'm':
+			a.toggleDrawerLocked(drawerBrain)
+			a.mode = modeTerminal
+		case 'i':
+			a.toggleDrawerLocked(drawerInbox)
+			a.mode = modeTerminal
+		case 'r':
+			a.toggleDrawerLocked(drawerReview)
+			a.mode = modeTerminal
+		case 'q':
+			a.mode = modeTerminal
+			if a.daemonMode {
+				a.detachRequested = true
+				a.statusMsg = "detaching (background sessions kept running)"
+				return false
+			}
+			if wasArmed == 'q' {
+				return true
+			}
+			a.quitArmed = 'q'
+			a.statusMsg = fmt.Sprintf("press q again to quit and close %d session(s) · any other key cancels", len(a.sessions))
+			return false
+		default:
+			a.mode = modeTerminal
+		}
+	}
+	a.syncModeLocked()
+	return false
+}
+
+func (a *muxApp) toggleSidebarLocked() {
+	if a.focus == focusSidebar {
+		a.focus = focusTerminal
+		a.mode = modeTerminal
+	} else {
+		if a.selected >= 0 && a.selected < len(a.sessions) {
+			a.sessions[a.selected].VT.ScrollToBottom()
+		}
+		a.focus = focusSidebar
+		a.mode = modeNavigate
+	}
+	a.resizeAllLocked()
+}
+
+func (a *muxApp) toggleDrawerLocked(kind drawerKind) {
+	if a.drawer == kind {
+		a.drawer = drawerNone
+	} else {
+		a.drawer = kind
+		if kind == drawerBrain {
+			a.refreshBrainDrawerLocked()
+		}
+	}
+	a.resizeAllLocked()
+}
+
+func (a *muxApp) writeTerminalInputLocked(data []byte) {
+	if a.selected >= 0 && a.selected < len(a.sessions) {
+		sess := a.sessions[a.selected]
+		if !a.handleTerminalScrollLocked(sess, data) {
+			_ = sess.WriteInput(data)
+		}
+	}
+}
+
+func (a *muxApp) syncModeLocked() {
+	if a.mode == modePrefix {
+		return
+	}
+	if a.focus == focusTerminal {
+		if a.mode == modeNavigate {
+			a.mode = modeTerminal
+		}
+	} else if a.mode == modeTerminal {
+		a.mode = modeNavigate
+	}
+}
+
+func (a *muxApp) handleFocusInputLocked(data []byte, wasArmed byte) bool {
+	switch a.focus {
+	case focusTerminal:
+		a.writeTerminalInputLocked(data)
 		return false
 
 	case focusSidebar:
@@ -1234,6 +1549,9 @@ func (a *muxApp) renderFrame() string {
 	rows, cols := a.rows, a.cols
 	sidebarW, paneRow, paneCol, paneRows, paneCols := a.paneGeometry()
 	focus := a.focus
+	mode := a.mode
+	drawer := a.drawer
+	rightW := a.drawerWidth(cols)
 	selected := a.selected
 	pickerIdx := a.pickerIdx
 	confirmIdx := a.confirmIdx
@@ -1247,6 +1565,18 @@ func (a *muxApp) renderFrame() string {
 	daemonMode := a.daemonMode
 	sessions := append([]*Session(nil), a.sessions...)
 	discovered := append([]DiscoveredCLI(nil), a.discovered...)
+	a.observeStatesLocked(sessions)
+	states := make(map[string]AgentState, len(a.states))
+	for id, st := range a.states {
+		states[id] = st
+	}
+	brainCards := append([]brain.Card(nil), a.brainCards...)
+	var brainReceipt *brain.ContextReceipt
+	if a.brainReceipt != nil {
+		r := *a.brainReceipt
+		brainReceipt = &r
+	}
+	projectName := a.project
 	a.mu.Unlock()
 
 	pendingPlan, hasPending := a.backend.PendingPlan()
@@ -1308,7 +1638,7 @@ func (a *muxApp) renderFrame() string {
 	// Prepare sidebar lines
 	var sidebarLines []string
 	if sidebarW > 0 {
-		sidebarLines = buildSidebar(sidebarW, paneRows, sessions, allTasks, selected, focus, pickerIdx, discovered, a.branch, hasPending, quitHint)
+		sidebarLines = buildSidebar(sidebarW, paneRows, sessions, allTasks, selected, focus, pickerIdx, discovered, a.branch, hasPending, quitHint, states)
 	}
 
 	// Render right pane: modal card or active terminal snapshot
@@ -1354,6 +1684,29 @@ func (a *muxApp) renderFrame() string {
 			b.WriteString(strings.Repeat(" ", paneCols))
 		}
 		b.WriteString("\x1b[0m\x1b[K")
+	}
+
+	// Optional right-side drawer (only when wide enough).
+	if rightW > 0 && drawer != drawerNone {
+		drawerCol := cols - rightW + 1
+		contentW := max(1, rightW-1)
+		drawerLines := buildDrawerLines(drawer, contentW, paneRows, projectName, brainCards, brainReceipt)
+		for r := 0; r < paneRows; r++ {
+			termRow := paneRow + r
+			fmt.Fprintf(&b, "\x1b[%d;%dH\x1b[0m\x1b[90m│\x1b[0m", termRow, drawerCol)
+			if r < len(drawerLines) {
+				b.WriteString(drawerLines[r])
+			} else {
+				b.WriteString(strings.Repeat(" ", contentW))
+			}
+			b.WriteString("\x1b[0m\x1b[K")
+		}
+	}
+
+	// Prefix hint replaces only the bottom row; the terminal grid is intact.
+	if mode == modePrefix {
+		hint := " PREFIX  c 新建 · 1-9 切会话 · s 侧栏 · m 记忆 · i 待收 · r 审查 · q 分离 · esc 取消"
+		fmt.Fprintf(&b, "\x1b[%d;1H\x1b[0m\x1b[7m%s\x1b[0m\x1b[K", rows, padClipASCII(hint, cols))
 	}
 
 	// Restore real cursor inside right pane when terminal is focused
@@ -1512,7 +1865,7 @@ func renderInspectTaskLines(rec TaskRuntime, diffStat, patch string, scroll, row
 	return lines
 }
 
-func buildSidebar(width, height int, sessions []*Session, allTasks []TaskRuntime, selected int, focus focusMode, pickerIdx int, discovered []DiscoveredCLI, branch string, hasPending bool, quitHint string) []string {
+func buildSidebar(width, height int, sessions []*Session, allTasks []TaskRuntime, selected int, focus focusMode, pickerIdx int, discovered []DiscoveredCLI, branch string, hasPending bool, quitHint string, states map[string]AgentState) []string {
 	lines := make([]string, 0, height)
 	add := func(styled string) {
 		if len(lines) < height {
@@ -1552,7 +1905,12 @@ func buildSidebar(width, height int, sessions []*Session, allTasks []TaskRuntime
 		if taskState[s.ID] == TaskAccepted {
 			st = "done"
 		}
-		glyph, color := statusGlyph(st)
+		var glyph, color string
+		if detected, ok := states[s.ID]; ok && detected != "" {
+			glyph, color = agentStateGlyph(detected)
+		} else {
+			glyph, color = statusGlyph(st)
+		}
 		tree := " "
 		if i > 0 {
 			if i == len(sessions)-1 {
@@ -1625,6 +1983,122 @@ func statusGlyph(st string) (string, string) {
 	default:
 		return "○", "\x1b[90m"
 	}
+}
+
+// agentStateGlyph maps the layered AgentState to its TUI symbol and color.
+func agentStateGlyph(st AgentState) (string, string) {
+	switch st {
+	case StateWorking:
+		return "●", "\x1b[32m"
+	case StateBlocked:
+		return "▲", "\x1b[33m"
+	case StateDone:
+		return "◆", "\x1b[94m"
+	case StateIdle:
+		return "○", "\x1b[90m"
+	default:
+		return "?", "\x1b[90m"
+	}
+}
+
+// buildDrawerLines renders the right-side drawer content. Every returned line
+// is exactly contentWidth display columns wide (styles are wrapped around
+// pre-padded plain text, consistent with the sidebar renderer).
+func buildDrawerLines(kind drawerKind, contentWidth, height int, project string, cards []brain.Card, receipt *brain.ContextReceipt) []string {
+	lines := make([]string, 0, height)
+	if contentWidth <= 0 || height <= 0 {
+		return lines
+	}
+	add := func(styled string) {
+		if len(lines) < height {
+			lines = append(lines, styled)
+		}
+	}
+	addPlain := func(plain string) {
+		add(strings.TrimRight(padClipASCII(plain, contentWidth), " "))
+	}
+	addStyled := func(style, plain string) {
+		add(style + padClipASCII(plain, contentWidth) + "\x1b[0m")
+	}
+	divider := func() {
+		add("\x1b[90m" + strings.Repeat("─", contentWidth) + "\x1b[0m")
+	}
+	fill := func() {
+		for len(lines) < height {
+			add(strings.Repeat(" ", contentWidth))
+		}
+	}
+
+	switch kind {
+	case drawerBrain:
+		addStyled("\x1b[1;36m", " Project Brain · "+project)
+		addStyled("\x1b[2;37m", " [Esc 关]")
+		if receipt != nil {
+			for _, src := range receipt.Sources {
+				if src.Kind != "repo_agents_md" {
+					continue
+				}
+				addPlain(fmt.Sprintf(" 仓库契约: %s (%s · %s)", src.Name, src.Load, humanBytes(src.Bytes)))
+			}
+		}
+		divider()
+		shown := 0
+		for _, card := range cards {
+			if len(lines) >= height-3 {
+				break
+			}
+			mark := "[x]"
+			status := "delivered"
+			if card.Stale {
+				mark = "[ ]"
+				status = "旧"
+			}
+			age := ""
+			if time.Since(card.UpdatedAt) > brain.StaleAfter {
+				age = fmt.Sprintf(" · %dd", int(time.Since(card.UpdatedAt).Hours()/24))
+			}
+			titleLine := fmt.Sprintf(" %s %s (%s)", mark, card.Title, card.Kind)
+			addStyled("\x1b[36m", titleLine)
+			detail := fmt.Sprintf("     %d B · %s%s", len(card.Body), status, age)
+			if len(card.Files) > 0 {
+				detail += " · " + card.Files[0]
+			}
+			addStyled("\x1b[90m", detail)
+			shown++
+		}
+		if shown == 0 {
+			addStyled("\x1b[90m", " (暂无记忆卡片)")
+		}
+		fill()
+		return lines
+
+	case drawerInbox:
+		addStyled("\x1b[1;36m", " Inbox · 待收记忆 · "+project)
+		addStyled("\x1b[2;37m", " [Esc 关]")
+		divider()
+		addPlain(" 暂无待收卡片")
+		addStyled("\x1b[90m", " 后台记忆提炼将在后续步骤接入")
+		fill()
+		return lines
+
+	case drawerReview:
+		addStyled("\x1b[1;36m", " Review · 独立审查 · "+project)
+		addStyled("\x1b[2;37m", " [Esc 关]")
+		divider()
+		addPlain(" 尚未触发独立审查")
+		addStyled("\x1b[90m", " 审查结果将显示于此")
+		fill()
+		return lines
+	}
+	fill()
+	return lines
+}
+
+func humanBytes(n int) string {
+	if n >= 1024 {
+		return fmt.Sprintf("%.1fKB", float64(n)/1024)
+	}
+	return fmt.Sprintf("%dB", n)
 }
 
 func padClipASCII(s string, width int) string {

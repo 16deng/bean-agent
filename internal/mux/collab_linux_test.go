@@ -144,7 +144,7 @@ func TestMuxTUICommentAndAcceptAdvancesDownstreamTask(t *testing.T) {
 
 	// Approve plan (Human Confirmation #1) -> launches "api" only; "tests" stays waiting.
 	time.Sleep(120 * time.Millisecond)
-	_, _ = master.Write([]byte{0x07}) // Ctrl+G -> sidebar
+	_, _ = master.Write([]byte{0x02, 's'}) // prefix (Ctrl+B) + s -> sidebar
 	time.Sleep(60 * time.Millisecond)
 	_, _ = master.Write([]byte("c")) // confirm card
 	time.Sleep(60 * time.Millisecond)
@@ -156,7 +156,7 @@ func TestMuxTUICommentAndAcceptAdvancesDownstreamTask(t *testing.T) {
 	time.Sleep(150 * time.Millisecond)
 
 	// Leave a steering Comment on "api" via sidebar -> i -> text -> Enter.
-	_, _ = master.Write([]byte{0x07}) // Ctrl+G -> sidebar
+	_, _ = master.Write([]byte{0x02, 's'}) // prefix (Ctrl+B) + s -> sidebar
 	time.Sleep(60 * time.Millisecond)
 	_, _ = master.Write([]byte("i")) // open comment composer
 	time.Sleep(60 * time.Millisecond)
@@ -164,7 +164,7 @@ func TestMuxTUICommentAndAcceptAdvancesDownstreamTask(t *testing.T) {
 	time.Sleep(150 * time.Millisecond)
 
 	// Open Inspect & Accept via sidebar -> d -> y (Human Confirmation #2, review-free default).
-	_, _ = master.Write([]byte{0x07}) // Ctrl+G -> sidebar
+	_, _ = master.Write([]byte{0x02, 's'}) // prefix (Ctrl+B) + s -> sidebar
 	time.Sleep(60 * time.Millisecond)
 	_, _ = master.Write([]byte("d")) // inspect & accept view
 	time.Sleep(100 * time.Millisecond)

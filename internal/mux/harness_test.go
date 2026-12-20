@@ -174,3 +174,45 @@ func TestHarnessRegistryRejectsInvalidConfigs(t *testing.T) {
 		t.Fatal("expected control character in command to be rejected")
 	}
 }
+
+func TestHarnessSystemPromptFlagInjection(t *testing.T) {
+	reg := NewHarnessRegistry()
+	claude, ok := reg.Lookup("claude")
+	if !ok || !claude.SupportsSystemPrompt() || claude.SystemPromptFlag != "--append-system-prompt" {
+		t.Fatalf("claude profile missing system prompt flag: %+v", claude)
+	}
+	if err := (HarnessProfile{ID: "bad", Command: "x", SystemPromptFlag: "--a b"}).Validate(); err == nil {
+		t.Fatal("system_prompt_flag with spaces must be rejected")
+	}
+	fakeLook := func(name string) (string, error) {
+		switch name {
+		case "claude", "codex":
+			return "/opt/bin/" + name, nil
+		default:
+			return "", errors.New("not found")
+		}
+	}
+	label, argv, _, prof, injected, err := reg.ResolveWithSystemPrompt("claude --model m1", "BRAIN_MEMORY", fakeLook)
+	if err != nil {
+		t.Fatalf("ResolveWithSystemPrompt claude: %v", err)
+	}
+	if !injected || prof.ID != "claude" || label != claude.DisplayLabel() {
+		t.Fatalf("expected claude injection: injected=%v prof=%+v label=%q", injected, prof, label)
+	}
+	want := []string{"/opt/bin/claude", "--model", "m1", "--append-system-prompt", "BRAIN_MEMORY"}
+	if strings.Join(argv, "|") != strings.Join(want, "|") {
+		t.Fatalf("claude argv = %v, want %v", argv, want)
+	}
+	_, argv, _, prof, injected, err = reg.ResolveWithSystemPrompt("codex", "BRAIN_MEMORY", fakeLook)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if injected || prof.ID != "codex" || strings.Contains(strings.Join(argv, " "), "BRAIN_MEMORY") {
+		t.Fatalf("unsupported profile must not be injected: injected=%v prof=%+v argv=%v", injected, prof, argv)
+	}
+	// WithSystemPrompt on an unsupported profile returns argv unchanged.
+	got := prof.WithSystemPrompt([]string{"/opt/bin/codex"}, "BRAIN_MEMORY")
+	if len(got) != 1 || got[0] != "/opt/bin/codex" {
+		t.Fatalf("unsupported WithSystemPrompt changed argv: %v", got)
+	}
+}

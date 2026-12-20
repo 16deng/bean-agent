@@ -88,7 +88,7 @@ func TestMuxDaemonAttachResetsArmedQuit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial first client: %v", err)
 	}
-	if err := first.SendInput([]byte{0x07}); err != nil {
+	if err := first.SendInput([]byte{0x02, 's'}); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(60 * time.Millisecond)

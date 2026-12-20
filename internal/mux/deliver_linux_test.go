@@ -160,7 +160,7 @@ func TestMuxTUIDeliveryLandsCodeAndReportsSummaryToMain(t *testing.T) {
 
 	// Approve plan (Human Confirmation #1) -> launches worker "api".
 	time.Sleep(120 * time.Millisecond)
-	_, _ = master.Write([]byte{0x07}) // Ctrl+G -> sidebar
+	_, _ = master.Write([]byte{0x02, 's'}) // prefix (Ctrl+B) + s -> sidebar
 	time.Sleep(60 * time.Millisecond)
 	_, _ = master.Write([]byte("c"))
 	time.Sleep(60 * time.Millisecond)
@@ -172,7 +172,7 @@ func TestMuxTUIDeliveryLandsCodeAndReportsSummaryToMain(t *testing.T) {
 	time.Sleep(150 * time.Millisecond)
 
 	// Accept task (Human Confirmation #2) -> applies to working tree & notifies Main session.
-	_, _ = master.Write([]byte{0x07}) // Ctrl+G -> sidebar
+	_, _ = master.Write([]byte{0x02, 's'}) // prefix (Ctrl+B) + s -> sidebar
 	time.Sleep(60 * time.Millisecond)
 	_, _ = master.Write([]byte("d")) // inspect & accept
 	time.Sleep(100 * time.Millisecond)

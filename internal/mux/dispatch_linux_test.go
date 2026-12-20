@@ -171,7 +171,7 @@ func TestMuxTUIDispatchConfirmLaunchesWorktreeWorker(t *testing.T) {
 	}
 
 	time.Sleep(150 * time.Millisecond)
-	_, _ = master.Write([]byte{0x07}) // Ctrl+G -> sidebar
+	_, _ = master.Write([]byte{0x02, 's'}) // prefix (Ctrl+B) + s -> sidebar
 	time.Sleep(80 * time.Millisecond)
 	_, _ = master.Write([]byte("c")) // open confirm card
 	time.Sleep(80 * time.Millisecond)

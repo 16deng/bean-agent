@@ -26,15 +26,34 @@ var (
 // HarnessProfile declaratively describes a terminal Agent CLI hosted inside a
 // bean mux PTY session (Herdr-style zero-protocol-adapter harness).
 type HarnessProfile struct {
-	ID           string            `json:"id"`
-	Label        string            `json:"label,omitempty"`
-	Command      string            `json:"command"`
-	Args         []string          `json:"args,omitempty"`
-	ModelFlag    string            `json:"model_flag,omitempty"`
-	DefaultModel string            `json:"default_model,omitempty"`
-	PromptMode   string            `json:"prompt_mode,omitempty"`
-	PromptFlag   string            `json:"prompt_flag,omitempty"`
-	Env          map[string]string `json:"env,omitempty"`
+	ID               string            `json:"id"`
+	Label            string            `json:"label,omitempty"`
+	Command          string            `json:"command"`
+	Args             []string          `json:"args,omitempty"`
+	ModelFlag        string            `json:"model_flag,omitempty"`
+	DefaultModel     string            `json:"default_model,omitempty"`
+	PromptMode       string            `json:"prompt_mode,omitempty"`
+	PromptFlag       string            `json:"prompt_flag,omitempty"`
+	SystemPromptFlag string            `json:"system_prompt_flag,omitempty"`
+	Env              map[string]string `json:"env,omitempty"`
+}
+
+// SupportsSystemPrompt reports whether context can be injected through a CLI
+// argument without writing files into the business repository.
+func (p HarnessProfile) SupportsSystemPrompt() bool {
+	return strings.TrimSpace(p.SystemPromptFlag) != ""
+}
+
+// WithSystemPrompt returns argv with the context injected through the profile's
+// system prompt flag when supported. Unsupported profiles return argv unchanged,
+// never writing files to the repository.
+func (p HarnessProfile) WithSystemPrompt(argv []string, prompt string) []string {
+	if !p.SupportsSystemPrompt() || strings.TrimSpace(prompt) == "" {
+		return argv
+	}
+	out := append([]string(nil), argv...)
+	out = append(out, p.SystemPromptFlag, prompt)
+	return out
 }
 
 // DisplayLabel returns the human-readable label for TUI display.
@@ -66,6 +85,9 @@ func (p HarnessProfile) Validate() error {
 	}
 	if p.ModelFlag != "" && !validHarnessToken(p.ModelFlag, 64, false) {
 		return fmt.Errorf("harness %q: invalid model_flag %q", p.ID, p.ModelFlag)
+	}
+	if p.SystemPromptFlag != "" && !validHarnessToken(p.SystemPromptFlag, 64, false) {
+		return fmt.Errorf("harness %q: invalid system_prompt_flag %q", p.ID, p.SystemPromptFlag)
 	}
 	if p.DefaultModel != "" {
 		if p.ModelFlag == "" {
@@ -124,7 +146,7 @@ func BuiltinHarnesses() []HarnessProfile {
 	return []HarnessProfile{
 		{ID: "agy", Label: "Antigravity (agy)", Command: "agy", ModelFlag: "--model", PromptMode: "pty_stdin"},
 		{ID: "codex", Label: "Codex", Command: "codex", ModelFlag: "--model", PromptMode: "pty_stdin"},
-		{ID: "claude", Label: "Claude Code", Command: "claude", ModelFlag: "--model", PromptMode: "pty_stdin"},
+		{ID: "claude", Label: "Claude Code", Command: "claude", ModelFlag: "--model", PromptMode: "pty_stdin", SystemPromptFlag: "--append-system-prompt"},
 		{ID: "codebuddy", Label: "CodeBuddy", Command: "codebuddy", ModelFlag: "--model", PromptMode: "pty_stdin"},
 		{ID: "opencode", Label: "OpenCode", Command: "opencode", ModelFlag: "--model", PromptMode: "pty_stdin"},
 		{ID: "gemini", Label: "Gemini CLI", Command: "gemini", ModelFlag: "--model", PromptMode: "pty_stdin"},
@@ -299,6 +321,27 @@ func (r *HarnessRegistry) Resolve(spec string, lookPath func(string) (string, er
 		return p.DisplayLabel(), argv, sortedEnvList(p.Env), nil
 	}
 	return filepath.Base(tokens[0]), tokens, nil, nil
+}
+
+// ResolveWithSystemPrompt resolves a harness spec and appends the assembled
+// context through the profile's SystemPromptFlag when the profile supports it.
+// It returns the matched profile and whether injection happened; unsupported
+// profiles are returned unchanged (delivery "none"/"not_delivered").
+func (r *HarnessRegistry) ResolveWithSystemPrompt(spec, prompt string, lookPath func(string) (string, error)) (label string, argv []string, env []string, profile HarnessProfile, injected bool, err error) {
+	tokens := splitHarnessCommand(spec)
+	label, argv, env, err = r.Resolve(spec, lookPath)
+	if err != nil || len(tokens) == 0 {
+		return label, argv, env, HarnessProfile{}, false, err
+	}
+	p, ok := r.Lookup(tokens[0])
+	if !ok {
+		return label, argv, env, HarnessProfile{}, false, nil
+	}
+	if p.SupportsSystemPrompt() && strings.TrimSpace(prompt) != "" {
+		argv = p.WithSystemPrompt(argv, prompt)
+		return label, argv, env, p, true, nil
+	}
+	return label, argv, env, p, false, nil
 }
 
 func hasArgFlag(args []string, flag string) bool {

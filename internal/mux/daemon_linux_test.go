@@ -132,7 +132,7 @@ func TestMuxDaemonDesktopToMobileHandoffAndDetach(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForRenderContaining(t, desktopC, "HANDOFF_OK", 4*time.Second)
-	if err := desktopC.SendInput([]byte{0x07}); err != nil { // Ctrl+G -> focusSidebar
+	if err := desktopC.SendInput([]byte{0x02, 's'}); err != nil { // prefix (Ctrl+B) + s -> focusSidebar
 		t.Fatal(err)
 	}
 	time.Sleep(50 * time.Millisecond)

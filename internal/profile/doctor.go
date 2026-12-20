@@ -7,8 +7,6 @@ import (
 	"os/exec"
 	"strings"
 	"time"
-
-	"github.com/16deng/bean-agent/internal/mux"
 )
 
 // DoctorCLI describes one detected Agent CLI for `bean doctor`.
@@ -40,22 +38,22 @@ func Doctor(p Profile, profilePath string) (DoctorReport, error) {
 	report.BrainDir = brain
 
 	found := make(map[string]string)
-	for _, cli := range mux.DiscoverCLIs() {
-		if cli.ID == "" || cli.ID == "shell" {
+	for _, cli := range discoverLocalCLIs() {
+		if cli.id == "" || cli.id == "shell" {
 			continue
 		}
-		if cli.Path != "" {
-			found[cli.ID] = cli.Path
+		if cli.path != "" {
+			found[cli.id] = cli.path
 		}
 	}
 	order := []string{"claude", "codex"}
 	seen := map[string]bool{"claude": true, "codex": true}
-	for _, cli := range mux.DiscoverCLIs() {
-		if cli.ID == "" || cli.ID == "shell" || seen[cli.ID] {
+	for _, cli := range discoverLocalCLIs() {
+		if cli.id == "" || cli.id == "shell" || seen[cli.id] {
 			continue
 		}
-		seen[cli.ID] = true
-		order = append(order, cli.ID)
+		seen[cli.id] = true
+		order = append(order, cli.id)
 	}
 	for _, name := range order {
 		path := found[name]
@@ -68,6 +66,33 @@ func Doctor(p Profile, profilePath string) (DoctorReport, error) {
 		report.CLIs = append(report.CLIs, row)
 	}
 	return report, nil
+}
+
+type discoveredCLI struct {
+	id   string
+	path string
+}
+
+// discoverLocalCLIs probes the built-in harness commands on PATH without
+// depending on the mux terminal package (keeps profile import-cycle free).
+func discoverLocalCLIs() []discoveredCLI {
+	specs := []struct{ id, command string }{
+		{"claude", "claude"},
+		{"codex", "codex"},
+		{"agy", "agy"},
+		{"codebuddy", "codebuddy"},
+		{"opencode", "opencode"},
+		{"gemini", "gemini"},
+		{"pi", "pi"},
+		{"aider", "aider"},
+	}
+	out := make([]discoveredCLI, 0, len(specs))
+	for _, s := range specs {
+		if p, err := exec.LookPath(s.command); err == nil && p != "" {
+			out = append(out, discoveredCLI{id: s.id, path: p})
+		}
+	}
+	return out
 }
 
 func signalSourceFor(name string) string {

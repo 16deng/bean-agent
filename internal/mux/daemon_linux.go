@@ -184,16 +184,23 @@ func StartDaemon(opts DaemonOptions) (*MuxDaemon, error) {
 	discovered := DiscoverCLIsWithRegistry(registry)
 	var mainArgv, mainEnv []string
 	var mainLabel string
+	var mainProfileID string
 	if strings.TrimSpace(opts.MainCmd) != "" {
 		var resolveErr error
 		mainLabel, mainArgv, mainEnv, resolveErr = registry.Resolve(opts.MainCmd, exec.LookPath)
 		if resolveErr != nil {
 			return nil, fmt.Errorf("--main: %w", resolveErr)
 		}
+		if tokens := splitHarnessCommand(opts.MainCmd); len(tokens) > 0 {
+			if p, ok := registry.Lookup(tokens[0]); ok {
+				mainProfileID = p.ID
+			}
+		}
 	} else {
 		mainArgv = append([]string{discovered[0].Path}, discovered[0].Args...)
 		mainEnv = discovered[0].Env
 		mainLabel = discovered[0].Label
+		mainProfileID = discovered[0].ID
 	}
 
 	app := &muxApp{
@@ -209,8 +216,10 @@ func StartDaemon(opts DaemonOptions) (*MuxDaemon, error) {
 		rows:          24,
 		cols:          80,
 		focus:         focusTerminal,
+		mainProfileID: mainProfileID,
 		redrawCh:      make(chan struct{}, 1),
 	}
+	app.initLocalIdentity()
 	if app.localDispatch {
 		bridge, err := StartBridgeServerWithCallbacks(app.backend, app.triggerRedraw, app.deliverCommentToSession)
 		if err != nil {
@@ -222,6 +231,7 @@ func StartDaemon(opts DaemonOptions) (*MuxDaemon, error) {
 	_, _, _, paneRows, paneCols := app.paneGeometry()
 	baseEnv := app.baseSessionEnv()
 	mainSessionEnv := append(append([]string(nil), mainEnv...), baseEnv...)
+	mainArgv = app.injectBrainPrompt(mainArgv)
 	mainSess, err := StartSessionWithEnv("main", "main ("+mainLabel+")", "main", app.dir, mainArgv, mainSessionEnv, paneRows, paneCols, app.triggerRedraw)
 	if err != nil {
 		if app.bridge != nil {

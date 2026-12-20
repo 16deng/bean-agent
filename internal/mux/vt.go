@@ -27,6 +27,7 @@ type vtGrid struct {
 	history      [][]cell // lines scrolled off the main screen's top, oldest first
 	historyStart int      // index of the oldest retained line in history
 	scrollback   bool     // only the main screen records scrollback history
+	seq          *uint64  // shared per-VT content mutation counter
 	row          int
 	col          int
 	savedR       int
@@ -34,6 +35,12 @@ type vtGrid struct {
 	top          int
 	bottom       int
 	wrap         bool
+}
+
+func (g *vtGrid) touch() {
+	if g != nil && g.seq != nil {
+		*g.seq = *g.seq + 1
+	}
 }
 
 func (g *vtGrid) historyLen() int {
@@ -88,6 +95,7 @@ func (g *vtGrid) resize(rows, cols int) {
 	g.row = clampInt(g.row, 0, rows-1)
 	g.col = clampInt(g.col, 0, cols-1)
 	g.wrap = false
+	g.touch()
 }
 
 // scrollUp moves the scroll region up by n lines. When this grid records
@@ -118,6 +126,7 @@ func (g *vtGrid) scrollUp(n int) int {
 		for r := g.top; r <= g.bottom; r++ {
 			g.cells[r] = makeBlankRow(g.cols)
 		}
+		g.touch()
 		return recorded
 	}
 	for r := g.top; r <= g.bottom-n; r++ {
@@ -126,6 +135,7 @@ func (g *vtGrid) scrollUp(n int) int {
 	for r := g.bottom - n + 1; r <= g.bottom; r++ {
 		g.cells[r] = makeBlankRow(g.cols)
 	}
+	g.touch()
 	return recorded
 }
 
@@ -138,6 +148,7 @@ func (g *vtGrid) scrollDown(n int) {
 		for r := g.top; r <= g.bottom; r++ {
 			g.cells[r] = makeBlankRow(g.cols)
 		}
+		g.touch()
 		return
 	}
 	for r := g.bottom; r >= g.top+n; r-- {
@@ -146,6 +157,7 @@ func (g *vtGrid) scrollDown(n int) {
 	for r := g.top; r < g.top+n; r++ {
 		g.cells[r] = makeBlankRow(g.cols)
 	}
+	g.touch()
 }
 
 // VTSnapshot is an immutable rendered copy of the terminal grid and metadata.
@@ -187,6 +199,7 @@ type VT struct {
 	title      string
 	oscState   string
 	oscSummary string
+	contentSeq uint64 // increments on every screen cell mutation
 
 	state   parseState
 	csiBuf  []byte
@@ -195,15 +208,16 @@ type VT struct {
 }
 
 func NewVT(rows, cols int) *VT {
+	v := &VT{showCursor: true}
 	main := newVTGrid(rows, cols)
 	main.scrollback = true
 	alt := newVTGrid(rows, cols)
-	return &VT{
-		main:       main,
-		alt:        alt,
-		active:     main,
-		showCursor: true,
-	}
+	main.seq = &v.contentSeq
+	alt.seq = &v.contentSeq
+	v.main = main
+	v.alt = alt
+	v.active = main
+	return v
 }
 
 func (v *VT) Resize(rows, cols int) {
@@ -393,6 +407,57 @@ func (v *VT) Meta() (title, oscState, oscSummary string) {
 	return v.title, v.oscState, v.oscSummary
 }
 
+// ContentSeq returns a counter that advances whenever any screen cell changes.
+// Status detection uses it to skip re-scanning unchanged frames.
+func (v *VT) ContentSeq() uint64 {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.contentSeq
+}
+
+// BottomLines returns up to n most recent non-empty lines from the active
+// screen, ordered bottom-most first, with styles/ANSI stripped.
+func (v *VT) BottomLines(n int) []string {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if n <= 0 {
+		return nil
+	}
+	g := v.active
+	out := make([]string, 0, n)
+	for r := g.rows - 1; r >= 0 && len(out) < n; r-- {
+		var row []cell
+		if r >= 0 && r < len(g.cells) {
+			row = g.cells[r]
+		}
+		line := plainRowText(row, g.cols)
+		if line == "" {
+			continue
+		}
+		out = append(out, line)
+	}
+	return out
+}
+
+func plainRowText(row []cell, cols int) string {
+	var sb strings.Builder
+	for c := 0; c < cols; c++ {
+		cl := cell{r: ' ', width: 1}
+		if c < len(row) {
+			cl = row[c]
+		}
+		if cl.width == 0 {
+			continue
+		}
+		if cl.r == 0 {
+			sb.WriteByte(' ')
+		} else {
+			sb.WriteRune(cl.r)
+		}
+	}
+	return strings.TrimRight(sb.String(), " \t")
+}
+
 func (v *VT) feedByte(b byte) {
 	switch v.state {
 	case stateSkipOne:
@@ -515,11 +580,14 @@ func (v *VT) handleESC(b byte) {
 		v.main = newVTGrid(v.main.rows, v.main.cols)
 		v.main.scrollback = true
 		v.alt = newVTGrid(v.alt.rows, v.alt.cols)
+		v.main.seq = &v.contentSeq
+		v.alt.seq = &v.contentSeq
 		v.active = v.main
 		v.viewOffset = 0
 		v.style = ""
 		v.showCursor = true
 		v.state = stateGround
+		v.contentSeq++
 	default:
 		v.state = stateGround
 	}
@@ -621,17 +689,20 @@ func (v *VT) execCSI(raw string, cmd byte) {
 		for c := g.cols - n; c < g.cols; c++ {
 			g.cells[g.row][c] = cell{r: ' ', width: 1, style: v.style}
 		}
+		g.touch()
 	case '@':
 		n := min(arg(0, 1), g.cols-g.col)
 		copy(g.cells[g.row][g.col+n:], g.cells[g.row][g.col:g.cols-n])
 		for c := g.col; c < g.col+n; c++ {
 			g.cells[g.row][c] = cell{r: ' ', width: 1, style: v.style}
 		}
+		g.touch()
 	case 'X':
 		n := min(arg(0, 1), g.cols-g.col)
 		for c := g.col; c < g.col+n; c++ {
 			g.cells[g.row][c] = cell{r: ' ', width: 1, style: v.style}
 		}
+		g.touch()
 	case 'r':
 		top := clampInt(arg(0, 1)-1, 0, g.rows-1)
 		bot := clampInt(arg(1, g.rows)-1, 0, g.rows-1)
@@ -672,6 +743,7 @@ func (v *VT) execDECPrivate(raw string, cmd byte) {
 				}
 				v.viewOffset = 0
 				v.alt = newVTGrid(v.main.rows, v.main.cols)
+				v.alt.seq = &v.contentSeq
 				v.active = v.alt
 			} else {
 				v.active = v.main
@@ -681,6 +753,7 @@ func (v *VT) execDECPrivate(raw string, cmd byte) {
 					v.main.col = clampInt(v.main.savedC, 0, v.main.cols-1)
 				}
 			}
+			v.contentSeq++
 		}
 	}
 }
@@ -741,6 +814,7 @@ func (v *VT) eraseDisplay(mode int) {
 			v.viewOffset = 0
 		}
 	}
+	g.touch()
 }
 
 func (v *VT) eraseLine(mode int) {
@@ -757,6 +831,7 @@ func (v *VT) eraseLine(mode int) {
 	case 2:
 		g.cells[g.row] = makeBlankRow(g.cols)
 	}
+	g.touch()
 }
 
 func (v *VT) lineFeed() {
@@ -820,6 +895,7 @@ func (v *VT) putRune(r rune) {
 		g.col = g.cols - 1
 		g.wrap = true
 	}
+	g.touch()
 }
 
 func (v *VT) finishOSC() {
