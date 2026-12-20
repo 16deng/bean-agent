@@ -51,7 +51,7 @@ func TestRD02WorkflowExecuteUpstreamPatchesHTTP(t *testing.T) {
 	defer pool.Close()
 	// This synthetic profile admits both paired devices. Only one is assigned.
 	legacy := strings.Repeat("w", 40)
-	handler, err := control.NewWithWorkflowAdmission(&postgres.Store{Pool: pool}, f.owner, f.main, legacy, nil, nil,
+	handler, err := control.NewWithWorkflowAdmission(&postgres.Store{Pool: pool}, f.owner, f.main, legacy, nil,
 		func(scope domain.WorkflowClaimScope) bool {
 			return scope.ProjectID == projectID && scope.Harness == harness && scope.Role == "developer" && scope.Kind == "execute"
 		})

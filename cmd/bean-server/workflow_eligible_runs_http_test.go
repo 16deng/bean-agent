@@ -102,7 +102,7 @@ func TestRD02WorkflowEligibleRunsHTTP(t *testing.T) {
 		return scope.ProjectID == project && scope.Harness == harness &&
 			((scope.Role == "developer" && scope.Kind == "execute") || (scope.Role == "reviewer" && scope.Kind == "review"))
 	}
-	handler, err := control.NewWithWorkflowAdmission(store, ownerToken, mainToken, workerToken, nil, nil, admit)
+	handler, err := control.NewWithWorkflowAdmission(store, ownerToken, mainToken, workerToken, nil, admit)
 	if err != nil {
 		t.Fatal(err)
 	}

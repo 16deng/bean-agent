@@ -22,7 +22,7 @@ func newDeviceSecret() (string, error) {
 // device that does not yet exist. Acquire it before inspecting device state.
 func lockDeviceLedger(ctx context.Context, tx pgx.Tx) error {
 	var latest int
-	return tx.QueryRow(ctx, "SELECT latest FROM bean_thread FOR UPDATE").Scan(&latest)
+	return tx.QueryRow(ctx, "SELECT latest FROM bean_v2_thread WHERE id='main' FOR UPDATE").Scan(&latest)
 }
 
 func deviceWrite(ctx context.Context, s *Store, fn func(pgx.Tx) error) error {

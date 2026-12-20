@@ -144,7 +144,7 @@ func TestWorkflowPlanDraftSerializesMainHandoff(t *testing.T) {
 		handedOff <- err
 	}()
 	waitForLock(`SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE application_name=current_schema()::text
-		AND query='SELECT id FROM bean_thread FOR UPDATE' AND wait_event_type='Lock')`, "main handoff", handedOff)
+		AND query='SELECT id FROM bean_v2_thread WHERE id=''main'' FOR UPDATE' AND wait_event_type='Lock')`, "main handoff", handedOff)
 	if err := blocker.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -273,7 +273,7 @@ func TestWorkflowPlanApprovalScopesAndHistory(t *testing.T) {
 	if count := workflowPlanCount(t, s, `SELECT count(*) FROM bean_v2_runs`); count != 0 {
 		t.Fatalf("approval created %d runs", count)
 	}
-	if count := workflowPlanCount(t, s, `SELECT count(*) FROM bean_events`); count != 0 {
+	if count := workflowPlanCount(t, s, `SELECT count(*) FROM bean_v2_events`); count != 0 {
 		t.Fatalf("plan activity changed %d legacy ledger events", count)
 	}
 }

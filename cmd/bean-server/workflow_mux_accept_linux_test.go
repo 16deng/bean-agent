@@ -87,7 +87,7 @@ func newMuxAcceptanceFixture(t *testing.T) *muxAcceptanceFixture {
 	profile := domain.WorkflowClaimScope{
 		ProjectID: id, Device: session.Device, Generation: session.Generation, Harness: "fixed-git", Role: "developer", Kind: "execute",
 	}
-	handler, err := control.NewWithWorkflowAdmission(&postgres.Store{Pool: db}, f.owner, f.main, "", nil, nil,
+	handler, err := control.NewWithWorkflowAdmission(&postgres.Store{Pool: db}, f.owner, f.main, "", nil,
 		func(scope domain.WorkflowClaimScope) bool { return scope == profile })
 	if err != nil {
 		t.Fatal(err)

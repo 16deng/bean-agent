@@ -120,9 +120,6 @@ func TestWorkflowLossScanBoundsAndSkips(t *testing.T) {
 	if count := workflowPlanCount(t, s, `SELECT count(*) FROM bean_v2_runs`); count != len(spec.Issues)+2 {
 		t.Fatalf("scan changed attempt count to %d", count)
 	}
-	if count := workflowPlanCount(t, s, `SELECT count(*) FROM bean_runs`); count != 0 {
-		t.Fatalf("scan changed %d legacy Runs", count)
-	}
 }
 
 func TestWorkflowLossScanRechecksAfterProjectLock(t *testing.T) {

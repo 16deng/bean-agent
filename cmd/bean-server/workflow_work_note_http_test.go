@@ -50,7 +50,7 @@ func TestRD03AcceptedWorkflowWorkNoteHTTP(t *testing.T) {
 	admitted := domain.WorkflowClaimScope{ProjectID: projectID, Device: session.Device, Generation: session.Generation,
 		Harness: harness, Role: "developer", Kind: "execute"}
 	legacyToken := rand.Text() + rand.Text()
-	h, err := control.NewWithWorkflowAdmission(&postgres.Store{Pool: pool}, f.owner, f.main, legacyToken, nil, nil,
+	h, err := control.NewWithWorkflowAdmission(&postgres.Store{Pool: pool}, f.owner, f.main, legacyToken, nil,
 		func(scope domain.WorkflowClaimScope) bool { return scope == admitted })
 	if err != nil {
 		t.Fatal(err)
@@ -199,7 +199,7 @@ func TestRD03AcceptedWorkflowWorkNoteHTTP(t *testing.T) {
 	read(main) // Exact owner acceptance survives superseding the plan.
 
 	newToken := rand.Text() + rand.Text()
-	if _, err := owner.Call(ctx, http.MethodPost, "/v1/threads/ledger/main",
+	if _, err := owner.Call(ctx, http.MethodPost, "/v2/main",
 		domain.MainHandoff{ExpectedEpoch: 1, Name: "next-fixture-main", Digest: domain.Hash([]byte(newToken))}); err != nil {
 		t.Fatal(err)
 	}

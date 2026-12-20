@@ -193,7 +193,7 @@ func TestMCPWorkflowDraftPlan(t *testing.T) {
 		}
 		requireWorkflowDrafts(t, f.dsn, lossID, 1)
 	})
-	if _, err := owner.Call(ctx, "POST", "/v1/threads/ledger/main", domain.MainHandoff{
+	if _, err := owner.Call(ctx, "POST", "/v2/main", domain.MainHandoff{
 		ExpectedEpoch: 1, Name: "new-fixture-main", Digest: domain.Hash([]byte("new-fixture-main-credential-9284")),
 	}); err != nil {
 		t.Fatal(err)

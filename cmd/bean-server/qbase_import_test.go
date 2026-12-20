@@ -304,7 +304,7 @@ func TestQBaseImportNotePostgres(t *testing.T) {
 		Harness: harness, Role: "developer", Kind: "execute",
 	}
 	legacyWorker := rand.Text() + rand.Text()
-	h, err := control.NewWithWorkflowAdmission(&postgres.Store{Pool: pool}, f.owner, f.main, legacyWorker, nil, nil,
+	h, err := control.NewWithWorkflowAdmission(&postgres.Store{Pool: pool}, f.owner, f.main, legacyWorker, nil,
 		func(scope domain.WorkflowClaimScope) bool { return scope == admitted })
 	if err != nil {
 		t.Fatal(err)

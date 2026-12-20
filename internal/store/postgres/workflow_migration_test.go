@@ -38,11 +38,6 @@ func TestRD02WorkflowMigrationUpgradesRegisteredLedger(t *testing.T) {
 		VALUES ('proj_existing', 'existing project', repeat('a', 40), 'owner')`); err != nil {
 		t.Fatal(err)
 	}
-	var beforeCursor int64
-	if err := conn.QueryRow(ctx, `INSERT INTO bean_events(kind, actor, detail)
-		VALUES ('commented', 'owner', 'legacy fixture') RETURNING thread_seq`).Scan(&beforeCursor); err != nil {
-		t.Fatal(err)
-	}
 	for name, file := range prior {
 		requireMigrationCompatReceipt(t, conn, name, string(file.Data), "applied")
 	}
@@ -61,17 +56,9 @@ func TestRD02WorkflowMigrationUpgradesRegisteredLedger(t *testing.T) {
 	}
 	requireMigrationCompatReceipt(t, conn, workflowMigration, string(body), "applied")
 
-	var preservedName, preservedDetail string
+	var preservedName string
 	if err := conn.QueryRow(ctx, `SELECT name FROM bean_projects WHERE project_id='proj_existing'`).Scan(&preservedName); err != nil || preservedName != "existing project" {
 		t.Fatalf("registered project after upgrade: %q (%v)", preservedName, err)
-	}
-	if err := conn.QueryRow(ctx, `SELECT detail FROM bean_events WHERE thread_seq=$1`, beforeCursor).Scan(&preservedDetail); err != nil || preservedDetail != "legacy fixture" {
-		t.Fatalf("legacy event after upgrade: %q (%v)", preservedDetail, err)
-	}
-	var afterCursor int64
-	if err := conn.QueryRow(ctx, `INSERT INTO bean_events(kind, actor, detail)
-		VALUES ('commented', 'owner', 'legacy write after upgrade') RETURNING thread_seq`).Scan(&afterCursor); err != nil || afterCursor != beforeCursor+1 {
-		t.Fatalf("legacy write after upgrade: cursor %d after %d (%v)", afterCursor, beforeCursor, err)
 	}
 	for _, table := range []string{
 		"bean_v2_plans", "bean_v2_issues", "bean_v2_runs", "bean_v2_deliveries",
@@ -79,7 +66,7 @@ func TestRD02WorkflowMigrationUpgradesRegisteredLedger(t *testing.T) {
 	} {
 		var rows int
 		if err := conn.QueryRow(ctx, "SELECT count(*) FROM "+pgx.Identifier{table}.Sanitize()).Scan(&rows); err != nil || rows != 0 {
-			t.Fatalf("new table %s after legacy upgrade and write: %d rows (%v)", table, rows, err)
+			t.Fatalf("new table %s after upgrade: %d rows (%v)", table, rows, err)
 		}
 	}
 }

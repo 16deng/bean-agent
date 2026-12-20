@@ -33,10 +33,6 @@ func workflowRunExec(t *testing.T, s *Store, sql string, args ...any) {
 func TestWorkflowRunDispatchScopeAndReplay(t *testing.T) {
 	s := newWorkflowPlanStore(t)
 	ctx := t.Context()
-	ledgerBefore, err := s.Status(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
 	left := approveWorkflowPlanFixture(t, s, draftWorkflowPlanFixture(t, s, workflowProject, workflowPlanFixture()))
 	spec := workflowPlanFixture()
 	spec.Goal = "Update a different project"
@@ -143,10 +139,6 @@ func TestWorkflowRunDispatchScopeAndReplay(t *testing.T) {
 	if count := workflowPlanCount(t, s, `SELECT count(*) FROM bean_v2_runs`); count != 4 {
 		t.Fatalf("wrote %d runs, want 4 independent issue runs", count)
 	}
-	ledgerAfter, err := s.Status(ctx)
-	if err != nil || ledgerAfter != ledgerBefore {
-		t.Fatalf("legacy ledger changed: before %+v, after %+v (%v)", ledgerBefore, ledgerAfter, err)
-	}
 }
 
 func seedWorkflowRunDelivery(t *testing.T, s *Store, plan domain.WorkflowPlan, issueKey, deliveryID string, attempt int, accepted bool) domain.WorkflowUpstreamDelivery {
@@ -250,7 +242,7 @@ func TestWorkflowRunDispatchFencesMainHandoff(t *testing.T) {
 	if err := lockThread(ctx, handoff); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := handoff.Exec(ctx, `INSERT INTO bean_main_terms (epoch,name,token_sha) VALUES (1,'main',$1),(2,'new-main',$2)`, oldToken, newToken); err != nil {
+	if _, err := handoff.Exec(ctx, `INSERT INTO bean_v2_main_terms (epoch,name,token_sha) VALUES (1,'main',$1),(2,'new-main',$2)`, oldToken, newToken); err != nil {
 		t.Fatal(err)
 	}
 	result := make(chan error, 1)
@@ -263,7 +255,7 @@ func TestWorkflowRunDispatchFencesMainHandoff(t *testing.T) {
 	for {
 		var waiting bool
 		err := s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT FROM pg_stat_activity
-			WHERE $1=ANY(pg_blocking_pids(pid)) AND query='SELECT id FROM bean_thread FOR UPDATE')`, handoff.Conn().PgConn().PID()).Scan(&waiting)
+			WHERE $1=ANY(pg_blocking_pids(pid)) AND query='SELECT id FROM bean_v2_thread WHERE id=''main'' FOR UPDATE')`, handoff.Conn().PgConn().PID()).Scan(&waiting)
 		if err != nil {
 			t.Fatal(err)
 		}

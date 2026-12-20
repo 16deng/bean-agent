@@ -73,7 +73,7 @@ func TestRD02WorkflowReviewClaimHTTP(t *testing.T) {
 	defer pool.Close()
 	legacyWorker := strings.Repeat("w", 40)
 	store := &postgres.Store{Pool: pool}
-	handler, err := control.NewWithWorkflowAdmission(store, f.owner, f.main, legacyWorker, nil, nil,
+	handler, err := control.NewWithWorkflowAdmission(store, f.owner, f.main, legacyWorker, nil,
 		func(scope domain.WorkflowClaimScope) bool {
 			if scope.ProjectID != projectID || scope.Harness != harness {
 				return false

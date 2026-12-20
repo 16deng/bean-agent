@@ -12,7 +12,7 @@ def _line(action, **fields):
 class PostgresResults(unittest.TestCase):
     # These are the gate's public contract, independent of the checker implementation.
     package = "github.com/16deng/bean-agent/cmd/bean-server"
-    sentinel = "TestUpgradeFromBA01"
+    sentinel = "TestV2WorkflowPostgresSentinel"
 
     def sentinel_line(self, action, **changes):
         fields = {"Package": self.package, "Test": self.sentinel, **changes}

@@ -28,7 +28,7 @@ func TestRD02WorkflowExecuteRetryHTTP(t *testing.T) {
 	ownerToken, mainToken, workerToken := strings.Repeat("o", 40), strings.Repeat("m", 40), strings.Repeat("w", 40)
 	// The fixture admits only execute work under the selected project and
 	// harness. No physical worker or Harness process is used in this test.
-	handler, err := control.NewWithWorkflowAdmission(store, ownerToken, mainToken, workerToken, nil, nil,
+	handler, err := control.NewWithWorkflowAdmission(store, ownerToken, mainToken, workerToken, nil,
 		func(scope domain.WorkflowClaimScope) bool {
 			return scope.ProjectID == projectID && scope.Kind == "execute" && scope.Harness == "fixture-harness"
 		})
