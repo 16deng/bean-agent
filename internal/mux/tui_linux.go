@@ -24,6 +24,7 @@ import (
 	"github.com/16deng/bean-agent/internal/domain"
 	"github.com/16deng/bean-agent/internal/profile"
 	"github.com/16deng/bean-agent/internal/project"
+	"github.com/16deng/bean-agent/internal/workspace"
 )
 
 type focusMode uint8
@@ -56,6 +57,22 @@ const (
 	drawerInbox
 	drawerReview
 )
+
+// dirConflictPrompt holds a pending new-session start that targets a directory
+// already hosting an active write session.
+type dirConflictPrompt struct {
+	cli DiscoveredCLI
+}
+
+// worktreeClosePrompt waits for the operator to keep or force-delete a
+// worktree that still has uncommitted or unmerged changes.
+type worktreeClosePrompt struct {
+	SessionID  string
+	Worktree   string
+	RepoDir    string
+	BaseCommit string
+	Reason     string
+}
 
 const (
 	seqPageUp        = "\x1b[5~"
@@ -473,39 +490,51 @@ type muxApp struct {
 	bridge        *BridgeServer
 	closeWG       sync.WaitGroup
 
-	mu              sync.Mutex
-	detachRequested bool
-	quitArmed       byte // 0, 0x11 (Ctrl+Q), or 'q' when quit confirmation is armed
-	rows            int
-	cols            int
-	sessions        []*Session
-	selected        int
-	focus           focusMode
-	mode            inputMode
-	drawer          drawerKind
-	prefixKey       byte
-	prefixName      string
-	brainStore      *brain.Store
-	brainCards      []brain.Card
-	brainReceipt    *brain.ContextReceipt
-	mainProfileID   string
-	detectors       map[string]*StateDetector
-	baseStates      map[string]AgentState
-	states          map[string]AgentState
-	unread          map[string]bool
-	pickerIdx       int
-	confirmIdx      int
-	commentTaskID   string
-	commentBuf      string
-	inspectTaskID   string
-	inspectSession  *Session
-	inspectDiffStat string
-	inspectPatch    string
-	inspectReady    bool
-	inspectScroll   int
-	nextWorker      int
-	worktreeRoot    string
-	statusMsg       string
+	mu                  sync.Mutex
+	detachRequested     bool
+	quitArmed           byte // 0, 0x11 (Ctrl+Q), or 'q' when quit confirmation is armed
+	rows                int
+	cols                int
+	sessions            []*Session
+	selected            int
+	focus               focusMode
+	mode                inputMode
+	drawer              drawerKind
+	prefixKey           byte
+	prefixName          string
+	brainStore          *brain.Store
+	brainCards          []brain.Card
+	brainReceipt        *brain.ContextReceipt
+	pending             []brain.PendingCard
+	pendingIdx          int
+	extractionTriggered map[string]bool
+	editorHook          func(path string) error
+	mainProfileID       string
+	dirLock             *workspace.DirLock
+	dirPrompt           *dirConflictPrompt
+	wtClosePrompt       *worktreeClosePrompt
+	reviewerHarness     string
+	reviewerRunner      func(ctx context.Context, prompt string) (string, error)
+	reviewOutput        string
+	reviewRunning       bool
+	reviewSeq           int
+	detectors           map[string]*StateDetector
+	baseStates          map[string]AgentState
+	states              map[string]AgentState
+	unread              map[string]bool
+	pickerIdx           int
+	confirmIdx          int
+	commentTaskID       string
+	commentBuf          string
+	inspectTaskID       string
+	inspectSession      *Session
+	inspectDiffStat     string
+	inspectPatch        string
+	inspectReady        bool
+	inspectScroll       int
+	nextWorker          int
+	worktreeRoot        string
+	statusMsg           string
 
 	redrawCh chan struct{}
 }
@@ -537,6 +566,7 @@ func (a *muxApp) initLocalIdentity() {
 		p = profile.Default()
 	}
 	a.prefixKey, a.prefixName = muxPrefixKey(p, os.Getenv("TMUX") != "")
+	a.reviewerHarness = p.Review.DefaultHarness
 	if a.brainStore == nil && strings.TrimSpace(a.dir) != "" {
 		if dir, err := brain.StoreDir(p.QBase.VaultDir, a.dir); err == nil {
 			a.brainStore = brain.NewStore(dir)
@@ -567,6 +597,628 @@ func (a *muxApp) refreshBrainDrawerLocked() {
 	}
 }
 
+func (a *muxApp) refreshPendingLocked() {
+	if a.brainStore == nil {
+		a.pending = nil
+		a.pendingIdx = 0
+		return
+	}
+	if items, err := a.brainStore.LoadPending(); err == nil {
+		a.pending = items
+	}
+	if len(a.pending) == 0 {
+		a.pendingIdx = 0
+	} else {
+		a.pendingIdx = clampInt(a.pendingIdx, 0, len(a.pending)-1)
+	}
+}
+
+func (a *muxApp) savePendingQueueLocked() {
+	if a.brainStore == nil {
+		return
+	}
+	if err := a.brainStore.SavePending(a.pending); err != nil {
+		a.statusMsg = "save pending queue: " + err.Error()
+	}
+}
+
+func (a *muxApp) approvePendingLocked() {
+	if a.brainStore == nil || len(a.pending) == 0 {
+		return
+	}
+	a.pendingIdx = clampInt(a.pendingIdx, 0, len(a.pending)-1)
+	item := a.pending[a.pendingIdx]
+	card, err := a.brainStore.ApprovePending(item, time.Now())
+	if err != nil {
+		a.statusMsg = "memory save failed: " + err.Error()
+		return
+	}
+	a.pending = append(a.pending[:a.pendingIdx], a.pending[a.pendingIdx+1:]...)
+	if len(a.pending) == 0 {
+		a.pendingIdx = 0
+	} else if a.pendingIdx >= len(a.pending) {
+		a.pendingIdx = len(a.pending) - 1
+	}
+	a.savePendingQueueLocked()
+	a.refreshBrainDrawerLocked()
+	a.statusMsg = "saved memory " + card.ID
+}
+
+func (a *muxApp) discardPendingLocked() {
+	if len(a.pending) == 0 {
+		return
+	}
+	a.pendingIdx = clampInt(a.pendingIdx, 0, len(a.pending)-1)
+	id := a.pending[a.pendingIdx].ID
+	a.pending = append(a.pending[:a.pendingIdx], a.pending[a.pendingIdx+1:]...)
+	if len(a.pending) == 0 {
+		a.pendingIdx = 0
+	} else if a.pendingIdx >= len(a.pending) {
+		a.pendingIdx = len(a.pending) - 1
+	}
+	a.savePendingQueueLocked()
+	a.statusMsg = "discarded pending memory " + id
+}
+
+func (a *muxApp) editPendingLocked() {
+	if a.brainStore == nil || len(a.pending) == 0 {
+		return
+	}
+	a.pendingIdx = clampInt(a.pendingIdx, 0, len(a.pending)-1)
+	item := a.pending[a.pendingIdx]
+	rendered, err := brain.RenderPendingCard(item)
+	if err != nil {
+		a.statusMsg = "edit pending: " + err.Error()
+		return
+	}
+	tmp, err := os.CreateTemp("", "bean-pending-*.md")
+	if err != nil {
+		a.statusMsg = "edit pending: " + err.Error()
+		return
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if err := tmp.Chmod(0600); err == nil {
+		_, _ = tmp.Write(rendered)
+	}
+	_ = tmp.Close()
+
+	if err := a.runEditor(tmpPath); err != nil {
+		a.statusMsg = "editor failed: " + err.Error()
+		return
+	}
+	edited, err := os.ReadFile(tmpPath)
+	if err != nil {
+		a.statusMsg = "edit pending: " + err.Error()
+		return
+	}
+	updated, err := brain.ParsePendingCard(edited)
+	if err != nil {
+		a.statusMsg = "edited memory invalid: " + err.Error()
+		return
+	}
+	updated.CreatedAt = item.CreatedAt
+	a.pending[a.pendingIdx] = updated
+	a.savePendingQueueLocked()
+	a.statusMsg = "updated pending memory " + updated.ID
+}
+
+func (a *muxApp) runEditor(path string) error {
+	if a.editorHook != nil {
+		return a.editorHook(path)
+	}
+	editor := strings.TrimSpace(os.Getenv("EDITOR"))
+	if editor == "" {
+		editor = strings.TrimSpace(os.Getenv("VISUAL"))
+	}
+	if editor == "" {
+		editor = "vi"
+	}
+	parts := splitHarnessCommand(editor)
+	if len(parts) == 0 {
+		return errors.New("empty editor command")
+	}
+	cmd := exec.Command(parts[0], append(parts[1:], path)...)
+	if a.in != nil {
+		cmd.Stdin = a.in
+	} else {
+		cmd.Stdin = os.Stdin
+	}
+	if a.out != nil {
+		cmd.Stdout = a.out
+		cmd.Stderr = a.out
+	} else {
+		cmd.Stdout = os.Stdout
+		cmd.Stderr = os.Stderr
+	}
+	return cmd.Run()
+}
+
+// triggerExtractionLocked launches the "less is more" background extraction
+// once per main session after it exits normally. Failures are silent.
+func (a *muxApp) triggerExtractionLocked(sess *Session) {
+	if a.brainStore == nil || sess == nil {
+		return
+	}
+	runtime := strings.ToLower(strings.TrimSpace(a.mainProfileID))
+	if runtime != "claude" && runtime != "codex" {
+		return
+	}
+	if a.extractionTriggered == nil {
+		a.extractionTriggered = make(map[string]bool)
+	}
+	if a.extractionTriggered[sess.ID] {
+		return
+	}
+	a.extractionTriggered[sess.ID] = true
+	store := a.brainStore
+	repoDir := a.dir
+	go func() {
+		outcome, err := brain.ExtractMemory(context.Background(), brain.ExtractOptions{
+			Store:   store,
+			RepoDir: repoDir,
+			Runtime: runtime,
+			Timeout: brain.ExtractionTimeout,
+		})
+		if err != nil || outcome.Skipped || len(outcome.Pending) == 0 {
+			return
+		}
+		a.mu.Lock()
+		a.refreshPendingLocked()
+		a.statusMsg = fmt.Sprintf("%d 条新记忆待确认 (prefix i)", len(a.pending))
+		a.mu.Unlock()
+		a.triggerRedraw()
+	}()
+}
+
+// --- local directory write-session coordination ---
+
+func (a *muxApp) hasActiveWriteSessionLocked() bool {
+	for _, s := range a.sessions {
+		if s != nil && !s.Exited() {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *muxApp) acquireInitialDirLockLocked() {
+	if a.dirLock != nil || strings.TrimSpace(a.dir) == "" {
+		return
+	}
+	l, ok, err := workspace.TryLockDir(a.dir)
+	if err == nil && ok {
+		a.dirLock = l
+	}
+}
+
+func (a *muxApp) releaseDirLockLocked() {
+	if a.dirLock != nil {
+		a.dirLock.Release()
+		a.dirLock = nil
+	}
+}
+
+func (a *muxApp) sessionIndexByIDLocked(id string) int {
+	for i, s := range a.sessions {
+		if s != nil && s.ID == id {
+			return i
+		}
+	}
+	return -1
+}
+
+func (a *muxApp) startSessionInDirLocked(id, name, dir, worktree string, cli DiscoveredCLI) (*Session, error) {
+	_, _, _, pr, pc := a.paneGeometry()
+	argv := append([]string{cli.Path}, cli.Args...)
+	extra := append(append([]string(nil), cli.Env...), a.baseSessionEnv()...)
+	sess, err := StartSessionWithEnv(id, name, "worker", dir, argv, extra, pr, pc, a.triggerRedraw)
+	if err != nil {
+		return nil, err
+	}
+	sess.Worktree = worktree
+	a.sessions = append(a.sessions, sess)
+	a.selected = len(a.sessions) - 1
+	a.focus = focusTerminal
+	a.mode = modeTerminal
+	a.resizeAllLocked()
+	return sess, nil
+}
+
+func (a *muxApp) handleDirPromptInputLocked(data []byte) bool {
+	if a.dirPrompt == nil {
+		return false
+	}
+	switch string(data) {
+	case "W", "w":
+		a.startWorktreeSessionLocked()
+	case "\r", "\n":
+		a.queueSameDirSessionLocked()
+	case "\x1b":
+		a.dirPrompt = nil
+		a.focus = focusSidebar
+		a.mode = modeNavigate
+		a.statusMsg = "cancelled new session"
+		a.resizeAllLocked()
+	}
+	return false
+}
+
+func (a *muxApp) startWorktreeSessionLocked() {
+	p := a.dirPrompt
+	a.dirPrompt = nil
+	if p == nil {
+		return
+	}
+	if strings.TrimSpace(a.dir) == "" {
+		a.statusMsg = "worktree requires a repository directory"
+		a.focus = focusSidebar
+		a.mode = modeNavigate
+		return
+	}
+	project := a.project
+	if strings.TrimSpace(project) == "" {
+		project = filepath.Base(a.dir)
+	}
+	root, err := workspace.WorktreeRoot(project)
+	if err != nil {
+		a.statusMsg = "worktree: " + err.Error()
+		a.focus = focusSidebar
+		a.mode = modeNavigate
+		return
+	}
+	a.nextWorker++
+	id := fmt.Sprintf("w-%d", a.nextWorker)
+	name := fmt.Sprintf("%s-%d", p.cli.Label, a.nextWorker)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	wt, err := workspace.CreateWorktree(ctx, a.dir, root, id)
+	if err != nil {
+		a.statusMsg = "worktree failed: " + err.Error()
+		a.focus = focusSidebar
+		a.mode = modeNavigate
+		a.resizeAllLocked()
+		return
+	}
+	sess, err := a.startSessionInDirLocked(id, name, wt, wt, p.cli)
+	if err != nil {
+		_ = workspace.RemoveWorktree(ctx, a.dir, wt)
+		a.statusMsg = "start failed: " + err.Error()
+		a.focus = focusSidebar
+		a.mode = modeNavigate
+		a.resizeAllLocked()
+		return
+	}
+	if head, herr := WorktreeHead(wt); herr == nil {
+		sess.BaseCommit = head
+	}
+	a.statusMsg = "worktree session " + name + " · " + wt
+}
+
+func (a *muxApp) queueSameDirSessionLocked() {
+	p := a.dirPrompt
+	a.dirPrompt = nil
+	if p == nil {
+		return
+	}
+	dir := a.dir
+	cli := p.cli
+	a.nextWorker++
+	id := fmt.Sprintf("w-%d", a.nextWorker)
+	name := fmt.Sprintf("%s-%d", cli.Label, a.nextWorker)
+	a.focus = focusSidebar
+	a.mode = modeNavigate
+	a.statusMsg = "waiting_local_directory: queued " + name + " (front session holds the directory)"
+	a.resizeAllLocked()
+	go func() {
+		lock, err := workspace.AcquireDir(context.Background(), dir)
+		if err != nil {
+			a.mu.Lock()
+			a.statusMsg = "waiting_local_directory failed: " + err.Error()
+			a.mu.Unlock()
+			a.triggerRedraw()
+			return
+		}
+		a.mu.Lock()
+		sess, startErr := a.startSessionInDirLocked(id, name, dir, "", cli)
+		if startErr != nil {
+			lock.Release()
+			a.statusMsg = "queued session start failed: " + startErr.Error()
+		} else {
+			if a.dirLock != nil {
+				a.dirLock.Release()
+			}
+			a.dirLock = lock
+			sess.BaseCommit = ""
+			a.statusMsg = "waiting_local_directory -> started " + name
+		}
+		a.mu.Unlock()
+		a.triggerRedraw()
+	}()
+}
+
+// --- worktree session exit guard ---
+
+func (a *muxApp) requestCloseSessionLocked() {
+	if a.selected <= 0 || a.selected >= len(a.sessions) {
+		a.statusMsg = "main session stays open"
+		return
+	}
+	target := a.sessions[a.selected]
+	if target.Worktree != "" {
+		dirty, unmerged, err := workspace.WorktreeExitStatus(context.Background(), target.Worktree, target.BaseCommit)
+		if err != nil || dirty || unmerged {
+			reason := "未提交改动或未合并提交"
+			switch {
+			case err != nil:
+				reason = "worktree 状态检查失败"
+			case dirty && unmerged:
+				reason = "未提交改动 + 未合并提交"
+			case dirty:
+				reason = "未提交改动"
+			case unmerged:
+				reason = "未合并提交"
+			}
+			a.wtClosePrompt = &worktreeClosePrompt{
+				SessionID:  target.ID,
+				Worktree:   target.Worktree,
+				RepoDir:    a.dir,
+				BaseCommit: target.BaseCommit,
+				Reason:     reason,
+			}
+			a.statusMsg = "worktree close requires confirmation"
+			return
+		}
+	}
+	a.closeSessionAtLocked(a.selected)
+}
+
+func (a *muxApp) closeSessionAtLocked(index int) {
+	if index <= 0 || index >= len(a.sessions) {
+		a.statusMsg = "main session stays open"
+		return
+	}
+	target := a.sessions[index]
+	a.sessions = append(a.sessions[:index], a.sessions[index+1:]...)
+	if a.selected >= len(a.sessions) {
+		a.selected = len(a.sessions) - 1
+	}
+	if a.selected >= 0 && a.selected < len(a.sessions) {
+		a.sessions[a.selected].VT.ScrollToBottom()
+	}
+	worktree := target.Worktree
+	repoDir := a.dir
+	a.closeWG.Add(1)
+	go func() {
+		defer a.closeWG.Done()
+		target.Close()
+		if worktree != "" {
+			_ = workspace.RemoveWorktree(context.Background(), repoDir, worktree)
+		}
+	}()
+	a.statusMsg = "closed " + target.Name
+}
+
+func (a *muxApp) handleWorktreePromptInputLocked(data []byte) {
+	p := a.wtClosePrompt
+	if p == nil || len(data) != 1 {
+		return
+	}
+	switch data[0] {
+	case 'K', 'k':
+		a.wtClosePrompt = nil
+		idx := a.sessionIndexByIDLocked(p.SessionID)
+		if idx > 0 {
+			a.sessions[idx].Worktree = ""
+			a.closeSessionAtLocked(idx)
+		}
+		a.statusMsg = "kept worktree " + p.Worktree + " · session closed"
+	case 'D', 'd':
+		if err := workspace.RemoveWorktree(context.Background(), p.RepoDir, p.Worktree); err != nil {
+			a.statusMsg = "remove worktree failed: " + err.Error()
+			return
+		}
+		a.wtClosePrompt = nil
+		idx := a.sessionIndexByIDLocked(p.SessionID)
+		if idx > 0 {
+			a.sessions[idx].Worktree = ""
+			a.closeSessionAtLocked(idx)
+		}
+		a.statusMsg = "force-deleted worktree " + p.Worktree
+	case 0x1b:
+		a.wtClosePrompt = nil
+		a.statusMsg = "close cancelled · worktree kept"
+	}
+}
+
+// --- independent reviewer (<Prefix> r) ---
+
+func (a *muxApp) startReviewLocked() {
+	if a.reviewRunning {
+		return
+	}
+	cards := append([]brain.Card(nil), a.brainCards...)
+	if a.brainStore != nil {
+		if loaded, err := a.brainStore.ListCards(); err == nil {
+			cards = loaded
+			a.brainCards = loaded
+		}
+	}
+	diff := collectReviewDiff(a.dir)
+	prompt := buildReviewPrompt(a.dir, cards, diff)
+	harness := strings.TrimSpace(a.reviewerHarness)
+	if harness == "" {
+		harness = "codex"
+	}
+	runner := a.reviewerRunner
+	a.reviewRunning = true
+	a.reviewOutput = ""
+	a.reviewSeq++
+	seq := a.reviewSeq
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		var out string
+		var err error
+		if runner != nil {
+			out, err = runner(ctx, prompt)
+		} else {
+			out, err = runReviewerCLI(ctx, harness, prompt)
+		}
+		a.mu.Lock()
+		if a.reviewSeq == seq {
+			a.reviewRunning = false
+			if err != nil {
+				a.reviewOutput = "review failed: " + err.Error()
+			} else {
+				a.reviewOutput = strings.TrimSpace(out)
+			}
+		}
+		a.mu.Unlock()
+		a.triggerRedraw()
+	}()
+}
+
+func collectReviewDiff(dir string) string {
+	if strings.TrimSpace(dir) == "" {
+		return "(no directory)"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "git", "-C", dir, "diff", "HEAD").Output()
+	if err != nil {
+		out, err = exec.CommandContext(ctx, "git", "-C", dir, "diff").Output()
+	}
+	if err != nil {
+		return "(not a git repository)"
+	}
+	text := strings.TrimRight(string(out), "\n")
+	if strings.TrimSpace(text) == "" {
+		return "(no working tree diff)"
+	}
+	if len(text) > 16<<10 {
+		text = truncateText(text, 16<<10) + "\n…[truncated]"
+	}
+	return text
+}
+
+func buildReviewPrompt(dir string, cards []brain.Card, diff string) string {
+	var b strings.Builder
+	b.WriteString("You are a read-only code reviewer. Do not modify files or run destructive commands.\n")
+	b.WriteString("Review the current diff against the project memory cards below. Report concrete risks, bugs and missing tests.\n\n")
+	b.WriteString("Repository: " + dir + "\n\nProject memory cards (title + kind + body excerpt):\n")
+	if len(cards) == 0 {
+		b.WriteString("(none)\n")
+	}
+	for _, c := range cards {
+		body := strings.TrimSpace(c.Body)
+		if len(body) > 400 {
+			body = truncateText(body, 400)
+		}
+		fmt.Fprintf(&b, "- [%s] %s: %s\n", c.Kind, c.Title, sanitizeOneLine(body))
+	}
+	b.WriteString("\nGit diff:/n")
+	b.WriteString(diff)
+	b.WriteString("\n")
+	return b.String()
+}
+
+func runReviewerCLI(ctx context.Context, harness, prompt string) (string, error) {
+	var cmd *exec.Cmd
+	switch strings.ToLower(strings.TrimSpace(harness)) {
+	case "claude":
+		cmd = exec.CommandContext(ctx, "claude", "-p", "--permission-mode", "plan", "--effort", "low")
+	case "codex":
+		cmd = exec.CommandContext(ctx, "codex", "exec", "--sandbox", "read-only", "--effort", "low", "-")
+	default:
+		return "", fmt.Errorf("unsupported reviewer CLI %q", harness)
+	}
+	cmd.Stdin = strings.NewReader(prompt)
+	var stdout, stderr strings.Builder
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return "", fmt.Errorf("%s", sanitizeOneLine(msg))
+	}
+	return stdout.String(), nil
+}
+
+func truncateText(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && (s[cut]&0xC0) == 0x80 {
+		cut--
+	}
+	return s[:cut]
+}
+
+// --- SGR mouse ---
+
+func (a *muxApp) handleMouseLocked(button, col, row int, release bool) {
+	if release {
+		return
+	}
+	if button == mouseWheelUp || button == mouseWheelDown {
+		if a.selected < 0 || a.selected >= len(a.sessions) {
+			return
+		}
+		sess := a.sessions[a.selected]
+		if sess.VT.InAltScreen() {
+			return
+		}
+		_, _, _, paneRows, _ := a.paneGeometry()
+		page := max(1, paneRows-1)
+		if button == mouseWheelUp {
+			sess.VT.ScrollBy(page)
+		} else {
+			sess.VT.ScrollBy(-page)
+		}
+		return
+	}
+	if button&3 != mouseButtonLeft {
+		return
+	}
+	// Bottom-row three-zone capsule: left toggles sidebar, center memory, right inbox.
+	if row == a.rows && row > 0 {
+		third := max(1, a.cols/3)
+		switch {
+		case col <= third:
+			a.toggleSidebarLocked()
+		case col <= 2*third:
+			a.toggleDrawerLocked(drawerBrain)
+		default:
+			a.toggleDrawerLocked(drawerInbox)
+		}
+		return
+	}
+	sidebarW, paneRow, _, paneRows, _ := a.paneGeometry()
+	if sidebarW > 0 && col >= 1 && col <= sidebarW && row >= paneRow && row < paneRow+paneRows {
+		local := row - paneRow
+		base := 1 // " SESSIONS" label row
+		if a.backend != nil {
+			if _, ok := a.backend.PendingPlan(); ok {
+				base++
+			}
+		}
+		idx := local - base
+		if idx >= 0 && idx < len(a.sessions) {
+			a.selected = idx
+			a.sessions[idx].VT.ScrollToBottom()
+			if a.unread != nil {
+				a.unread[a.sessions[idx].ID] = false
+			}
+			a.focus = focusTerminal
+			a.mode = modeTerminal
+			a.resizeAllLocked()
+		}
+	}
+}
+
 func (a *muxApp) observeStatesLocked(sessions []*Session) {
 	if a.detectors == nil {
 		a.detectors = make(map[string]*StateDetector)
@@ -583,6 +1235,9 @@ func (a *muxApp) observeStatesLocked(sessions []*Session) {
 	for i, s := range sessions {
 		if s == nil || s.VT == nil {
 			continue
+		}
+		if s.Role == "main" && s.Exited() {
+			a.triggerExtractionLocked(s)
 		}
 		det := a.detectors[s.ID]
 		if det == nil {
@@ -606,6 +1261,9 @@ func (a *muxApp) observeStatesLocked(sessions []*Session) {
 		}
 		a.baseStates[s.ID] = res.State
 		a.states[s.ID] = DisplayState(res.State, focused, a.unread[s.ID])
+	}
+	if a.dirLock != nil && !a.hasActiveWriteSessionLocked() {
+		a.releaseDirLockLocked()
 	}
 }
 
@@ -682,6 +1340,9 @@ func (a *muxApp) run(mainLabel string, mainArgv, mainEnv []string, workers []wor
 	}
 	a.rows, a.cols = rows, cols
 	a.initLocalIdentity()
+	a.mu.Lock()
+	a.acquireInitialDirLockLocked()
+	a.mu.Unlock()
 
 	if a.localDispatch {
 		bridge, err := StartBridgeServerWithCallbacks(a.backend, a.triggerRedraw, a.deliverCommentToSession)
@@ -721,10 +1382,10 @@ func (a *muxApp) run(mainLabel string, mainArgv, mainEnv []string, workers []wor
 		return err
 	}
 	defer func() {
-		_, _ = io.WriteString(a.out, "\x1b[?25h\x1b[0m\x1b[?1049l")
+		_, _ = io.WriteString(a.out, "\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[0m\x1b[?1049l")
 		_ = term.Restore(fd, oldState)
 	}()
-	_, _ = io.WriteString(a.out, "\x1b[?1049h\x1b[2J")
+	_, _ = io.WriteString(a.out, "\x1b[?1049h\x1b[2J\x1b[?1000h\x1b[?1006h")
 
 	winch := make(chan os.Signal, 2)
 	signal.Notify(winch, syscall.SIGWINCH)
@@ -814,16 +1475,28 @@ func (a *muxApp) closeAll() {
 	a.mu.Lock()
 	sessions := append([]*Session(nil), a.sessions...)
 	a.sessions = nil
+	a.releaseDirLockLocked()
 	wtRoot := a.worktreeRoot
 	a.worktreeRoot = ""
 	a.mu.Unlock()
+	preservedDirty := false
 	for _, s := range sessions {
 		s.Close()
-		if s.Worktree != "" {
-			RemoveTaskWorktree(a.dir, s.Worktree)
+		if s.Worktree == "" {
+			continue
+		}
+		// Non-destructive exit: clean worktrees are removed automatically;
+		// dirty/unmerged worktrees are preserved for explicit operator action.
+		dirty, unmerged, err := workspace.WorktreeExitStatus(context.Background(), s.Worktree, s.BaseCommit)
+		if err == nil && !dirty && !unmerged {
+			if rmErr := workspace.RemoveWorktree(context.Background(), a.dir, s.Worktree); rmErr != nil {
+				RemoveTaskWorktree(a.dir, s.Worktree)
+			}
+		} else {
+			preservedDirty = true
 		}
 	}
-	if wtRoot != "" {
+	if wtRoot != "" && !preservedDirty {
 		_ = os.RemoveAll(wtRoot)
 	}
 }
@@ -858,6 +1531,17 @@ func (a *muxApp) handleInput(data []byte) bool {
 	if wasArmed == 'q' && len(data) == 1 && data[0] == 'q' && a.focus == focusTerminal && a.mode == modeTerminal {
 		return true
 	}
+	if a.wtClosePrompt != nil {
+		a.handleWorktreePromptInputLocked(data)
+		return false
+	}
+	if a.dirPrompt != nil {
+		return a.handleDirPromptInputLocked(data)
+	}
+	if btn, col, row, release, ok := parseSGRMouse(data); ok {
+		a.handleMouseLocked(btn, col, row, release)
+		return false
+	}
 
 	if a.mode == modeCopy {
 		if string(data) == "\x1b" || string(data) == "q" {
@@ -879,6 +1563,26 @@ func (a *muxApp) handleInput(data []byte) bool {
 				}
 				a.mode = modePrefix
 				return a.handlePrefixInputLocked(data[1:], wasArmed)
+			}
+		}
+		// Inbox review drawer: Enter approves, E opens $EDITOR, Esc discards.
+		if a.mode == modeTerminal && a.focus == focusTerminal && a.drawer == drawerInbox && len(data) == 1 {
+			switch data[0] {
+			case '\r', '\n':
+				if len(a.pending) > 0 {
+					a.approvePendingLocked()
+					return false
+				}
+			case 'E':
+				if len(a.pending) > 0 {
+					a.editPendingLocked()
+					return false
+				}
+			case 0x1b:
+				if len(a.pending) > 0 {
+					a.discardPendingLocked()
+					return false
+				}
 			}
 		}
 		// Esc closes an open drawer before returning to the session.
@@ -947,7 +1651,11 @@ func (a *muxApp) handlePrefixInputLocked(data []byte, wasArmed byte) bool {
 			a.toggleDrawerLocked(drawerInbox)
 			a.mode = modeTerminal
 		case 'r':
+			wasReview := a.drawer == drawerReview
 			a.toggleDrawerLocked(drawerReview)
+			if !wasReview && a.drawer == drawerReview {
+				a.startReviewLocked()
+			}
 			a.mode = modeTerminal
 		case 'q':
 			a.mode = modeTerminal
@@ -991,6 +1699,9 @@ func (a *muxApp) toggleDrawerLocked(kind drawerKind) {
 		a.drawer = kind
 		if kind == drawerBrain {
 			a.refreshBrainDrawerLocked()
+		}
+		if kind == drawerInbox {
+			a.refreshPendingLocked()
 		}
 	}
 	a.resizeAllLocked()
@@ -1158,27 +1869,7 @@ func (a *muxApp) handleSidebarInputLocked(data []byte, quitArmed byte) bool {
 		a.pickerIdx = 0
 		a.focus = focusNewSession
 	case "x":
-		if a.selected > 0 && a.selected < len(a.sessions) {
-			target := a.sessions[a.selected]
-			a.sessions = append(a.sessions[:a.selected], a.sessions[a.selected+1:]...)
-			if a.selected >= len(a.sessions) {
-				a.selected = len(a.sessions) - 1
-			}
-			if a.selected >= 0 && a.selected < len(a.sessions) {
-				a.sessions[a.selected].VT.ScrollToBottom()
-			}
-			a.closeWG.Add(1)
-			go func(sess *Session, repoDir string) {
-				defer a.closeWG.Done()
-				sess.Close()
-				if sess.Worktree != "" {
-					RemoveTaskWorktree(repoDir, sess.Worktree)
-				}
-			}(target, a.dir)
-			a.statusMsg = "closed " + target.Name
-		} else {
-			a.statusMsg = "main session stays open"
-		}
+		a.requestCloseSessionLocked()
 	}
 	return false
 }
@@ -1510,22 +2201,18 @@ func (a *muxApp) handlePickerInputLocked(data []byte) {
 	case "\r", "\n":
 		if a.pickerIdx >= 0 && a.pickerIdx < len(a.discovered) {
 			cli := a.discovered[a.pickerIdx]
+			if strings.TrimSpace(a.dir) != "" && a.hasActiveWriteSessionLocked() {
+				a.dirPrompt = &dirConflictPrompt{cli: cli}
+				a.statusMsg = "directory already has an active write session"
+				return
+			}
 			a.nextWorker++
 			id := fmt.Sprintf("w-%d", a.nextWorker)
 			name := fmt.Sprintf("%s-%d", cli.Label, a.nextWorker)
-			_, _, _, pr, pc := a.paneGeometry()
-			argv := append([]string{cli.Path}, cli.Args...)
-			extra := append(append([]string(nil), cli.Env...), a.baseSessionEnv()...)
-			sess, err := StartSessionWithEnv(id, name, "worker", a.dir, argv, extra, pr, pc, a.triggerRedraw)
-			if err != nil {
+			if _, err := a.startSessionInDirLocked(id, name, a.dir, "", cli); err != nil {
 				a.statusMsg = "start failed: " + err.Error()
 				a.focus = focusSidebar
-				return
 			}
-			a.sessions = append(a.sessions, sess)
-			a.selected = len(a.sessions) - 1
-			a.focus = focusTerminal
-			a.resizeAllLocked()
 		}
 	}
 }
@@ -1571,6 +2258,12 @@ func (a *muxApp) renderFrame() string {
 		states[id] = st
 	}
 	brainCards := append([]brain.Card(nil), a.brainCards...)
+	pending := append([]brain.PendingCard(nil), a.pending...)
+	pendingIdx := a.pendingIdx
+	reviewOutput := a.reviewOutput
+	reviewRunning := a.reviewRunning
+	dirPrompt := a.dirPrompt
+	wtPrompt := a.wtClosePrompt
 	var brainReceipt *brain.ContextReceipt
 	if a.brainReceipt != nil {
 		r := *a.brainReceipt
@@ -1690,7 +2383,7 @@ func (a *muxApp) renderFrame() string {
 	if rightW > 0 && drawer != drawerNone {
 		drawerCol := cols - rightW + 1
 		contentW := max(1, rightW-1)
-		drawerLines := buildDrawerLines(drawer, contentW, paneRows, projectName, brainCards, brainReceipt)
+		drawerLines := buildDrawerLines(drawer, contentW, paneRows, projectName, brainCards, brainReceipt, pending, pendingIdx, reviewOutput, reviewRunning)
 		for r := 0; r < paneRows; r++ {
 			termRow := paneRow + r
 			fmt.Fprintf(&b, "\x1b[%d;%dH\x1b[0m\x1b[90m│\x1b[0m", termRow, drawerCol)
@@ -1703,8 +2396,16 @@ func (a *muxApp) renderFrame() string {
 		}
 	}
 
-	// Prefix hint replaces only the bottom row; the terminal grid is intact.
-	if mode == modePrefix {
+	// Bottom row overlays: worktree close confirmation > directory conflict >
+	// prefix key hint. The terminal grid itself remains intact.
+	switch {
+	case wtPrompt != nil:
+		hint := " ⚠ Worktree " + wtPrompt.Reason + "：[K] 保留 / [D] 强制删除 / [Esc] 取消"
+		fmt.Fprintf(&b, "\x1b[%d;1H\x1b[0m\x1b[1;33m%s\x1b[0m\x1b[K", rows, padClipASCII(hint, cols))
+	case dirPrompt != nil:
+		hint := " " + workspace.FormatDirConflictPrompt()
+		fmt.Fprintf(&b, "\x1b[%d;1H\x1b[0m\x1b[1;33m%s\x1b[0m\x1b[K", rows, padClipASCII(hint, cols))
+	case mode == modePrefix:
 		hint := " PREFIX  c 新建 · 1-9 切会话 · s 侧栏 · m 记忆 · i 待收 · r 审查 · q 分离 · esc 取消"
 		fmt.Fprintf(&b, "\x1b[%d;1H\x1b[0m\x1b[7m%s\x1b[0m\x1b[K", rows, padClipASCII(hint, cols))
 	}
@@ -1936,6 +2637,8 @@ func buildSidebar(width, height int, sessions []*Session, allTasks []TaskRuntime
 	for _, tr := range allTasks {
 		if tr.Phase == TaskWaitingDeps {
 			add("\x1b[90m" + padClipASCII("   ◌ [wait] "+tr.Task.ID, width) + "\x1b[0m")
+		} else if tr.Phase == TaskWaitingLocalDir {
+			add("\x1b[33m" + padClipASCII("   ◌ [wait-dir] "+tr.Task.ID, width) + "\x1b[0m")
 		}
 	}
 
@@ -2004,7 +2707,7 @@ func agentStateGlyph(st AgentState) (string, string) {
 // buildDrawerLines renders the right-side drawer content. Every returned line
 // is exactly contentWidth display columns wide (styles are wrapped around
 // pre-padded plain text, consistent with the sidebar renderer).
-func buildDrawerLines(kind drawerKind, contentWidth, height int, project string, cards []brain.Card, receipt *brain.ContextReceipt) []string {
+func buildDrawerLines(kind drawerKind, contentWidth, height int, project string, cards []brain.Card, receipt *brain.ContextReceipt, pending []brain.PendingCard, pendingIdx int, reviewOutput string, reviewRunning bool) []string {
 	lines := make([]string, 0, height)
 	if contentWidth <= 0 || height <= 0 {
 		return lines
@@ -2076,17 +2779,56 @@ func buildDrawerLines(kind drawerKind, contentWidth, height int, project string,
 		addStyled("\x1b[1;36m", " Inbox · 待收记忆 · "+project)
 		addStyled("\x1b[2;37m", " [Esc 关]")
 		divider()
-		addPlain(" 暂无待收卡片")
-		addStyled("\x1b[90m", " 后台记忆提炼将在后续步骤接入")
+		if len(pending) == 0 {
+			addPlain(" 暂无待收卡片")
+			addStyled("\x1b[90m", " 后台记忆提炼将在会话正常结束后触发")
+			fill()
+			return lines
+		}
+		for i, p := range pending {
+			if len(lines) >= height-3 {
+				break
+			}
+			marker := "  "
+			if i == pendingIdx {
+				marker = "▸ "
+			}
+			head := fmt.Sprintf(" %s[%s] %s (%s)", marker, p.ActionLabel(), p.ID, p.Kind)
+			if i == pendingIdx {
+				add("\x1b[7;36m" + padClipASCII(head, contentWidth) + "\x1b[0m")
+			} else {
+				addStyled("\x1b[36m", head)
+			}
+			addPlain("    " + sanitizeOneLine(p.Title))
+		}
 		fill()
+		if height >= 4 && len(lines) >= 1 {
+			// Replace the last row with the review key hints.
+			lines[height-1] = "\x1b[90m" + padClipASCII(" [Enter] 保存 · [E] 编辑 · [Esc] 丢弃", contentWidth) + "\x1b[0m"
+		}
 		return lines
 
 	case drawerReview:
 		addStyled("\x1b[1;36m", " Review · 独立审查 · "+project)
 		addStyled("\x1b[2;37m", " [Esc 关]")
 		divider()
-		addPlain(" 尚未触发独立审查")
-		addStyled("\x1b[90m", " 审查结果将显示于此")
+		if reviewRunning {
+			addPlain(" 审查中…（只读 CLI，超时 30s）")
+			fill()
+			return lines
+		}
+		if strings.TrimSpace(reviewOutput) == "" {
+			addPlain(" 尚未触发独立审查")
+			addStyled("\x1b[90m", " <Prefix> r 抓取 git diff + 预挂 brain 卡片")
+			fill()
+			return lines
+		}
+		for _, line := range strings.Split(reviewOutput, "\n") {
+			if len(lines) >= height {
+				break
+			}
+			addPlain(" " + sanitizeOneLine(line))
+		}
 		fill()
 		return lines
 	}

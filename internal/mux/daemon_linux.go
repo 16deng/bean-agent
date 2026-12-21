@@ -220,6 +220,9 @@ func StartDaemon(opts DaemonOptions) (*MuxDaemon, error) {
 		redrawCh:      make(chan struct{}, 1),
 	}
 	app.initLocalIdentity()
+	app.mu.Lock()
+	app.acquireInitialDirLockLocked()
+	app.mu.Unlock()
 	if app.localDispatch {
 		bridge, err := StartBridgeServerWithCallbacks(app.backend, app.triggerRedraw, app.deliverCommentToSession)
 		if err != nil {
@@ -646,13 +649,13 @@ func AttachDaemon(name string, in, out *os.File) error {
 	}
 	var notice string
 	defer func() {
-		_, _ = io.WriteString(out, "\x1b[?25h\x1b[0m\x1b[?1049l")
+		_, _ = io.WriteString(out, "\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[0m\x1b[?1049l")
 		_ = term.Restore(fd, oldState)
 		if notice != "" {
 			_, _ = fmt.Fprintln(out, notice)
 		}
 	}()
-	_, _ = io.WriteString(out, "\x1b[?1049h\x1b[2J")
+	_, _ = io.WriteString(out, "\x1b[?1049h\x1b[2J\x1b[?1000h\x1b[?1006h")
 
 	var writeMu sync.Mutex
 	sendFrame := func(typ byte, payload []byte) error {

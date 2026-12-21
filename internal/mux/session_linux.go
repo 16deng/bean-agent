@@ -175,6 +175,13 @@ func (s *Session) Resize(rows, cols int) error {
 
 // Status returns the Herdr-style semantic state ("working", "blocked", "done", "idle", "error", "exited")
 // plus an optional short summary.
+// Exited reports whether the session process has ended.
+func (s *Session) Exited() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.exited
+}
+
 func (s *Session) Status() (string, string) {
 	s.mu.Lock()
 	exited := s.exited
