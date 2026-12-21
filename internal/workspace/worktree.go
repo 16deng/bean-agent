@@ -97,6 +97,32 @@ func pathInsideOrEqual(path, dir string) bool {
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }
 
+// canonicalPathForCheck resolves symlinks on the longest existing ancestor so
+// containment checks are stable on macOS where /var -> /private/var.
+func canonicalPathForCheck(p string) string {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return filepath.Clean(p)
+	}
+	abs = filepath.Clean(abs)
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		return resolved
+	}
+	var tail []string
+	cur := abs
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return abs
+		}
+		tail = append([]string{filepath.Base(cur)}, tail...)
+		cur = parent
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			return filepath.Join(append([]string{resolved}, tail...)...)
+		}
+	}
+}
+
 // ReadWorktreeIncludePatterns reads .worktreeinclude from the repo root; if the
 // file is absent the defaults (.env, .env.local) apply.
 func ReadWorktreeIncludePatterns(repoRoot string) ([]string, error) {
@@ -145,7 +171,8 @@ func CopyWorktreeInclude(ctx context.Context, repoRoot, wtPath string) ([]string
 	if err != nil {
 		return nil, err
 	}
-	if pathInsideOrEqual(wtAbs, rootAbs) {
+	wtAbs = canonicalPathForCheck(wtAbs)
+	if pathInsideOrEqual(wtAbs, canonicalPathForCheck(rootAbs)) {
 		return nil, errors.New("worktree path must be outside the source repository")
 	}
 	patterns, err := ReadWorktreeIncludePatterns(rootAbs)
@@ -309,7 +336,8 @@ func CreateWorktree(ctx context.Context, repoRoot, parentDir, name string) (stri
 	if err != nil {
 		return "", err
 	}
-	if pathInsideOrEqual(absWT, root) {
+	rootCanon := canonicalPathForCheck(root)
+	if pathInsideOrEqual(canonicalPathForCheck(absWT), rootCanon) {
 		return "", errors.New("worktree must be created outside the business repository")
 	}
 	if err := os.MkdirAll(filepath.Dir(absWT), 0700); err != nil {
@@ -373,9 +401,8 @@ func RemoveWorktree(ctx context.Context, repoRoot, wtPath string) error {
 	if err != nil {
 		return err
 	}
-	if resolved, err := filepath.EvalSymlinks(absWT); err == nil {
-		absWT = resolved
-	}
+	absWT = canonicalPathForCheck(absWT)
+	root = canonicalPathForCheck(root)
 	if pathInsideOrEqual(absWT, root) {
 		return errors.New("refusing to remove worktree inside the business repository")
 	}

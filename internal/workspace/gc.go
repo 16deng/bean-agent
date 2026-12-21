@@ -94,10 +94,7 @@ func RunGC(ctx context.Context, opts GCOptions) (GCResult, error) {
 	rootAbs := ""
 	if strings.TrimSpace(opts.WorktreeRoot) != "" {
 		if abs, err := filepath.Abs(opts.WorktreeRoot); err == nil {
-			if resolved, rerr := filepath.EvalSymlinks(abs); rerr == nil {
-				abs = resolved
-			}
-			rootAbs = filepath.Clean(abs)
+			rootAbs = canonicalPathForCheck(abs)
 		}
 	}
 	for _, rec := range opts.Records {
@@ -125,20 +122,18 @@ func RunGC(ctx context.Context, opts GCOptions) (GCResult, error) {
 		if !rec.Orphan && !(!rec.Active && aged) {
 			continue
 		}
-		wtAbs, err := filepath.Abs(rec.Worktree)
+		origAbs, err := filepath.Abs(rec.Worktree)
 		if err != nil {
 			res.Skipped = append(res.Skipped, rec.ID+":invalid_path")
 			continue
 		}
-		if resolved, err := filepath.EvalSymlinks(wtAbs); err == nil {
-			wtAbs = resolved
-		}
-		wtAbs = filepath.Clean(wtAbs)
+		origAbs = filepath.Clean(origAbs)
+		wtAbs := canonicalPathForCheck(origAbs)
 		if rootAbs == "" || !pathWithinDir(wtAbs, rootAbs) {
 			res.Skipped = append(res.Skipped, rec.ID+":outside_worktree_root")
 			continue
 		}
-		if rec.WorkDir != "" && pathInsideOrEqual(rootAbs, rec.WorkDir) {
+		if rec.WorkDir != "" && pathInsideOrEqual(rootAbs, canonicalPathForCheck(rec.WorkDir)) {
 			res.Skipped = append(res.Skipped, rec.ID+":worktree_root_inside_workdir")
 			continue
 		}
@@ -151,11 +146,11 @@ func RunGC(ctx context.Context, opts GCOptions) (GCResult, error) {
 				return os.RemoveAll(path)
 			}
 		}
-		if err := remove(wtAbs); err != nil {
+		if err := remove(origAbs); err != nil {
 			errs = append(errs, fmt.Sprintf("remove worktree %s: %v", rec.ID, err))
 			continue
 		}
-		res.WorktreesRemoved = append(res.WorktreesRemoved, wtAbs)
+		res.WorktreesRemoved = append(res.WorktreesRemoved, origAbs)
 	}
 	if len(errs) > 0 {
 		return res, errors.New(strings.Join(errs, "; "))

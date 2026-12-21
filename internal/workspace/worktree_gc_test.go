@@ -293,3 +293,35 @@ func TestRunGCQuotaSceneWithInPlaceProtected(t *testing.T) {
 		t.Fatalf("protected = %v", res.ProtectedInPlace)
 	}
 }
+
+func TestWorktreeContainmentThroughSymlinkedAncestor(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	realBase := t.TempDir()
+	repo := filepath.Join(realBase, "repo")
+	if err := os.MkdirAll(repo, 0700); err != nil {
+		t.Fatal(err)
+	}
+	testGit(t, repo, "init", "-q")
+	testGit(t, repo, "config", "user.name", "Test")
+	testGit(t, repo, "config", "user.email", "test@example.invalid")
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("x\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	testGit(t, repo, "add", ".")
+	testGit(t, repo, "commit", "-qm", "init")
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(realBase, alias); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	repoViaAlias := filepath.Join(alias, "repo")
+	if _, err := CreateWorktree(context.Background(), repoViaAlias, filepath.Join(realBase, "repo", "inside"), "w"); err == nil {
+		t.Fatal("symlinked path inside repository was accepted as worktree parent")
+	}
+	wt, err := CreateWorktree(context.Background(), repoViaAlias, filepath.Join(realBase, "wtroot"), "w")
+	if err != nil {
+		t.Fatalf("CreateWorktree via alias: %v", err)
+	}
+	if err := RemoveWorktree(context.Background(), repoViaAlias, wt); err != nil {
+		t.Fatalf("RemoveWorktree via alias: %v", err)
+	}
+}
