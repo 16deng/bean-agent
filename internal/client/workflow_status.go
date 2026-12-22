@@ -31,7 +31,7 @@ func (c Client) ListWorkflowRunStatuses(ctx context.Context, projectID string) (
 		if !exactFields(raw, map[string]any{
 			"project_id": &view.ProjectID, "run_id": &view.RunID, "attempt": &view.Attempt,
 			"agent_state": &view.AgentState, "state_source": &view.StateSource, "summary": &view.Summary,
-			"attach_session": &view.AttachSession, "rows": &view.Rows, "cols": &view.Cols, "updated_at": &view.UpdatedAt,
+			"attach_session": &view.AttachSession, "device": &view.Device, "rows": &view.Rows, "cols": &view.Cols, "updated_at": &view.UpdatedAt,
 		}) || view.Validate(projectID) != nil || seen[view.RunID] {
 			return nil, invalidReply
 		}

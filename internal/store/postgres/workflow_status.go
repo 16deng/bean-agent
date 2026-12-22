@@ -19,7 +19,7 @@ func (s *Store) ListWorkflowRunStatuses(ctx context.Context, projectID string, l
 		limit = domain.MaxWorkflowRunStatuses
 	}
 	rows, err := s.Pool.Query(ctx, `SELECT $1::text, r.run_id, r.attempt, st.agent_state, st.state_source,
-			st.summary, st.attach_session, st.pty_rows, st.pty_cols, st.updated_at
+			st.summary, st.attach_session, COALESCE(split_part(r.worker_device, ':', 1), ''), st.pty_rows, st.pty_cols, st.updated_at
 		FROM bean_v2_run_status st
 		JOIN bean_v2_runs r ON r.run_id = st.run_id
 		JOIN bean_v2_issues i ON i.issue_id = r.issue_id
@@ -34,7 +34,7 @@ func (s *Store) ListWorkflowRunStatuses(ctx context.Context, projectID string, l
 	for rows.Next() {
 		var v domain.WorkflowRunStatusView
 		if err := rows.Scan(&v.ProjectID, &v.RunID, &v.Attempt, &v.AgentState, &v.StateSource,
-			&v.Summary, &v.AttachSession, &v.Rows, &v.Cols, &v.UpdatedAt); err != nil {
+			&v.Summary, &v.AttachSession, &v.Device, &v.Rows, &v.Cols, &v.UpdatedAt); err != nil {
 			return nil, err
 		}
 		v.UpdatedAt = v.UpdatedAt.UTC()

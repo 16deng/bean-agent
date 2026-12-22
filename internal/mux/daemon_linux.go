@@ -220,6 +220,7 @@ func StartDaemon(opts DaemonOptions) (*MuxDaemon, error) {
 		redrawCh:      make(chan struct{}, 1),
 	}
 	app.initLocalIdentity()
+	app.startRemoteStatusPolling()
 	app.mu.Lock()
 	app.acquireInitialDirLockLocked()
 	app.mu.Unlock()
@@ -498,6 +499,16 @@ func (d *MuxDaemon) handleConn(conn *net.UnixConn) {
 					continue
 				}
 				quit := d.app.handleInput(data)
+				if req := d.app.takePendingSSH(); req != nil {
+					if raw, marshalErr := json.Marshal(req); marshalErr == nil {
+						d.clientMu.Lock()
+						active := d.activeClient
+						d.clientMu.Unlock()
+						if active != nil {
+							_ = active.send(frameSSH, raw)
+						}
+					}
+				}
 				d.app.mu.Lock()
 				wantDetach := d.app.detachRequested
 				d.app.detachRequested = false
@@ -628,6 +639,37 @@ func AttachDaemon(name string, in, out *os.File) error {
 	if err != nil {
 		return err
 	}
+	return attachSocket(sockPath, in, out, true)
+}
+
+func sshTakeoverArgv(host, session string) []string {
+	return []string{"-t", host, "bean-worker", "attach", session}
+}
+
+// runSSHTakeoverCommand is replaceable in tests; production always invokes the
+// fixed ssh argv with no shell expansion.
+var runSSHTakeoverCommand = func(host, session string, in, out *os.File) error {
+	cmd := exec.Command("ssh", sshTakeoverArgv(host, session)...)
+	cmd.Stdin = in
+	cmd.Stdout = out
+	cmd.Stderr = os.Stderr
+	return cmd.Run()
+}
+
+func runSSHTakeover(req SSHAttachRequest, in, out *os.File) error {
+	if !req.Validate() {
+		return errors.New("invalid SSH attach request")
+	}
+	return runSSHTakeoverCommand(req.Host, req.Session, in, out)
+}
+
+// attachSocket speaks the bounded mux attach frame protocol over a Unix
+// socket. When allowSSH is set a daemon may ask the client to temporarily
+// leave raw mode and run a fixed ssh takeover, then resume the TUI.
+func attachSocket(sockPath string, in, out *os.File, allowSSH bool) error {
+	if in == nil || out == nil || !term.IsTerminal(int(in.Fd())) || !term.IsTerminal(int(out.Fd())) {
+		return errors.New("attach requires an interactive terminal")
+	}
 	conn, err := net.DialTimeout("unix", sockPath, 2*time.Second)
 	if err != nil {
 		return fmt.Errorf("connect to mux session: %w", err)
@@ -648,14 +690,34 @@ func AttachDaemon(name string, in, out *os.File) error {
 		return err
 	}
 	var notice string
-	defer func() {
+	restored := false
+	restoreTerminal := func() {
+		if restored {
+			return
+		}
 		_, _ = io.WriteString(out, "\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[0m\x1b[?1049l")
 		_ = term.Restore(fd, oldState)
+		restored = true
+	}
+	defer func() {
+		restoreTerminal()
 		if notice != "" {
 			_, _ = fmt.Fprintln(out, notice)
 		}
 	}()
-	_, _ = io.WriteString(out, "\x1b[?1049h\x1b[2J\x1b[?1000h\x1b[?1006h")
+	enterTerminal := func() error {
+		state, rawErr := term.MakeRaw(fd)
+		if rawErr != nil {
+			return rawErr
+		}
+		oldState = state
+		restored = false
+		_, _ = io.WriteString(out, "\x1b[?1049h\x1b[2J\x1b[?1000h\x1b[?1006h")
+		return nil
+	}
+	if err := enterTerminal(); err != nil {
+		return err
+	}
 
 	var writeMu sync.Mutex
 	sendFrame := func(typ byte, payload []byte) error {
@@ -684,22 +746,14 @@ func AttachDaemon(name string, in, out *os.File) error {
 		}
 	}()
 
-	// Forward keyboard input.
-	go func() {
-		var buf [256]byte
-		for {
-			n, readErr := in.Read(buf[:])
-			if n > 0 {
-				if err := sendFrame(frameInput, buf[:n]); err != nil {
-					return
-				}
-			}
-			if readErr != nil {
-				_ = sendFrame(frameDetach, nil)
-				return
-			}
-		}
-	}()
+	// Forward keyboard input (pausable while a remote SSH takeover owns stdin).
+	pump := newInputPump(in)
+	defer pump.Close()
+	go pump.Run(func(data []byte) {
+		_ = sendFrame(frameInput, data)
+	}, func() {
+		_ = sendFrame(frameDetach, nil)
+	})
 
 	for {
 		typ, payload, readErr := ReadFrame(conn)
@@ -708,7 +762,36 @@ func AttachDaemon(name string, in, out *os.File) error {
 		}
 		switch typ {
 		case frameRender:
+			if restored {
+				// A takeover is active; stale frames are ignored.
+				continue
+			}
 			_, _ = out.Write(payload)
+		case frameSSH:
+			if !allowSSH {
+				notice = "unexpected SSH takeover frame"
+				return nil
+			}
+			var req SSHAttachRequest
+			if json.Unmarshal(payload, &req) != nil || !req.Validate() {
+				notice = "invalid SSH takeover request"
+				return nil
+			}
+			pump.Pause()
+			restoreTerminal()
+			runErr := runSSHTakeover(req, in, out)
+			if runErr != nil {
+				_, _ = fmt.Fprintln(out, "SSH attach failed:", runErr)
+			}
+			if reErr := enterTerminal(); reErr != nil {
+				notice = "could not restore terminal after SSH attach"
+				return nil
+			}
+			// Ask the peer to repaint the live screen after returning.
+			if c, r, sizeErr := term.GetSize(int(out.Fd())); sizeErr == nil && c > 0 && r > 0 {
+				_ = sendFrame(frameResize, EncodeWinsize(r, c))
+			}
+			pump.Resume()
 		case frameDetached:
 			notice = strings.TrimSpace(string(payload))
 			return nil

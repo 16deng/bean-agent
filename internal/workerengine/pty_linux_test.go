@@ -20,6 +20,12 @@ import (
 )
 
 func TestRunWorkflowPTYReportsBlockedAndCapturesPatch(t *testing.T) {
+	attachDir, err := os.MkdirTemp("", "bw-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(attachDir) })
+	t.Setenv("BEAN_WORKER_ATTACH_DIR", attachDir)
 	repo := t.TempDir()
 	runGit := func(args ...string) string {
 		t.Helper()

@@ -13,6 +13,12 @@ import (
 	"github.com/16deng/bean-agent/internal/client"
 )
 
+// AttachWorkerSession is unavailable outside Linux because worker PTY hosts
+// require Unix sockets and termios.
+func AttachWorkerSession(_ string, _, _ *os.File) error {
+	return errors.New("bean-worker attach currently requires Linux")
+}
+
 func Command(args []string, _ *os.File, output, _ io.Writer) error {
 	if len(args) > 0 && args[0] == "skill" {
 		if output != nil {

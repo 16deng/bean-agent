@@ -67,3 +67,25 @@ func TestValidDaemonNameAndFormatList(t *testing.T) {
 		t.Fatalf("unexpected formatted list: %q", list)
 	}
 }
+
+func TestSSHAttachRequestValidation(t *testing.T) {
+	good := SSHAttachRequest{Host: "alice@worker-01.example.com", Session: "pty_" + strings.Repeat("a", 24)}
+	if !good.Validate() {
+		t.Fatal("valid SSH attach request rejected")
+	}
+	for _, req := range []SSHAttachRequest{
+		{Host: "-oProxyCommand=sh", Session: good.Session},
+		{Host: "host extra", Session: good.Session},
+		{Host: "host", Session: "../bad"},
+		{Host: "host", Session: ""},
+		{Host: "host", Session: "bad session"},
+		{Host: "", Session: good.Session},
+	} {
+		if req.Validate() {
+			t.Fatalf("invalid SSH attach request accepted: %+v", req)
+		}
+	}
+	if ValidAttachSession("bad..name") || ValidAttachSession("-lead") || !ValidAttachSession("pty_abc") {
+		t.Fatal("attach session validation failed")
+	}
+}
