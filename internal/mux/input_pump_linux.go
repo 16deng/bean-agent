@@ -73,6 +73,13 @@ func (p *inputPump) Run(onData func([]byte), onEOF func()) {
 			p.mu.Unlock()
 			continue
 		}
+		if fds[0].Revents&unix.POLLNVAL != 0 {
+			p.mu.Unlock()
+			if onEOF != nil {
+				onEOF()
+			}
+			return
+		}
 		if fds[0].Revents&(unix.POLLIN|unix.POLLHUP|unix.POLLERR) == 0 {
 			p.mu.Unlock()
 			continue

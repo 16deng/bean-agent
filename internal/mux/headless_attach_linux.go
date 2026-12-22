@@ -52,7 +52,11 @@ func workerAttachSocketPath(session string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(dir, "w-"+session+".sock"), nil
+	path := filepath.Join(dir, "w-"+session+".sock")
+	if len(path) > 100 {
+		return "", errors.New("worker attach socket path too long; set BEAN_WORKER_ATTACH_DIR to a short directory")
+	}
+	return path, nil
 }
 
 // headlessAttachHost serves the mux attach frame protocol for one worker PTY.

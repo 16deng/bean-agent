@@ -29,7 +29,12 @@ func readAttachRenderContaining(t *testing.T, c *DaemonClient, want string) {
 }
 
 func TestHeadlessAttachProtocolAndDetachKeepsRemotePTYAlive(t *testing.T) {
-	t.Setenv(workerAttachDirEnv, t.TempDir())
+	attachDir, err := os.MkdirTemp("", "bw-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(attachDir) })
+	t.Setenv(workerAttachDirEnv, attachDir)
 	session := "pty_" + strings.Repeat("a", 24)
 	h, err := StartHeadlessSession(HeadlessSpec{
 		ID: "run_attach_fixture", Name: session, Role: "worker", Dir: t.TempDir(),
