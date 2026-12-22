@@ -60,6 +60,47 @@ func decodeWorkflowFields(raw []byte, fields map[string]any) error {
 	return nil
 }
 
+// decodeWorkflowFieldsWithOptional requires all required keys and permits only
+// the named optional keys (each at most once).
+func decodeWorkflowFieldsWithOptional(raw []byte, required, optional map[string]any) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	token, err := dec.Token()
+	if err != nil || token != json.Delim('{') {
+		return Invalid
+	}
+	seenOptional := make(map[string]bool, len(optional))
+	for dec.More() {
+		token, err := dec.Token()
+		name, ok := token.(string)
+		if err != nil || !ok {
+			return Invalid
+		}
+		if field, exists := required[name]; exists {
+			if dec.Decode(field) != nil {
+				return Invalid
+			}
+			delete(required, name)
+			continue
+		}
+		if field, exists := optional[name]; exists {
+			if seenOptional[name] || dec.Decode(field) != nil {
+				return Invalid
+			}
+			seenOptional[name] = true
+			continue
+		}
+		return Invalid
+	}
+	token, err = dec.Token()
+	if err != nil || token != json.Delim('}') || len(required) != 0 {
+		return Invalid
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return Invalid
+	}
+	return nil
+}
+
 type WorkflowDeliveryEvidence struct {
 	PatchText string                `json:"patch_text"`
 	Checks    []WorkflowCheckResult `json:"checks"`
