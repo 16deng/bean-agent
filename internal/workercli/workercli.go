@@ -20,6 +20,9 @@ import (
 // OnceUsage documents the headless single-run worker invocation.
 const OnceUsage = "bean-worker run-once --url URL --state DIRECTORY --repo ROOT --project PROJECT --harness command --role ROLE --run RUN --attempt N --completion-key KEY -- /absolute/command [args...]"
 
+// PTYOnceUsage documents the headless PTY single-run worker invocation.
+const PTYOnceUsage = "bean-worker run-pty --url URL --state DIRECTORY --repo ROOT --project PROJECT --harness command --role ROLE --run RUN --attempt N --completion-key KEY -- /absolute/command [args...]"
+
 // EligibleRunsUsage documents worker eligibility discovery.
 const EligibleRunsUsage = "worker eligible-runs --url URL --state DIRECTORY --project PROJECT --harness HARNESS --role ROLE --kind execute|review"
 
@@ -28,18 +31,27 @@ const PairUsage = "worker pair --url URL --state NEW_DIRECTORY"
 
 // RunOnce executes one headless worker run and writes its receipt on completion.
 func RunOnce(ctx context.Context, args []string, out io.Writer) error {
+	return runOnceMode(ctx, args, out, false, OnceUsage)
+}
+
+// RunPTYOnce executes one headless worker run inside a reusable Headless PTY.
+func RunPTYOnce(ctx context.Context, args []string, out io.Writer) error {
+	return runOnceMode(ctx, args, out, true, PTYOnceUsage)
+}
+
+func runOnceMode(ctx context.Context, args []string, out io.Writer, pty bool, usage string) error {
 	if len(args) < 20 || args[0] != "--url" || args[2] != "--state" || args[4] != "--repo" ||
 		args[6] != "--project" || args[8] != "--harness" || args[9] != "command" || args[10] != "--role" ||
 		args[12] != "--run" || args[14] != "--attempt" || args[16] != "--completion-key" || args[18] != "--" {
-		return errors.New(OnceUsage)
+		return errors.New(usage)
 	}
 	attempt, err := strconv.Atoi(args[15])
 	if err != nil || strconv.Itoa(attempt) != args[15] || attempt < 1 {
-		return errors.New(OnceUsage)
+		return errors.New(usage)
 	}
 	receipt, err := workerengine.RunOnce(ctx, workerengine.OnceOptions{
 		URL: args[1], State: args[3], Repository: args[5], ProjectID: args[7], Role: args[11],
-		RunID: args[13], Attempt: attempt, CompletionKey: args[17], Command: args[19:],
+		RunID: args[13], Attempt: attempt, CompletionKey: args[17], Command: args[19:], PTY: pty,
 	})
 	if receipt.DeliveryID != "" {
 		if writeErr := json.NewEncoder(out).Encode(receipt); writeErr != nil {

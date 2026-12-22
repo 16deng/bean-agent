@@ -50,6 +50,7 @@ func NewWithWorkflowAdmission(s *postgres.Store, owner, main, worker string, hos
 	h.registerProjects(mux)
 	h.registerWorkflowPlans(mux)
 	h.registerWorkflowRuns(mux)
+	h.registerWorkflowSessions(mux)
 	h.registerWorkflowNotes(mux)
 	mux.HandleFunc("POST /v2/projects/{project_id}/eligible-runs", h.route(http.StatusOK, true, h.listWorkflowEligibleRuns))
 	mux.HandleFunc("PUT /v2/projects/{project_id}/runs/{run_id}/claim", h.route(http.StatusOK, true, h.claimWorkflowExecute))

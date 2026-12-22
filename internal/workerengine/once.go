@@ -26,6 +26,9 @@ type OnceOptions struct {
 	Attempt                int
 	CompletionKey          string
 	Command                []string
+	// PTY executes Command inside a reusable Headless PTY in a private
+	// checkout instead of the Bubblewrap command adapter.
+	PTY bool
 }
 
 // RunOnce first reconciles this attempt's outbox under the paired state lock.
@@ -110,17 +113,17 @@ func RunOnce(ctx context.Context, o OnceOptions) (domain.WorkflowCompletionRecei
 
 func (o OnceOptions) execute(ctx context.Context, device client.DeviceClient, session domain.DeviceSession, root string) (domain.WorkflowExecuteCompletion, error) {
 	var completion domain.WorkflowExecuteCompletion
-	scope := domain.WorkflowEligibleRunsRequest{Harness: "command", Role: o.Role, Kind: "execute", Limit: domain.MaxWorkflowEligibleRuns}
-	runs, err := device.ListWorkflowEligibleRuns(ctx, o.ProjectID, scope)
-	if err != nil {
-		return completion, fmt.Errorf("discover execute attempt: %w", err)
-	}
-	index := slices.IndexFunc(runs, func(r domain.WorkflowEligibleRun) bool { return r.RunID == o.RunID && r.Attempt == o.Attempt })
-	if index < 0 {
-		return completion, fmt.Errorf("selected attempt is not eligible: %w", domain.WrongState)
-	}
-	run := runs[index]
-	err = workspace.WithWorkflowCommand(ctx, o.Command, func(command workspace.WorkflowCommand) error {
+	runAttempt := func(ctx context.Context, exec func(context.Context, domain.WorkflowStartRequest, domain.WorkflowExecuteManifest, []domain.WorkflowUpstreamPatch) (domain.WorkflowDeliveryEvidence, error)) error {
+		scope := domain.WorkflowEligibleRunsRequest{Harness: "command", Role: o.Role, Kind: "execute", Limit: domain.MaxWorkflowEligibleRuns}
+		runs, err := device.ListWorkflowEligibleRuns(ctx, o.ProjectID, scope)
+		if err != nil {
+			return fmt.Errorf("discover execute attempt: %w", err)
+		}
+		index := slices.IndexFunc(runs, func(r domain.WorkflowEligibleRun) bool { return r.RunID == o.RunID && r.Attempt == o.Attempt })
+		if index < 0 {
+			return fmt.Errorf("selected attempt is not eligible: %w", domain.WrongState)
+		}
+		run := runs[index]
 		claim, err := device.ClaimWorkflowRun(ctx, o.ProjectID, domain.WorkflowClaimRequest{
 			RunID: run.RunID, Revision: run.PlanRevision, Digest: run.PlanDigest, Harness: scope.Harness,
 		})
@@ -150,7 +153,7 @@ func (o OnceOptions) execute(ctx context.Context, device client.DeviceClient, se
 				!slices.Equal(m.WritePaths, claim.WritePaths) || !slices.Equal(m.UpstreamDeliveries, claim.UpstreamDeliveries) {
 				return domain.BadArtifact
 			}
-			evidence, err := command.Execute(ctx, root, m, inputs.UpstreamPatches)
+			evidence, err := exec(ctx, request, m, inputs.UpstreamPatches)
 			if err != nil {
 				return fmt.Errorf("execute: %w", err)
 			}
@@ -159,6 +162,18 @@ func (o OnceOptions) execute(ctx context.Context, device client.DeviceClient, se
 				CompletionKey: o.CompletionKey, WorkflowDeliveryEvidence: evidence}
 			return nil
 		})
-	})
-	return completion, err
+	}
+	var runErr error
+	if o.PTY {
+		runErr = runAttempt(ctx, func(ctx context.Context, request domain.WorkflowStartRequest, m domain.WorkflowExecuteManifest, upstream []domain.WorkflowUpstreamPatch) (domain.WorkflowDeliveryEvidence, error) {
+			return runWorkflowPTY(ctx, device, o.ProjectID, request, root, m, upstream, o.Command)
+		})
+	} else {
+		runErr = workspace.WithWorkflowCommand(ctx, o.Command, func(command workspace.WorkflowCommand) error {
+			return runAttempt(ctx, func(ctx context.Context, _ domain.WorkflowStartRequest, m domain.WorkflowExecuteManifest, upstream []domain.WorkflowUpstreamPatch) (domain.WorkflowDeliveryEvidence, error) {
+				return command.Execute(ctx, root, m, upstream)
+			})
+		})
+	}
+	return completion, runErr
 }

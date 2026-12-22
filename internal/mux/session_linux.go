@@ -182,6 +182,13 @@ func (s *Session) Exited() bool {
 	return s.exited
 }
 
+// ExitCode returns the session process exit code (valid once Exited is true).
+func (s *Session) ExitCode() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.exitCode
+}
+
 func (s *Session) Status() (string, string) {
 	s.mu.Lock()
 	exited := s.exited
