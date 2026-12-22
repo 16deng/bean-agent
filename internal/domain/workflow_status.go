@@ -66,6 +66,7 @@ type WorkflowRunStatusView struct {
 	StateSource   string    `json:"state_source"`
 	Summary       string    `json:"summary"`
 	AttachSession string    `json:"attach_session"`
+	Device        string    `json:"device"`
 	Rows          int       `json:"rows"`
 	Cols          int       `json:"cols"`
 	UpdatedAt     time.Time `json:"updated_at"`
@@ -75,6 +76,9 @@ type WorkflowRunStatusView struct {
 func (v WorkflowRunStatusView) Validate(projectID string) error {
 	if !ValidProjectID(projectID) || v.ProjectID != projectID || !validWorkflowClaimID(v.RunID, "run_") ||
 		v.Attempt < 1 || v.UpdatedAt.IsZero() {
+		return Invalid
+	}
+	if v.Device != "" && !ValidRequestKey(v.Device) {
 		return Invalid
 	}
 	status := WorkflowAgentStatus{

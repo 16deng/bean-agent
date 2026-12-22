@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/16deng/bean-agent/internal/profile"
 )
 
 const (
@@ -23,9 +25,30 @@ const (
 	frameStop       byte = 8 // client -> daemon: stop daemon gracefully
 	frameStatusReq  byte = 9 // client -> daemon: request live DaemonInfo JSON
 	frameStatusResp byte = 10
+	frameSSH        byte = 11 // daemon -> client: run ssh -t <host> bean-worker attach <session>
 )
 
 var daemonNamePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}$`)
+var attachSessionPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+// ValidAttachSession accepts the bounded session names minted by the control
+// plane for worker PTY takeover.
+func ValidAttachSession(name string) bool {
+	return attachSessionPattern.MatchString(name) && !strings.Contains(name, "..")
+}
+
+// SSHAttachRequest is the bounded payload for a one-key remote takeover. The
+// client constructs the fixed `ssh -t HOST bean-worker attach SESSION` argv;
+// no arbitrary remote command is accepted over the socket.
+type SSHAttachRequest struct {
+	Host    string `json:"host"`
+	Session string `json:"session"`
+}
+
+// Validate enforces a safe SSH destination and bounded attach session name.
+func (r SSHAttachRequest) Validate() bool {
+	return profile.ValidSSHTarget(r.Host) && ValidAttachSession(r.Session)
+}
 
 // DaemonInfo describes one running persistent bean mux daemon.
 type DaemonInfo struct {

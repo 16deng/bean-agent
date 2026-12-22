@@ -20,6 +20,9 @@ type HeadlessSpec struct {
 	Env  []string
 	Rows int
 	Cols int
+	// Attach exposes this PTY on a private Unix socket under the session Name
+	// so `bean-worker attach <Name>` can drive it over local SSH.
+	Attach bool
 }
 
 // HeadlessStatus is a point-in-time snapshot of a headless PTY session.
@@ -39,6 +42,7 @@ type HeadlessStatus struct {
 type HeadlessSession struct {
 	session   *Session
 	detector  *StateDetector
+	attach    *headlessAttachHost
 	stop      chan struct{}
 	loopDone  chan struct{}
 	closeOnce sync.Once
@@ -86,6 +90,14 @@ func StartHeadlessSession(spec HeadlessSpec) (*HeadlessSession, error) {
 	}
 	h.sample()
 	go h.loop()
+	if spec.Attach {
+		host, attachErr := startHeadlessAttach(h, spec.Name)
+		if attachErr != nil {
+			_ = h.Close()
+			return nil, attachErr
+		}
+		h.attach = host
+	}
 	return h, nil
 }
 
@@ -156,6 +168,9 @@ func (h *HeadlessSession) Close() error {
 		return nil
 	}
 	h.closeOnce.Do(func() {
+		if h.attach != nil {
+			h.attach.close()
+		}
 		close(h.stop)
 		<-h.loopDone
 		h.session.Close()

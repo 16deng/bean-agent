@@ -535,6 +535,12 @@ type muxApp struct {
 	nextWorker          int
 	worktreeRoot        string
 	statusMsg           string
+	remoteStatuses      []domain.WorkflowRunStatusView
+	remoteSeen          map[string]string
+	remoteBell          bool
+	remoteStop          chan struct{}
+	sshTargets          map[string]string
+	pendingSSH          *SSHAttachRequest
 
 	redrawCh chan struct{}
 }
@@ -567,6 +573,7 @@ func (a *muxApp) initLocalIdentity() {
 	}
 	a.prefixKey, a.prefixName = muxPrefixKey(p, os.Getenv("TMUX") != "")
 	a.reviewerHarness = p.Review.DefaultHarness
+	a.sshTargets = p.SSHTargets
 	if a.brainStore == nil && strings.TrimSpace(a.dir) != "" {
 		if dir, err := brain.StoreDir(p.QBase.VaultDir, a.dir); err == nil {
 			a.brainStore = brain.NewStore(dir)
@@ -1340,6 +1347,7 @@ func (a *muxApp) run(mainLabel string, mainArgv, mainEnv []string, workers []wor
 	}
 	a.rows, a.cols = rows, cols
 	a.initLocalIdentity()
+	a.startRemoteStatusPolling()
 	a.mu.Lock()
 	a.acquireInitialDirLockLocked()
 	a.mu.Unlock()
@@ -1381,6 +1389,16 @@ func (a *muxApp) run(mainLabel string, mainArgv, mainEnv []string, workers []wor
 	if err != nil {
 		return err
 	}
+	suspendTerminal := func() {
+		_, _ = io.WriteString(a.out, "\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[0m\x1b[?1049l")
+		_ = term.Restore(fd, oldState)
+	}
+	resumeTerminal := func() {
+		if st, rawErr := term.MakeRaw(fd); rawErr == nil {
+			oldState = st
+		}
+		_, _ = io.WriteString(a.out, "\x1b[?1049h\x1b[2J\x1b[?1000h\x1b[?1006h")
+	}
 	defer func() {
 		_, _ = io.WriteString(a.out, "\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[0m\x1b[?1049l")
 		_ = term.Restore(fd, oldState)
@@ -1398,24 +1416,17 @@ func (a *muxApp) run(mainLabel string, mainArgv, mainEnv []string, workers []wor
 	keyCh := make(chan []byte, 16)
 	stopInput := make(chan struct{})
 	defer close(stopInput)
-	go func() {
-		var buf [256]byte
-		for {
-			n, err := a.in.Read(buf[:])
-			if n > 0 {
-				chunk := append([]byte(nil), buf[:n]...)
-				select {
-				case keyCh <- chunk:
-				case <-stopInput:
-					return
-				}
-			}
-			if err != nil {
-				close(keyCh)
-				return
-			}
+	pump := newInputPump(a.in)
+	defer pump.Close()
+	go pump.Run(func(data []byte) {
+		select {
+		case keyCh <- data:
+		case <-stopInput:
+			return
 		}
-	}()
+	}, func() {
+		close(keyCh)
+	})
 
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
@@ -1448,6 +1459,18 @@ func (a *muxApp) run(mainLabel string, mainArgv, mainEnv []string, workers []wor
 			if a.handleInput(chunk) {
 				return nil
 			}
+			if req := a.takePendingSSH(); req != nil {
+				pump.Pause()
+				suspendTerminal()
+				runErr := runSSHTakeover(*req, a.in, a.out)
+				resumeTerminal()
+				pump.Resume()
+				if runErr != nil {
+					a.mu.Lock()
+					a.statusMsg = "SSH attach failed: " + runErr.Error()
+					a.mu.Unlock()
+				}
+			}
 			a.render()
 		}
 	}
@@ -1473,6 +1496,10 @@ func (a *muxApp) deliverCommentToSession(taskID, text string) bool {
 func (a *muxApp) closeAll() {
 	a.closeWG.Wait()
 	a.mu.Lock()
+	if a.remoteStop != nil {
+		close(a.remoteStop)
+		a.remoteStop = nil
+	}
 	sessions := append([]*Session(nil), a.sessions...)
 	a.sessions = nil
 	a.releaseDirLockLocked()
@@ -1870,6 +1897,8 @@ func (a *muxApp) handleSidebarInputLocked(data []byte, quitArmed byte) bool {
 		a.focus = focusNewSession
 	case "x":
 		a.requestCloseSessionLocked()
+	case "t":
+		a.requestRemoteTakeoverLocked()
 	}
 	return false
 }
@@ -2250,6 +2279,9 @@ func (a *muxApp) renderFrame() string {
 	inspectScroll := a.inspectScroll
 	statusMsg := a.statusMsg
 	daemonMode := a.daemonMode
+	remoteStatuses := append([]domain.WorkflowRunStatusView(nil), a.remoteStatuses...)
+	remoteBell := a.remoteBell
+	a.remoteBell = false
 	sessions := append([]*Session(nil), a.sessions...)
 	discovered := append([]DiscoveredCLI(nil), a.discovered...)
 	a.observeStatesLocked(sessions)
@@ -2331,7 +2363,7 @@ func (a *muxApp) renderFrame() string {
 	// Prepare sidebar lines
 	var sidebarLines []string
 	if sidebarW > 0 {
-		sidebarLines = buildSidebar(sidebarW, paneRows, sessions, allTasks, selected, focus, pickerIdx, discovered, a.branch, hasPending, quitHint, states)
+		sidebarLines = buildSidebar(sidebarW, paneRows, sessions, allTasks, selected, focus, pickerIdx, discovered, a.branch, hasPending, quitHint, states, remoteStatuses)
 	}
 
 	// Render right pane: modal card or active terminal snapshot
@@ -2415,6 +2447,9 @@ func (a *muxApp) renderFrame() string {
 		curR := paneRow + clampInt(snap.CursorRow, 0, paneRows-1)
 		curC := paneCol + clampInt(snap.CursorCol, 0, paneCols-1)
 		fmt.Fprintf(&b, "\x1b[%d;%dH\x1b[?25h", curR, curC)
+	}
+	if remoteBell {
+		b.WriteByte('\a')
 	}
 
 	return b.String()
@@ -2566,7 +2601,7 @@ func renderInspectTaskLines(rec TaskRuntime, diffStat, patch string, scroll, row
 	return lines
 }
 
-func buildSidebar(width, height int, sessions []*Session, allTasks []TaskRuntime, selected int, focus focusMode, pickerIdx int, discovered []DiscoveredCLI, branch string, hasPending bool, quitHint string, states map[string]AgentState) []string {
+func buildSidebar(width, height int, sessions []*Session, allTasks []TaskRuntime, selected int, focus focusMode, pickerIdx int, discovered []DiscoveredCLI, branch string, hasPending bool, quitHint string, states map[string]AgentState, remote []domain.WorkflowRunStatusView) []string {
 	lines := make([]string, 0, height)
 	add := func(styled string) {
 		if len(lines) < height {
@@ -2641,6 +2676,23 @@ func buildSidebar(width, height int, sessions []*Session, allTasks []TaskRuntime
 			add("\x1b[33m" + padClipASCII("   ◌ [wait-dir] "+tr.Task.ID, width) + "\x1b[0m")
 		}
 	}
+	if len(remote) > 0 {
+		add("\x1b[90m" + padClipASCII(" REMOTE", width) + "\x1b[0m")
+		shown := min(len(remote), 5)
+		for i := 0; i < shown; i++ {
+			st := remote[i]
+			glyph, color := statusGlyph(st.AgentState)
+			label := fmt.Sprintf("  %s %s", glyph, st.AgentState)
+			if st.Device != "" {
+				label += " " + shortenDevice(st.Device)
+			}
+			line := color + padClipASCII(label, width) + "\x1b[0m"
+			if st.AgentState == "blocked" {
+				line = "\x1b[1;33m" + padClipASCII(label, width) + "\x1b[0m"
+			}
+			add(line)
+		}
+	}
 
 	footerRows := 4
 	for len(lines) < height-footerRows {
@@ -2665,12 +2717,19 @@ func buildSidebar(width, height int, sessions []*Session, allTasks []TaskRuntime
 	}
 	if len(lines) < height {
 		if focus == focusSidebar {
-			add("\x1b[36m" + padClipASCII(" n new · x close · q", width) + "\x1b[0m")
+			add("\x1b[36m" + padClipASCII(" n new · x close · t ssh", width) + "\x1b[0m")
 		} else {
 			add(strings.Repeat(" ", width))
 		}
 	}
 	return lines
+}
+
+func shortenDevice(device string) string {
+	if len(device) <= 8 {
+		return device
+	}
+	return device[:8]
 }
 
 func statusGlyph(st string) (string, string) {

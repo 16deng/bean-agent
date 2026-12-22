@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 )
@@ -22,6 +23,9 @@ type Profile struct {
 	PrefixKey     string       `json:"prefix_key,omitempty"` // 默认 "ctrl+b"；在 $TMUX 下未显式配置时自动避让为 "ctrl+a"
 	QBase         QBaseConfig  `json:"qbase,omitempty"`
 	Review        ReviewConfig `json:"review,omitempty"`
+	// SSHTargets maps a worker device id (or "default") to the SSH destination
+	// used for one-key terminal takeover. Values never contain shell syntax.
+	SSHTargets map[string]string `json:"ssh_targets,omitempty"`
 }
 
 // QBaseConfig binds the optional qbase vault.
@@ -155,6 +159,31 @@ func Save(path string, p Profile) error {
 		}
 	}
 	return nil
+}
+
+// sshTargetPattern bounds an SSH destination such as user@host or a config
+// alias. A leading dash is rejected so the value can never be parsed as an ssh
+// option, and whitespace/shell metacharacters are never accepted.
+var sshTargetPattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.:@+-]{0,159}$`)
+
+// ValidSSHTarget reports whether value is a safe SSH destination argument.
+func ValidSSHTarget(value string) bool {
+	return sshTargetPattern.MatchString(value)
+}
+
+// SSHTargetFor resolves the SSH destination for a remote worker device. An
+// exact device match wins, then the optional "default" entry.
+func (p Profile) SSHTargetFor(device string) (string, bool) {
+	if len(p.SSHTargets) == 0 {
+		return "", false
+	}
+	if target, ok := p.SSHTargets[device]; ok && ValidSSHTarget(target) {
+		return target, true
+	}
+	if target, ok := p.SSHTargets["default"]; ok && ValidSSHTarget(target) {
+		return target, true
+	}
+	return "", false
 }
 
 // ParsePrefixKey parses ctrl+a..ctrl+z and returns the control byte and canonical name.

@@ -25,7 +25,7 @@ func runWorkflowPTY(ctx context.Context, device client.DeviceClient, projectID s
 		attach := domain.WorkflowAttachSession(request.RunID, request.Attempt)
 		session, err := mux.StartHeadlessSession(mux.HeadlessSpec{
 			ID: request.RunID, Name: attach, Role: "worker", Dir: checkout,
-			Argv: argv, Rows: 24, Cols: 80,
+			Argv: argv, Rows: 24, Cols: 80, Attach: true,
 		})
 		if err != nil {
 			return err

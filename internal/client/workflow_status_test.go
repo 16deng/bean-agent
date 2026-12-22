@@ -16,7 +16,7 @@ func TestListWorkflowRunStatusesClient(t *testing.T) {
 	runID := "run_" + strings.Repeat("e", 64)
 	view := domain.WorkflowRunStatusView{
 		ProjectID: project, RunID: runID, Attempt: 1, AgentState: "blocked", StateSource: "pty",
-		Summary: "Do you want to proceed?", AttachSession: domain.WorkflowAttachSession(runID, 1),
+		Summary: "Do you want to proceed?", AttachSession: domain.WorkflowAttachSession(runID, 1), Device: "worker-device",
 		Rows: 24, Cols: 80, UpdatedAt: time.Date(2026, 12, 22, 1, 0, 0, 0, time.UTC),
 	}
 	var body []byte
@@ -43,7 +43,7 @@ func TestListWorkflowRunStatusesClient(t *testing.T) {
 		t.Fatalf("empty list = %v err=%v", got, err)
 	}
 	server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`[{"project_id":"fixture-project","run_id":"run_` + strings.Repeat("e", 64) + `","attempt":1,"agent_state":"blocked","state_source":"pty","summary":"x","attach_session":"","rows":0,"cols":0,"updated_at":"2026-12-22T01:00:00Z","extra":1}]`))
+		_, _ = w.Write([]byte(`[{"project_id":"fixture-project","run_id":"run_` + strings.Repeat("e", 64) + `","attempt":1,"agent_state":"blocked","state_source":"pty","summary":"x","attach_session":"","device":"","rows":0,"cols":0,"updated_at":"2026-12-22T01:00:00Z","extra":1}]`))
 	})
 	if _, err := c.ListWorkflowRunStatuses(t.Context(), project); err == nil {
 		t.Fatal("extra field in status list accepted")

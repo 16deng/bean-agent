@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/16deng/bean-agent/internal/client"
 	"github.com/16deng/bean-agent/internal/domain"
+	"github.com/16deng/bean-agent/internal/mux"
 	"github.com/16deng/bean-agent/internal/workerengine"
 )
 
@@ -22,6 +24,9 @@ const OnceUsage = "bean-worker run-once --url URL --state DIRECTORY --repo ROOT 
 
 // PTYOnceUsage documents the headless PTY single-run worker invocation.
 const PTYOnceUsage = "bean-worker run-pty --url URL --state DIRECTORY --repo ROOT --project PROJECT --harness command --role ROLE --run RUN --attempt N --completion-key KEY -- /absolute/command [args...]"
+
+// AttachUsage documents attaching an interactive terminal to a worker PTY.
+const AttachUsage = "bean-worker attach <session>"
 
 // EligibleRunsUsage documents worker eligibility discovery.
 const EligibleRunsUsage = "worker eligible-runs --url URL --state DIRECTORY --project PROJECT --harness HARNESS --role ROLE --kind execute|review"
@@ -59,6 +64,20 @@ func runOnceMode(ctx context.Context, args []string, out io.Writer, pty bool, us
 		}
 	}
 	return err
+}
+
+// Attach connects the operator's terminal to a live worker headless PTY over
+// its private Unix socket. Detaching never interrupts the remote session.
+func Attach(ctx context.Context, args []string, in, out *os.File) error {
+	_ = ctx
+	if len(args) != 1 || args[0] == "" || args[0] == "-h" || args[0] == "--help" {
+		if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
+			_, err := fmt.Fprintln(out, AttachUsage)
+			return err
+		}
+		return errors.New(AttachUsage)
+	}
+	return mux.AttachWorkerSession(args[0], in, out)
 }
 
 // ListEligibleRuns queries the control plane for work this device may claim.
