@@ -221,6 +221,7 @@ func StartDaemon(opts DaemonOptions) (*MuxDaemon, error) {
 	}
 	app.initLocalIdentity()
 	app.startRemoteStatusPolling()
+	app.startBrainStartupSync()
 	app.mu.Lock()
 	app.acquireInitialDirLockLocked()
 	app.mu.Unlock()

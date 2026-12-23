@@ -79,7 +79,7 @@ func runCtl(args []string, in io.Reader, out io.Writer) error {
 		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")
 		return enc.Encode(struct {
-			Path    string         `json:"path"`
+			Path    string          `json:"path"`
 			Profile profile.Profile `json:"profile"`
 		}{Path: path, Profile: redacted})
 	case "call":

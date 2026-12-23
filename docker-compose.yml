@@ -1,0 +1,40 @@
+# Single-command Stage 2 stack: PostgreSQL + bean-server on host loopback.
+# Requires env: BEAN_DB_PASSWORD, BEAN_OWNER_TOKEN, BEAN_MAIN_TOKEN
+# (tokens must be distinct and at least 32 bytes; optional BEAN_WORKER_TOKEN).
+# bean-server uses host networking so BEAN_ADDR stays on 127.0.0.1 and is
+# never exposed on a non-loopback interface. The PostgreSQL port is also
+# published only on 127.0.0.1. Linux host networking is required.
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: ${BEAN_DB_USER:-bean}
+      POSTGRES_PASSWORD: ${BEAN_DB_PASSWORD:?set BEAN_DB_PASSWORD}
+      POSTGRES_DB: ${BEAN_DB_NAME:-bean}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - bean-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${BEAN_DB_USER:-bean} -d ${BEAN_DB_NAME:-bean}"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+
+  bean-server:
+    build: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+    network_mode: host
+    environment:
+      BEAN_ADDR: 127.0.0.1:8389
+      BEAN_DATABASE_URL: postgres://${BEAN_DB_USER:-bean}:${BEAN_DB_PASSWORD:?set BEAN_DB_PASSWORD}@127.0.0.1:5432/${BEAN_DB_NAME:-bean}?sslmode=disable
+      BEAN_OWNER_TOKEN: ${BEAN_OWNER_TOKEN:?set BEAN_OWNER_TOKEN}
+      BEAN_MAIN_TOKEN: ${BEAN_MAIN_TOKEN:?set BEAN_MAIN_TOKEN}
+      BEAN_WORKER_TOKEN: ${BEAN_WORKER_TOKEN:-}
+    restart: unless-stopped
+
+volumes:
+  bean-pgdata:
