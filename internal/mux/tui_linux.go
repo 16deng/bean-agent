@@ -541,6 +541,7 @@ type muxApp struct {
 	remoteStop          chan struct{}
 	sshTargets          map[string]string
 	pendingSSH          *SSHAttachRequest
+	brainSyncStarted    bool
 
 	redrawCh chan struct{}
 }
@@ -1348,6 +1349,7 @@ func (a *muxApp) run(mainLabel string, mainArgv, mainEnv []string, workers []wor
 	a.rows, a.cols = rows, cols
 	a.initLocalIdentity()
 	a.startRemoteStatusPolling()
+	a.startBrainStartupSync()
 	a.mu.Lock()
 	a.acquireInitialDirLockLocked()
 	a.mu.Unlock()

@@ -16,6 +16,7 @@ Usage:
   bean login --server URL --token TOKEN [--prefix-key ctrl+a] [--vault DIR]
   bean doctor              show detected claude/codex CLIs and local profile
   bean qbase ...           optional qbase vault inspection/import/export
+  bean brain sync          sync active memory cards with the central Brain
   bean ctl ...             low-level debugging commands (raw control API access)
   bean version             print version information`
 
@@ -69,6 +70,8 @@ func run(args []string) error {
 		return runMux(args[1:])
 	case "qbase":
 		return runQBase(args[1:], os.Stdout, clientFromProfile)
+	case "brain":
+		return runBrain(args[1:], os.Stdout)
 	case "ctl":
 		return runCtl(args[1:], os.Stdin, os.Stdout)
 	default:

@@ -52,6 +52,7 @@ func NewWithWorkflowAdmission(s *postgres.Store, owner, main, worker string, hos
 	h.registerWorkflowRuns(mux)
 	h.registerWorkflowSessions(mux)
 	h.registerWorkflowNotes(mux)
+	h.registerBrain(mux)
 	mux.HandleFunc("POST /v2/projects/{project_id}/eligible-runs", h.route(http.StatusOK, true, h.listWorkflowEligibleRuns))
 	mux.HandleFunc("PUT /v2/projects/{project_id}/runs/{run_id}/claim", h.route(http.StatusOK, true, h.claimWorkflowExecute))
 	mux.HandleFunc("PUT /v2/projects/{project_id}/runs/{run_id}/attempts/{attempt}/review-claim", h.route(http.StatusOK, true, h.claimWorkflowReview))
@@ -123,6 +124,11 @@ func (h handler) route(success int, worker bool, fn action) http.HandlerFunc {
 		v, err := fn(w, r, actor)
 		if err != nil {
 			code, msg := 500, "internal_error"
+			var conflict *domain.BrainSyncConflict
+			if errors.As(err, &conflict) {
+				jsonReply(w, http.StatusConflict, map[string]any{"error": domain.Stale, "current": conflict.Current})
+				return
+			}
 			var f domain.Fault
 			if errors.As(err, &f) {
 				msg = string(f)
