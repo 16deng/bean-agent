@@ -2,6 +2,8 @@ package postgres
 
 import (
 	"context"
+	"fmt"
+	"time"
 
 	"github.com/16deng/bean-agent/internal/domain"
 	"github.com/jackc/pgx/v5"
@@ -36,6 +38,15 @@ func (s *Store) HeartbeatWorkflowExecute(ctx context.Context, ticket, projectID 
 				request.RunID, request.Attempt, status.AgentState, status.StateSource, status.Summary,
 				status.AttachSession, status.Rows, status.Cols); err != nil {
 				return err
+			}
+			if status.AgentState == "blocked" {
+				if _, _, err := createInboxItemTx(ctx, tx, projectID, domain.InboxCreateRequest{
+					IssueID: execution.receipt.IssueID, Kind: domain.InboxKindAgentBlocked,
+					DedupeKey: fmt.Sprintf("blocked:%s:%d", request.RunID, request.Attempt),
+					Title:     "Agent blocked: " + execution.issue.IssueKey, Summary: status.Summary,
+				}, time.Now().UTC()); err != nil {
+					return err
+				}
 			}
 		}
 		return nil

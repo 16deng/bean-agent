@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"time"
 
 	"github.com/16deng/bean-agent/internal/domain"
 	"github.com/jackc/pgx/v5"
@@ -134,11 +135,22 @@ func (s *Store) CompleteWorkflowExecute(ctx context.Context, ticket string, comp
 		if late {
 			return nil
 		}
+		now := time.Now().UTC()
 		if !passed {
 			if _, err := tx.Exec(ctx, `UPDATE bean_v2_runs SET status='failed' WHERE run_id=$1`, c.RunID); err != nil {
 				return err
 			}
-			_, err := tx.Exec(ctx, `UPDATE bean_v2_issues SET status='needs_check' WHERE issue_id=$1`, c.IssueID)
+			if _, err := tx.Exec(ctx, `UPDATE bean_v2_issues SET status='needs_check' WHERE issue_id=$1`, c.IssueID); err != nil {
+				return err
+			}
+			if _, _, err := createInboxItemTx(ctx, tx, c.ProjectID, domain.InboxCreateRequest{
+				IssueID: c.IssueID, Kind: domain.InboxKindRunFailed,
+				DedupeKey: "run_fail:" + c.RunID,
+				Title:     "Run failed: " + issueKey, Summary: "Execution checks failed; inspect and choose the next step.",
+			}, now); err != nil {
+				return err
+			}
+			_, err := wakeInboxItemsForIssueTx(ctx, tx, c.ProjectID, c.IssueID, now)
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE bean_v2_runs SET status='completed' WHERE run_id=$1`, c.RunID); err != nil {
@@ -148,9 +160,20 @@ func (s *Store) CompleteWorkflowExecute(ctx context.Context, ticket string, comp
 		if plan.Spec.Reviewer != "" {
 			nextState = "in_review"
 		}
-		_, err = tx.Exec(ctx, `UPDATE bean_v2_issues SET status=$2,current_delivery_id=$3 WHERE issue_id=$1`,
-			c.IssueID, nextState, receipt.DeliveryID)
-		return err
+		if _, err := tx.Exec(ctx, `UPDATE bean_v2_issues SET status=$2,current_delivery_id=$3 WHERE issue_id=$1`,
+			c.IssueID, nextState, receipt.DeliveryID); err != nil {
+			return err
+		}
+		if nextState == "awaiting_accept" {
+			if _, _, err := createInboxItemTx(ctx, tx, c.ProjectID, domain.InboxCreateRequest{
+				IssueID: c.IssueID, Kind: domain.InboxKindAwaitingAccept,
+				DedupeKey: "accept:" + c.IssueID + ":" + receipt.DeliveryID,
+				Title:     "Ready to accept: " + issueKey, Summary: "Delivery passed checks and is ready for acceptance.",
+			}, now); err != nil {
+				return err
+			}
+		}
+		return wakeDependentInboxItemsTx(ctx, tx, c.ProjectID, c.PlanRevision, issueKey, now)
 	})
 	if err != nil {
 		return domain.WorkflowCompletionReceipt{}, err

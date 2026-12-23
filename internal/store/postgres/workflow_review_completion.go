@@ -3,7 +3,9 @@ package postgres
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
+	"time"
 
 	"github.com/16deng/bean-agent/internal/domain"
 	"github.com/jackc/pgx/v5"
@@ -130,8 +132,23 @@ func (s *Store) CompleteWorkflowReview(ctx context.Context, ticket string, c dom
 		if c.Verdict == "rejected" {
 			next = "rework"
 		}
-		_, err = tx.Exec(ctx, `UPDATE bean_v2_issues SET status=$2 WHERE issue_id=$1`, c.IssueID, next)
-		return err
+		if _, err := tx.Exec(ctx, `UPDATE bean_v2_issues SET status=$2 WHERE issue_id=$1`, c.IssueID, next); err != nil {
+			return err
+		}
+		if c.Verdict == "rejected" {
+			now := time.Now().UTC()
+			if _, _, err := createInboxItemTx(ctx, tx, c.ProjectID, domain.InboxCreateRequest{
+				IssueID: c.IssueID, Kind: domain.InboxKindReviewFailed,
+				DedupeKey: fmt.Sprintf("review_fail:%s:%d", c.IssueID, plan.Revision),
+				Title:     "Review rejected", Summary: "Independent review rejected this delivery; see the review reason.",
+			}, now); err != nil {
+				return err
+			}
+			if _, err := wakeInboxItemsForIssueTx(ctx, tx, c.ProjectID, c.IssueID, now); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return domain.WorkflowReviewCompletionReceipt{}, err
