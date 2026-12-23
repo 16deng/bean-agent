@@ -24,11 +24,14 @@ func decodeInboxItem(raw []byte, projectID string) (domain.InboxItem, error) {
 		"summary": &item.Summary, "status": &item.Status, "snoozed_until": &snoozed,
 		"created_at": &item.CreatedAt, "updated_at": &item.UpdatedAt, "resolved_at": &resolved,
 		"resolution_note": &item.ResolutionNote,
-	}) || item.ProjectID != projectID || item.Validate(projectID) != nil {
+	}) || item.ProjectID != projectID {
 		return domain.InboxItem{}, invalidReply
 	}
 	item.SnoozedUntil = snoozed
 	item.ResolvedAt = resolved
+	if item.Validate(projectID) != nil {
+		return domain.InboxItem{}, invalidReply
+	}
 	return item, nil
 }
 
