@@ -22,7 +22,9 @@ func (d DeviceClient) ReadWorkflowExecuteManifest(ctx context.Context, projectID
 	fields := workflowExecutionReceiptFields(&manifest.WorkflowStartReceipt)
 	fields["issue_key"], fields["title"], fields["role"] = &manifest.IssueKey, &manifest.Title, &manifest.Role
 	fields["write_paths"], fields["checks_resolved"], fields["upstream_deliveries"] = &manifest.WritePaths, &checks, &upstream
-	if !domain.ValidWorkflowJSONText(raw) || !receiptFields(raw, fields, map[string]any{"knowledge_manifest": &knowledge}) ||
+	if !domain.ValidWorkflowJSONText(raw) || !receiptFields(raw, fields, map[string]any{
+		"knowledge_manifest": &knowledge, "parent_issue_key": &manifest.ParentIssueKey, "parent_title": &manifest.ParentTitle,
+	}) ||
 		!validWorkflowExecutionReceipt(manifest.WorkflowStartReceipt, projectID, request) || upstream == nil || checks == nil {
 		return domain.WorkflowExecuteManifest{}, invalidReply
 	}

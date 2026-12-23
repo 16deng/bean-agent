@@ -72,6 +72,8 @@ func TestWorkflowExecuteManifestPinsApprovedInputs(t *testing.T) {
 	want := domain.WorkflowExecuteManifest{
 		WorkflowStartReceipt: started,
 		IssueKey:             spec.Issues[2].IssueKey,
+		ParentIssueKey:       spec.Issues[2].ParentIssueKey,
+		ParentTitle:          spec.Issues[0].Title,
 		Title:                spec.Issues[2].Title,
 		Role:                 spec.Issues[2].Role,
 		WritePaths:           spec.Issues[2].WritePaths,

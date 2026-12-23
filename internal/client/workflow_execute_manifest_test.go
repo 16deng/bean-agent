@@ -86,3 +86,44 @@ func TestWorkflowExecuteManifestExactReply(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkflowExecuteManifestParentSummaryOptional(t *testing.T) {
+	ticket := domain.Hash([]byte("synthetic device"))
+	request := domain.WorkflowStartRequest{RunID: "run_" + domain.Hash([]byte("run")), Attempt: 1, Revision: 3,
+		Digest: domain.Hash([]byte("plan")), Harness: "fixture", BaseCommit: strings.Repeat("a", 40)}
+	want := domain.WorkflowExecuteManifest{
+		WorkflowStartReceipt: domain.WorkflowStartReceipt{ProjectID: "project-a", PlanRevision: request.Revision, PlanDigest: request.Digest,
+			RunID: request.RunID, IssueID: "issue_" + domain.Hash([]byte("issue")), Attempt: request.Attempt,
+			Harness: request.Harness, BaseCommit: request.BaseCommit, Status: "running"},
+		IssueKey: "child", ParentIssueKey: "parent", ParentTitle: "Parent summary", Title: "Child task", Role: "developer",
+		WritePaths: []string{"src/main.go"}, ChecksResolved: domain.WorkflowChecks{{"go", "test", "./src"}},
+		UpstreamDeliveries: []domain.WorkflowUpstreamDelivery{},
+	}
+	raw, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply := string(raw)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(reply))
+	}))
+	defer server.Close()
+	client, err := NewDeviceClient(server.URL, ticket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := client.ReadWorkflowExecuteManifest(t.Context(), want.ProjectID, request)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("parent manifest = %+v err=%v", got, err)
+	}
+	for _, bad := range []string{
+		strings.Replace(reply, `"parent_title":"Parent summary"`, `"parent_title":""`, 1),
+		strings.Replace(reply, `"parent_issue_key":"parent"`, `"parent_issue_key":"child"`, 1),
+		strings.Replace(reply, `"parent_title":"Parent summary"`, `"parent_title":"Parent","parent_title":"Other"`, 1),
+	} {
+		reply = bad
+		if _, err := client.ReadWorkflowExecuteManifest(t.Context(), want.ProjectID, request); err != invalidReply {
+			t.Fatalf("invalid parent manifest err=%v", err)
+		}
+	}
+}

@@ -11,6 +11,8 @@ import (
 type WorkflowExecuteManifest struct {
 	WorkflowStartReceipt
 	IssueKey           string                     `json:"issue_key"`
+	ParentIssueKey     string                     `json:"parent_issue_key,omitempty"`
+	ParentTitle        string                     `json:"parent_title,omitempty"`
 	Title              string                     `json:"title"`
 	Role               string                     `json:"role"`
 	WritePaths         []string                   `json:"write_paths"`
@@ -25,6 +27,12 @@ func (m WorkflowExecuteManifest) ValidateScope() error {
 		strings.ContainsFunc(m.Title, unicode.IsControl) || m.WritePaths == nil ||
 		m.ChecksResolved == nil || m.ChecksResolved.Validate() != nil || !validWorkflowManifest(m.KnowledgeManifest) {
 		return Invalid
+	}
+	if m.ParentIssueKey != "" || m.ParentTitle != "" {
+		if !ValidRequestKey(m.ParentIssueKey) || m.ParentIssueKey == m.IssueKey || !utf8.ValidString(m.ParentTitle) ||
+			strings.TrimSpace(m.ParentTitle) == "" || strings.ContainsFunc(m.ParentTitle, unicode.IsControl) {
+			return Invalid
+		}
 	}
 	for _, path := range m.WritePaths {
 		if !validWorkflowPath(path) {

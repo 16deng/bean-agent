@@ -23,9 +23,23 @@ func (s *Store) ReadWorkflowExecuteManifest(ctx context.Context, ticket, project
 			return domain.WrongState
 		}
 		issue := execution.issue
+		parentKey, parentTitle := issue.ParentIssueKey, ""
+		if parentKey != "" {
+			for _, candidate := range execution.plan.Spec.Issues {
+				if candidate.IssueKey == parentKey {
+					parentTitle = candidate.Title
+					break
+				}
+			}
+			if parentTitle == "" {
+				return domain.BadArtifact
+			}
+		}
 		manifest = domain.WorkflowExecuteManifest{
 			WorkflowStartReceipt: execution.receipt,
 			IssueKey:             issue.IssueKey,
+			ParentIssueKey:       parentKey,
+			ParentTitle:          parentTitle,
 			Title:                issue.Title,
 			Role:                 issue.Role,
 			WritePaths:           issue.WritePaths,

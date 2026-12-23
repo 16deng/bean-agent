@@ -101,9 +101,9 @@ func TestRunWorkflowPTYReportsBlockedAndCapturesPatch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	script := `printf 'Do you want to proceed?\n'; sleep 0.4; printf 'two\n' > a.txt`
+	script := `test -n "$BEAN_TASK_BRIEF" || exit 3; printf 'Do you want to proceed?\n'; sleep 0.4; printf 'two\n' > a.txt`
 	evidence, err := runWorkflowPTY(context.Background(), device, project, request, repo, manifest, nil,
-		[]string{"/bin/sh", "-c", script})
+		[]string{"/bin/sh", "-c", script}, "BEAN_TASK_BRIEF=fixture")
 	if err != nil {
 		t.Fatalf("runWorkflowPTY: %v", err)
 	}

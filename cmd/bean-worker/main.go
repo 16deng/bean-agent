@@ -18,8 +18,8 @@ const usage = `bean-worker - BeanAgent execution role
 
 Usage:
   bean-worker pair --url URL --state NEW_DIRECTORY < pairing-envelope.json
-  bean-worker run-once --url URL --state DIRECTORY --repo ROOT --project PROJECT --harness command --role ROLE --run RUN --attempt N --completion-key KEY -- /absolute/command [args...]
-  bean-worker run-pty --url URL --state DIRECTORY --repo ROOT --project PROJECT --harness command --role ROLE --run RUN --attempt N --completion-key KEY -- /absolute/command [args...]
+  bean-worker run-once --url URL --state DIRECTORY --repo ROOT --project PROJECT --harness command --role ROLE --run RUN --attempt N --completion-key KEY [--warm-pool=1] -- /absolute/command [args...]
+  bean-worker run-pty --url URL --state DIRECTORY --repo ROOT --project PROJECT --harness command --role ROLE --run RUN --attempt N --completion-key KEY [--warm-pool=1] -- /absolute/command [args...]
   bean-worker attach <session>
   bean-worker eligible-runs --url URL --state DIRECTORY --project PROJECT --harness HARNESS --role ROLE --kind execute|review
   bean-worker daemon --url URL --state DIRECTORY --project PROJECT --harness HARNESS --role ROLE --kind execute|review [--interval 15s]
