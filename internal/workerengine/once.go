@@ -29,6 +29,9 @@ type OnceOptions struct {
 	// PTY executes Command inside a reusable Headless PTY in a private
 	// checkout instead of the Bubblewrap command adapter.
 	PTY bool
+	// WarmPool enables the optional single-slot warm session pool when the
+	// runtime provides a decoupled driver; unsupported runtimes fall back cold.
+	WarmPool bool
 }
 
 // RunOnce first reconciles this attempt's outbox under the paired state lock.
@@ -67,6 +70,11 @@ func RunOnce(ctx context.Context, o OnceOptions) (domain.WorkflowCompletionRecei
 		root == real || strings.HasPrefix(real, root+string(filepath.Separator)) {
 		return zero, fmt.Errorf("repository or worker scope: %w", domain.Denied)
 	}
+	if o.WarmPool {
+		pool := NewWarmPool(nil) // generic command harness has no decoupled driver
+		defer pool.Close()
+		_ = pool.Prewarm(ctx, WarmStartOptions{Harness: "command"})
+	}
 	box, err := outbox.Open(state)
 	if err != nil {
 		return zero, err
@@ -78,7 +86,7 @@ func RunOnce(ctx context.Context, o OnceOptions) (domain.WorkflowCompletionRecei
 		return zero, fmt.Errorf("read completion: %w", err)
 	}
 	if pending == nil {
-		completion, err := o.execute(ctx, device, session, root)
+		completion, err := o.execute(ctx, device, session, root, state)
 		if err != nil {
 			return zero, err
 		}
@@ -96,7 +104,9 @@ func RunOnce(ctx context.Context, o OnceOptions) (domain.WorkflowCompletionRecei
 	if pending.Key() != o.CompletionKey {
 		return zero, domain.KeyConflict
 	}
-	receipt, err := pending.Resend(ctx, device)
+	receipt, err := submitCompletionWithRetry(ctx, func(ctx context.Context) (domain.WorkflowCompletionReceipt, error) {
+		return pending.Resend(ctx, device)
+	})
 	if receipt.DeliveryID == "" {
 		return zero, fmt.Errorf("completion unconfirmed; keep the outbox and retry with the same key: %w", err)
 	}
@@ -111,9 +121,10 @@ func RunOnce(ctx context.Context, o OnceOptions) (domain.WorkflowCompletionRecei
 	return receipt, err
 }
 
-func (o OnceOptions) execute(ctx context.Context, device client.DeviceClient, session domain.DeviceSession, root string) (domain.WorkflowExecuteCompletion, error) {
+func (o OnceOptions) execute(ctx context.Context, device client.DeviceClient, session domain.DeviceSession, root, stateDir string) (domain.WorkflowExecuteCompletion, error) {
 	var completion domain.WorkflowExecuteCompletion
-	runAttempt := func(ctx context.Context, exec func(context.Context, domain.WorkflowStartRequest, domain.WorkflowExecuteManifest, []domain.WorkflowUpstreamPatch) (domain.WorkflowDeliveryEvidence, error)) error {
+	brainStore := LoadWorkerBrainStore(root)
+	runAttempt := func(ctx context.Context, exec func(context.Context, domain.WorkflowStartRequest, domain.WorkflowExecuteManifest, []domain.WorkflowUpstreamPatch, TaskBrief) (domain.WorkflowDeliveryEvidence, error)) error {
 		scope := domain.WorkflowEligibleRunsRequest{Harness: "command", Role: o.Role, Kind: "execute", Limit: domain.MaxWorkflowEligibleRuns}
 		runs, err := device.ListWorkflowEligibleRuns(ctx, o.ProjectID, scope)
 		if err != nil {
@@ -153,7 +164,15 @@ func (o OnceOptions) execute(ctx context.Context, device client.DeviceClient, se
 				!slices.Equal(m.WritePaths, claim.WritePaths) || !slices.Equal(m.UpstreamDeliveries, claim.UpstreamDeliveries) {
 				return domain.BadArtifact
 			}
-			evidence, err := exec(ctx, request, m, inputs.UpstreamPatches)
+			brief, err := PrepareTaskBrief(PrefetchOptions{
+				Manifest: m, RepoDir: root, StateDir: stateDir,
+				SessionID:  domain.WorkflowAttachSession(request.RunID, request.Attempt),
+				BrainStore: brainStore,
+			})
+			if err != nil {
+				return fmt.Errorf("prepare task brief: %w", err)
+			}
+			evidence, err := exec(ctx, request, m, inputs.UpstreamPatches, brief)
 			if err != nil {
 				return fmt.Errorf("execute: %w", err)
 			}
@@ -165,12 +184,12 @@ func (o OnceOptions) execute(ctx context.Context, device client.DeviceClient, se
 	}
 	var runErr error
 	if o.PTY {
-		runErr = runAttempt(ctx, func(ctx context.Context, request domain.WorkflowStartRequest, m domain.WorkflowExecuteManifest, upstream []domain.WorkflowUpstreamPatch) (domain.WorkflowDeliveryEvidence, error) {
-			return runWorkflowPTY(ctx, device, o.ProjectID, request, root, m, upstream, o.Command)
+		runErr = runAttempt(ctx, func(ctx context.Context, request domain.WorkflowStartRequest, m domain.WorkflowExecuteManifest, upstream []domain.WorkflowUpstreamPatch, brief TaskBrief) (domain.WorkflowDeliveryEvidence, error) {
+			return runWorkflowPTY(ctx, device, o.ProjectID, request, root, m, upstream, o.Command, brief.Env()...)
 		})
 	} else {
 		runErr = workspace.WithWorkflowCommand(ctx, o.Command, func(command workspace.WorkflowCommand) error {
-			return runAttempt(ctx, func(ctx context.Context, _ domain.WorkflowStartRequest, m domain.WorkflowExecuteManifest, upstream []domain.WorkflowUpstreamPatch) (domain.WorkflowDeliveryEvidence, error) {
+			return runAttempt(ctx, func(ctx context.Context, _ domain.WorkflowStartRequest, m domain.WorkflowExecuteManifest, upstream []domain.WorkflowUpstreamPatch, _ TaskBrief) (domain.WorkflowDeliveryEvidence, error) {
 				return command.Execute(ctx, root, m, upstream)
 			})
 		})

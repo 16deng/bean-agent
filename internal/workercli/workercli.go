@@ -20,10 +20,10 @@ import (
 )
 
 // OnceUsage documents the headless single-run worker invocation.
-const OnceUsage = "bean-worker run-once --url URL --state DIRECTORY --repo ROOT --project PROJECT --harness command --role ROLE --run RUN --attempt N --completion-key KEY -- /absolute/command [args...]"
+const OnceUsage = "bean-worker run-once --url URL --state DIRECTORY --repo ROOT --project PROJECT --harness command --role ROLE --run RUN --attempt N --completion-key KEY [--warm-pool=1] -- /absolute/command [args...]"
 
 // PTYOnceUsage documents the headless PTY single-run worker invocation.
-const PTYOnceUsage = "bean-worker run-pty --url URL --state DIRECTORY --repo ROOT --project PROJECT --harness command --role ROLE --run RUN --attempt N --completion-key KEY -- /absolute/command [args...]"
+const PTYOnceUsage = "bean-worker run-pty --url URL --state DIRECTORY --repo ROOT --project PROJECT --harness command --role ROLE --run RUN --attempt N --completion-key KEY [--warm-pool=1] -- /absolute/command [args...]"
 
 // AttachUsage documents attaching an interactive terminal to a worker PTY.
 const AttachUsage = "bean-worker attach <session>"
@@ -44,19 +44,48 @@ func RunPTYOnce(ctx context.Context, args []string, out io.Writer) error {
 	return runOnceMode(ctx, args, out, true, PTYOnceUsage)
 }
 
-func runOnceMode(ctx context.Context, args []string, out io.Writer, pty bool, usage string) error {
+type onceArgs struct {
+	url, state, repo, project, role, runID, completionKey string
+	attempt                                               int
+	command                                               []string
+	pty, warmPool                                         bool
+}
+
+func parseOnceArgs(args []string, pty bool, usage string) (onceArgs, error) {
 	if len(args) < 20 || args[0] != "--url" || args[2] != "--state" || args[4] != "--repo" ||
 		args[6] != "--project" || args[8] != "--harness" || args[9] != "command" || args[10] != "--role" ||
-		args[12] != "--run" || args[14] != "--attempt" || args[16] != "--completion-key" || args[18] != "--" {
-		return errors.New(usage)
+		args[12] != "--run" || args[14] != "--attempt" || args[16] != "--completion-key" {
+		return onceArgs{}, errors.New(usage)
 	}
 	attempt, err := strconv.Atoi(args[15])
 	if err != nil || strconv.Itoa(attempt) != args[15] || attempt < 1 {
-		return errors.New(usage)
+		return onceArgs{}, errors.New(usage)
+	}
+	rest := args[18:]
+	warmPool := false
+	if len(rest) >= 1 && rest[0] == "--warm-pool=1" {
+		warmPool = true
+		rest = rest[1:]
+	}
+	if len(rest) < 2 || rest[0] != "--" || rest[1] == "" {
+		return onceArgs{}, errors.New(usage)
+	}
+	return onceArgs{
+		url: args[1], state: args[3], repo: args[5], project: args[7], role: args[11],
+		runID: args[13], completionKey: args[17], attempt: attempt, command: rest[1:],
+		pty: pty, warmPool: warmPool,
+	}, nil
+}
+
+func runOnceMode(ctx context.Context, args []string, out io.Writer, pty bool, usage string) error {
+	parsed, err := parseOnceArgs(args, pty, usage)
+	if err != nil {
+		return err
 	}
 	receipt, err := workerengine.RunOnce(ctx, workerengine.OnceOptions{
-		URL: args[1], State: args[3], Repository: args[5], ProjectID: args[7], Role: args[11],
-		RunID: args[13], Attempt: attempt, CompletionKey: args[17], Command: args[19:], PTY: pty,
+		URL: parsed.url, State: parsed.state, Repository: parsed.repo, ProjectID: parsed.project, Role: parsed.role,
+		RunID: parsed.runID, Attempt: parsed.attempt, CompletionKey: parsed.completionKey,
+		Command: parsed.command, PTY: parsed.pty, WarmPool: parsed.warmPool,
 	})
 	if receipt.DeliveryID != "" {
 		if writeErr := json.NewEncoder(out).Encode(receipt); writeErr != nil {
