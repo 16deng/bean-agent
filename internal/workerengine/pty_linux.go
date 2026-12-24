@@ -17,7 +17,7 @@ import (
 // runWorkflowPTY runs the worker command as a native CLI inside a private
 // checkout via the reusable mux Headless PTY, reporting layered agent status
 // on change and returning bounded delivery evidence.
-func runWorkflowPTY(ctx context.Context, device client.DeviceClient, projectID string, request domain.WorkflowStartRequest, root string, m domain.WorkflowExecuteManifest, upstream []domain.WorkflowUpstreamPatch, argv []string, extraEnv ...string) (domain.WorkflowDeliveryEvidence, error) {
+func runWorkflowPTY(ctx context.Context, device client.DeviceClient, projectID string, request domain.WorkflowStartRequest, root, stateDir string, m domain.WorkflowExecuteManifest, upstream []domain.WorkflowUpstreamPatch, argv []string, extraEnv ...string) (domain.WorkflowDeliveryEvidence, error) {
 	if len(argv) == 0 || strings.TrimSpace(argv[0]) == "" {
 		return domain.WorkflowDeliveryEvidence{}, domain.Invalid
 	}
@@ -34,6 +34,7 @@ func runWorkflowPTY(ctx context.Context, device client.DeviceClient, projectID s
 		reportCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
 		go reportPTYStatusLoop(reportCtx, device, projectID, request, session, attach)
+		go runSteerDeliveryLoop(reportCtx, device, projectID, request, session, stateDir)
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
