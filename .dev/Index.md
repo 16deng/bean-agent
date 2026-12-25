@@ -23,7 +23,7 @@
 
 ## 目录结构约定
 
-- [PROJECT.md](PROJECT.md)：项目定位、三角色二进制、19 个内部包职责、环境约束与验证命令。
+- [PROJECT.md](PROJECT.md)：项目定位、三角色二进制、17 个 `internal/...` Go 包职责、环境约束与验证命令。
 - [tech/Index.md](tech/Index.md)：全部技术专题页索引。
 - [docs/spec/README.md](../docs/spec/README.md)：现行稳定的系统契约（Living Specs，不放任务流水）。
 - [docs/planning/README.md](../docs/planning/README.md)：活跃变更计划（OpenSpec 语义 `kebab-slug`）与收口归档规则。

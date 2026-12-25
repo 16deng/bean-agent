@@ -5,7 +5,7 @@
 
 ## 1. 问题与交付结果
 
-- **问题**：BeanAgent 已有 441 个 Go 文件与 52 篇平铺在 `docs/` 的文档，但缺乏面向 AI 与开发者的按需展开源码索引（`.dev/` LLM Wiki），也缺少 OpenSpec 规范/计划/归档/评审分离结构。新会话接手时不得不全仓翻找源码，且 PR1~PR9 推进后现行契约与历史文档、体验缺陷无法回查对齐。
+- **问题**：BeanAgent 已有 441 个 Go 文件与全仓 52 篇 Markdown 文档（其中 45 篇平铺在 `docs/` 下），但缺乏面向 AI 与开发者的按需展开源码索引（`.dev/` LLM Wiki），也缺少 OpenSpec 规范/计划/归档/评审分离结构。新会话接手时不得不全仓翻找源码，且 PR1~PR9 推进后现行契约与历史文档、体验缺陷无法回查对齐。
 - **本次唯一可观察结果**：在仓库内落地完整的 `.dev/` LLM Wiki（7 篇）与 OpenSpec 文档治理骨架（`docs/roadmap.md`、`docs/backlog.md`、`docs/spec/`、`docs/planning/`、`docs/reviews/` 共 12 篇），全部引用路径与符号与 `master`（`4edb66e5`）源码一致，且通过文档链接与格式校验。
 
 ## 2. 边界与禁区

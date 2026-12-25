@@ -8,7 +8,7 @@ BeanAgent 是面向个人开发者的 **Terminal-First 多机异步 Agent 编排
 
 - **源码基线**：`master` @ `4edb66e5`（PR #247 `pr9/stage3-inbox`）。
 - **核心依赖**：[go.mod](../go.mod) 保持极简第三方依赖（`pgx/v5`、`chzyer/readline`、`rivo/uniseg`、`golang.org/x/{term,sys,text,sync}`）。
-- **代码体量（`master` @ `4edb66e5` 实测）**：441 个 Go 文件（含 176 个测试文件），非测试代码 35,355 行、测试代码约 30,600+ 行。
+- **代码体量（`master` @ `4edb66e5` 实测）**：441 个 Go 文件（含 176 个测试文件），非测试代码 35,234 行、测试代码 30,609 行。
 
 ## 2. 三角色二进制与依赖铁律
 
@@ -20,7 +20,7 @@ BeanAgent 是面向个人开发者的 **Terminal-First 多机异步 Agent 编排
 
 > 已知角色边界残留：`cmd/bean-server/main.go` 当前仍保留 `mux` / `qbase` / `worker` / `init` / `projects` / `work-note` / `devices` 等客户端/执行器子命令并引入 `internal/mux`，后续收口见 [backlog.md](../docs/backlog.md)。
 
-## 3. 内部包地图（19 个 `internal/*` 包）
+## 3. 内部包地图（17 个 `internal/...` Go 包）
 
 | 分层 | 包路径 | 源码 / 测试文件数 | 职责边界 |
 | :--- | :--- | :--- | :--- |
