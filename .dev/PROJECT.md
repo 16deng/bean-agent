@@ -38,7 +38,7 @@ BeanAgent 是面向个人开发者的 **Terminal-First 多机异步 Agent 编排
 | 客户端 SDK | `internal/client` | 37 / 27 | 控制面 HTTP 客户端（`Client` 与 `DeviceClient`） |
 | 本地配置 | `internal/profile` | 2 / 2 | `~/.bean/profile.json`（`0600`）加载/保存、`prefix_key` 避让与 `bean doctor` 探测 |
 | MCP 桥 | `internal/mcp` | 5 / 0 | stdio JSON-RPC 2.0 本地 MCP Server（仅检索/起草/核对/派工，严禁审批与签收） |
-| 外部适配器 | `internal/adapter` | 6 / 3 | Codex AppServer / 沙箱金丝雀探活与首字节埋点 |
+| 外部适配器 | `internal/adapter/codex` | 6 / 3 | Codex AppServer / 沙箱金丝雀探活与首字节埋点 |
 | 辅助领域 | `internal/coding` · `internal/inputbundle` | 4 / 3 | 编程合同与输入打包辅助 |
 
 ## 4. 常用构建与验证命令

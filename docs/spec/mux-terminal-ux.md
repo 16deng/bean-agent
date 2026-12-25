@@ -24,3 +24,4 @@
 - 强制开启 SGR 鼠标追踪但 `modeCopy` 为空壳、底行设隐形三段热区、AltScreen 吞滚轮、粘包鼠标转义码泄漏至子 PTY（违反合同 3）。
 - `handleInput` 无条件清空 `statusMsg` 导致鼠标 release 擦除刚弹出的提示；Daemon 内调用 `runEditor` 阻塞 `/dev/null`。
 - `vt.go` SGR 字符串拼接截断与无 Reflow / 无粘贴与键盘协议，叠加 `tui_linux.go`（2,938 行）全屏无 diff 重绘导致流式输出闪烁。
+- `tui_linux.go` 默认绑定内存假后端 `NewMemoryDispatchBackend()`，已注册控制面项目反而关闭本地派工；右侧 `drawerInbox` 仅展示本地 Brain 待审记忆，未接入控制面 6 类决策 Inbox。

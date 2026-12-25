@@ -32,7 +32,7 @@ BeanAgent 是面向个人与极客开发者的 **Terminal-First 多机异步 Age
 - **目标**：让后台多机异步执行与 6 类决策 Inbox 形成完整可狗食（Dogfooding）闭环。
 - **退出条件**：
   1. [cmd/bean-worker/main.go](../cmd/bean-worker/main.go) 的 `daemon` 从只读轮询升级为「轮询 → `claim` → `run-pty` + Outbox 补交」自动抢单循环；
-  2. 补齐 `workflow_plan.go`（`approval_required`）与 `workflow_loss.go`（失联 `run_failed`）同事务写入 `inbox_items`；
+  2. 补齐 `workflow_plan.go`（`approval_required`）、`workflow_loss.go`（失联 `run_failed`）与 `workflow_review_completion.go`（审查通过转 `awaiting_accept`）同事务写入 `inbox_items`；
   3. 控制面 `/v2/projects/{project_id}/inbox` 接入用户界面（与本地 Brain 待审记忆清晰区隔）；
   4. `cmd/bean-server` 剥离残留客户端子命令并解除对 `internal/mux` 的依赖。
 

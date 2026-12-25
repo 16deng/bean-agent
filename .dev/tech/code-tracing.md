@@ -32,7 +32,7 @@ flowchart TD
     Bean --> Client
 
     Worker --> WorkerCLI
-    Worker --> WorkerEng
+    WorkerCLI --> WorkerEng
     WorkerCLI --> Client
     WorkerCLI --> Mux
     WorkerEng --> Client
@@ -92,7 +92,7 @@ flowchart TD
 
 ### 链路 B：Worker 单次执行、心跳与断线补交
 
-1. [cmd/bean-worker/main.go](../../cmd/bean-worker/main.go) 进入 `run-once` 或 `run-pty`，委托 [cmd/bean-worker/worker_once.go](../../cmd/bean-worker/worker_once.go) 调用 `internal/workerengine`。
+1. [cmd/bean-worker/main.go](../../cmd/bean-worker/main.go) 进入 `run-once` 或 `run-pty`，委托 [cmd/bean-worker/worker_once.go](../../cmd/bean-worker/worker_once.go) 经 [internal/workercli/workercli.go](../../internal/workercli/workercli.go) 调用 `internal/workerengine`。
 2. `internal/workerengine/once.go` 经 `DeviceClient` 依次执行 `claim` → `start` → 读取输入清单与上游补丁 → 调用 [prefetch.go](../../internal/workerengine/prefetch.go) 组装轻量任务简报。
 3. 执行期包在 [heartbeat.go](../../internal/workerengine/heartbeat.go) 的 `RunExecuteWithHeartbeat` 内（开工前先同步打一次心跳，后台每 30s 续约，明确拒绝通过 `context.WithCancelCause` 覆盖任务结果）。若走 `run-pty`，由 [pty_linux.go](../../internal/workerengine/pty_linux.go) 托管 Headless PTY 并附带状态上报与 Unix Socket 接管。
 4. 沙箱检查通过后，[internal/outbox/workflow.go](../../internal/outbox/workflow.go) 先原子落盘 `sha256` 与 `completion.json`，再经 [writeback.go](../../internal/workerengine/writeback.go) HTTP 写回控制面；控制面确认回执摘要匹配后只删除 `completion.json`，保留 `sha256` 墓碑防重跑。

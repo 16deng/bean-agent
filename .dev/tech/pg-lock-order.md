@@ -39,17 +39,17 @@ BeanAgent 一次状态流转跨设备、项目、Issue、Run、Delivery 多张�
 
 | 领域 | 路由 | 角色 | 处理器文件 |
 | :--- | :--- | :--- | :--- |
-| 项目注册 | `POST /v1/projects` · `GET /v1/projects` · `GET /v1/projects/{id}` · `GET /v1/projects/{id}/registration` | owner/main | [project.go](../../internal/control/project.go) |
-| 设备配对 | `POST /v1/pairings` · `POST /v1/pairings/redeem`（免令牌）· `POST /v1/devices/{id}/revoke` | owner/main | [device.go](../../internal/control/device.go) |
-| 主会话交接 | `GET /v2/main` · `POST /v2/main` | owner/main | [main_handoff.go](../../internal/control/main_handoff.go) |
-| 方案与组合签收 | `POST /v2/projects/{project_id}/plans` · `GET .../plans/{revision}` · `POST .../plans/{revision}/approve` · `POST .../combination-evidence/{evidence_digest}/accept` | owner/main | [workflow_plan.go](../../internal/control/workflow_plan.go) · [workflow_combination_accept.go](../../internal/control/workflow_combination_accept.go) |
+| 项目注册 | `POST /v1/projects`（仅 owner）· `GET /v1/projects/{id}/registration`（仅 owner）· `GET /v1/projects` · `GET /v1/projects/{id}` | owner / owner,main | [project.go](../../internal/control/project.go) |
+| 设备配对 | `POST /v1/pairings` · `POST /v1/devices/{id}/revoke` · `POST /v1/pairings/redeem`（免令牌） | owner（redeem 免令牌） | [device.go](../../internal/control/device.go) |
+| 主会话交接 | `GET /v2/main`（owner/main）· `POST /v2/main`（仅 owner） | owner / owner,main | [main_handoff.go](../../internal/control/main_handoff.go) |
+| 方案与组合签收 | `POST /v2/projects/{project_id}/plans`（owner/main）· `GET .../plans/{revision}`（owner/main）· `POST .../plans/{revision}/approve`（仅 owner）· `POST .../combination-evidence/{evidence_digest}/accept`（仅 owner） | owner / owner,main | [workflow_plan.go](../../internal/control/workflow_plan.go) · [workflow_combination_accept.go](../../internal/control/workflow_combination_accept.go) |
 | 派工 / 审查 / 返工 | `PUT .../issues/{issue_key}/run-requests/{key}` · `.../review-requests/{key}` · `.../rework-requests/{key}` | owner/main | [workflow_run.go](../../internal/control/workflow_run.go) |
-| 会话状态总览 | `GET /v2/projects/{project_id}/sessions` | owner/main | [workflow_status.go](../../internal/control/workflow_status.go) |
-| 交付与签收 | `GET .../deliveries/{delivery_id}` · `GET .../work-note` · `POST .../accept` · `PUT .../attempts/{attempt}/execute-retry` | owner/main | [workflow_delivery.go](../../internal/control/workflow_delivery.go) · [workflow_work_note.go](../../internal/control/workflow_work_note.go) · [workflow_execute_retry.go](../../internal/control/workflow_execute_retry.go) |
-| Worker 执行闭环 | `POST .../eligible-runs` · `PUT .../runs/{run_id}/claim` · `PUT .../start` · `PUT .../heartbeat` · `POST .../execute-input-manifest` · `POST .../execute-upstream-patches` · `POST .../knowledge-reads` · `PUT .../completion-requests/{key}` | worker / Device | [workflow_eligible_runs.go](../../internal/control/workflow_eligible_runs.go) · [workflow_claim.go](../../internal/control/workflow_claim.go) · [workflow_start.go](../../internal/control/workflow_start.go) · [workflow_completion.go](../../internal/control/workflow_completion.go) · [workflow_knowledge.go](../../internal/control/workflow_knowledge.go) |
+| 会话状态总览 | `GET /v2/projects/{project_id}/sessions` | owner | [workflow_status.go](../../internal/control/workflow_status.go) |
+| 交付与签收 | `GET .../deliveries/{delivery_id}`（owner/main）· `GET .../work-note`（owner/main）· `POST .../accept`（owner/main）· `PUT .../attempts/{attempt}/execute-retry`（仅 owner） | owner / owner,main | [workflow_delivery.go](../../internal/control/workflow_delivery.go) · [workflow_work_note.go](../../internal/control/workflow_work_note.go) · [workflow_execute_retry.go](../../internal/control/workflow_execute_retry.go) |
+| Worker 执行闭环 | `POST .../eligible-runs` · `PUT .../runs/{run_id}/claim` · `PUT .../start` · `PUT .../heartbeat` · `POST .../execute-input-manifest` · `POST .../execute-upstream-patches` · `POST .../knowledge-reads` · `PUT .../completion-requests/{key}` | worker / Device | [workflow_eligible_runs.go](../../internal/control/workflow_eligible_runs.go) · [workflow_claim.go](../../internal/control/workflow_claim.go) · [workflow_start.go](../../internal/control/workflow_start.go) · [workflow_upstream_patches.go](../../internal/control/workflow_upstream_patches.go) · [workflow_completion.go](../../internal/control/workflow_completion.go) · [workflow_knowledge.go](../../internal/control/workflow_knowledge.go) |
 | Worker 审查闭环 | `PUT .../review-claim` · `PUT .../review-start` · `PUT .../review-heartbeat` · `PUT .../review-completion-requests/{key}` | worker / Device | [workflow_review_claim.go](../../internal/control/workflow_review_claim.go) · [workflow_completion.go](../../internal/control/workflow_completion.go) |
-| 项目笔记与 qbase | `PUT .../notes/{alias}` · `PUT .../notes/{alias}/qbase-import` · `GET .../notes` · `GET .../notes/{alias}/versions/{version}` · `GET .../qbase-source` | owner/main | [workflow_notes.go](../../internal/control/workflow_notes.go) |
-| 中央 Brain 同步 | `GET /v2/projects/{project_id}/brain` · `PUT /v2/projects/{project_id}/brain`（要求 `If-Match` 整数版本号，仅 `owner`） | owner | [brain.go](../../internal/control/brain.go) |
+| 项目笔记与 qbase | `PUT .../notes/{alias}`（仅 owner）· `PUT .../notes/{alias}/qbase-import`（仅 owner）· `GET .../notes/{alias}/versions/{version}`（仅 owner）· `GET .../notes`（owner/main）· `GET .../notes/{alias}/versions/{version}/qbase-source`（owner/main） | owner / owner,main | [workflow_notes.go](../../internal/control/workflow_notes.go) |
+| 中央 Brain 同步 | `GET /v2/projects/{project_id}/brain` · `PUT /v2/projects/{project_id}/brain`（要求 `If-Match` 整数版本号） | owner | [brain.go](../../internal/control/brain.go) |
 | 6 类决策 Inbox | `POST .../inbox` · `GET .../inbox` · `POST .../inbox/wake` · `POST .../inbox/{item_id}/snooze` · `POST .../inbox/{item_id}/resolve` | owner/main | [inbox.go](../../internal/control/inbox.go) |
 
 ## 4. 决策 Inbox 同事务联动现状（重要缺口）
@@ -57,10 +57,11 @@ BeanAgent 一次状态流转跨设备、项目、Issue、Run、Delivery 多张�
 [internal/store/postgres/inbox.go](../../internal/store/postgres/inbox.go) 提供了 `createInboxItemTx`、`wakeInboxItemsForIssueTx`、`wakeDependentInboxItemsTx`。
 
 - **已接入同事务自动建单 / 唤醒（源码核对）**：
-  - [workflow_completion.go](../../internal/store/postgres/workflow_completion.go)：执行失败建 `run_failed` 并唤醒同 Issue 静默项；执行通过建 `awaiting_accept` 并唤醒依赖下游的静默项。
+  - [workflow_completion.go](../../internal/store/postgres/workflow_completion.go)：执行失败建 `run_failed` 并唤醒同 Issue 静默项；无独立 Reviewer 且执行通过直接进入 `awaiting_accept` 时建 `awaiting_accept` 并唤醒依赖下游的静默项。
   - [workflow_heartbeat.go](../../internal/store/postgres/workflow_heartbeat.go)：心跳上报 `agent_state='blocked'` 时建 `agent_blocked`。
   - [workflow_review_completion.go](../../internal/store/postgres/workflow_review_completion.go)：审查拒绝建 `review_failed` 并唤醒同 Issue 静默项。
 - **尚未接入的自动触发（缺口）**：
+  - [workflow_review_completion.go](../../internal/store/postgres/workflow_review_completion.go)：配置了独立 Reviewer 且审查通过转 `awaiting_accept` 时，尚未同事务写入 `awaiting_accept` Inbox。
   - [workflow_plan.go](../../internal/store/postgres/workflow_plan.go)：起草待批方案尚未同事务写入 `approval_required`。
   - [workflow_loss.go](../../internal/store/postgres/workflow_loss.go)：心跳失联转 `needs_check` 尚未同事务写入 `run_failed`。
   - `pr_attention`：依赖 Stage 4 `issue_prs`，尚未实现。

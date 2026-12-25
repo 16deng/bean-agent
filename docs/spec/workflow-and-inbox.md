@@ -29,7 +29,7 @@
 | :--- | :--- | :--- | :--- |
 | `approval_required` | 新方案待批或越权拦截 | 活跃部分唯一索引 `ON inbox_items (dedupe_key) WHERE status IN ('open','snoozed')`；旧条目 `resolved` 后新版本可重建 | API 与表就绪；`workflow_plan.go` 自动建单待补 |
 | `agent_blocked` | 远端 PTY 探测到阻塞待介入 | 同上 | 已接入 `workflow_heartbeat.go` 同事务建单 |
-| `awaiting_accept` | 执行通过待审阅签收 | 同上；并唤醒依赖下游的静默条目 | 已接入 `workflow_completion.go` 同事务建单 |
+| `awaiting_accept` | 执行通过或独立审查通过待签收 | 同上；并唤醒依赖下游的静默条目 | 无 Reviewer 路径已接入 `workflow_completion.go`；独立审查通过后的 `workflow_review_completion.go` 建单待补 |
 | `review_failed` | 独立审查拒绝 | 同上；并唤醒同 Issue 静默条目 | 已接入 `workflow_review_completion.go` 同事务建单 |
 | `run_failed` | 执行失败或心跳失联 | 同上；并唤醒同 Issue 静默条目 | 完成失败已接入 `workflow_completion.go`；失联扫描 `workflow_loss.go` 待补 |
 | `pr_attention` | 关联 PR CI 失败或冲突 | 同上 | 待 Stage 4 `issue_prs` 落地 |

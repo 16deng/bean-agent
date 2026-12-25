@@ -25,7 +25,7 @@ BeanAgent 后端工程底座（PG 强约束、全局偏序锁、SHA-256 方案�
 | 编号 | 位置 | 源码核实缺口 | 行动去向 |
 | :--- | :--- | :--- | :--- |
 | E2E-01 | [cmd/bean-worker/main.go](../../cmd/bean-worker/main.go) `runDaemon` | 仅循环调用 `ListEligibleRuns` 打印，尚未自动 `claim` 并拉起 `run-pty`/`run-once` | [backlog.md](../backlog.md) |
-| E2E-02 | [workflow_plan.go](../../internal/store/postgres/workflow_plan.go) · [workflow_loss.go](../../internal/store/postgres/workflow_loss.go) · [tui_linux.go](../../internal/mux/tui_linux.go) | 决策 Inbox 缺少 `approval_required` 与失联 `run_failed` 同事务自动建单；TUI `drawerInbox` 仍仅读本地 Brain 待审队列，未接入控制面 `/v2/projects/{project_id}/inbox` | [backlog.md](../backlog.md) |
+| E2E-02 | [workflow_plan.go](../../internal/store/postgres/workflow_plan.go) · [workflow_loss.go](../../internal/store/postgres/workflow_loss.go) · [workflow_review_completion.go](../../internal/store/postgres/workflow_review_completion.go) · [tui_linux.go](../../internal/mux/tui_linux.go) | 决策 Inbox 缺少 `approval_required`、失联 `run_failed` 与独立审查通过转 `awaiting_accept` 同事务自动建单；TUI 默认绑定 `NewMemoryDispatchBackend()` 且已注册项目关闭本地派工，`drawerInbox` 仍仅读本地 Brain 待审队列，未接入控制面 `/v2/projects/{project_id}/inbox` | [backlog.md](../backlog.md) |
 | E2E-03 | [cmd/bean-server/main.go](../../cmd/bean-server/main.go) | 仍保留 `mux`/`qbase`/`worker`/`init`/`projects`/`work-note`/`devices` 过渡子命令并依赖 `internal/mux` | [backlog.md](../backlog.md) |
 
 ### C. 文档漂移与工程治理债
