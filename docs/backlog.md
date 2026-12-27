@@ -2,19 +2,19 @@
 
 > 本页持有候选事项与轻量债务。收录不等于承诺；需要多步实施或独立验收时转入 `docs/planning/<kebab-slug>.md`，本页只留指针。路线图见 [roadmap.md](roadmap.md)，基线审计证据见 [2026-12-25 基线体检](reviews/2026-12-25-repo-and-ux-baseline.md)。
 
-## 1. P0 · 终端体验止血（强烈建议优先立项）
+## 1. P0 · 终端体验止血（`internal/mux` 保留使用场景下必修）
 
 - [ ] **修复 `attachSocket` 双重 `MakeRaw` 导致的退出终端损坏**：[daemon_linux.go](../internal/mux/daemon_linux.go) 先调 `term.MakeRaw(fd)` 后又在 `enterTerminal()` 内再次调用并覆盖 `oldState`，导致退出/detach 后外层终端停留在 raw mode → 需单切片修复并加真 PTY `termios` 回归测试。
 - [ ] **消除界面过时 `^G` 提示，统一动态显示 `prefixName`**：[tui_linux.go](../internal/mux/tui_linux.go)、[remote_status_linux.go](../internal/mux/remote_status_linux.go)、[brain_sync_linux.go](../internal/mux/brain_sync_linux.go) 硬编码 `^G`，实际生效前缀键为 `Ctrl+B`/`Ctrl+A` → 统一由 `a.prefixName` 渲染并加断言测试。
 - [ ] **修复鼠标劫持、复制失效、粘包乱码与隐形底行热区**：[tui_linux.go](../internal/mux/tui_linux.go) 与 [mouse.go](../internal/mux/mouse.go) 需改为流式 SGR 拆包、AltScreen 滚轮透传、移除未渲染的底行点击热区、默认不破坏原生拖选复制（或提供完整复制模式 + OSC 52）。
 - [ ] **修复 `statusMsg` 被鼠标 release 立即清空 & Daemon 下 `runEditor` 阻塞**：`handleInput` 对鼠标 release 不清空提示；Daemon 模式下按 `E` 编辑待收记忆改走前台接管帧而非在后台进程对 `/dev/null` 启动 `vi`。
 
-## 2. P1 · 端到端闭环与架构边界债
+## 2. P1 · 架构收口与新路线后续立项
 
-- [ ] **升级 `bean-worker daemon` 为真正的自动抢单执行器**：[cmd/bean-worker/main.go](../cmd/bean-worker/main.go) `runDaemon` 当前只循环调用 `ListEligibleRuns` 打印，需接入 `claim` → `run-pty`/`run-once` + Outbox 补交循环。
-- [ ] **补齐 6 类决策 Inbox 自动触发与前端接线**：在 [workflow_plan.go](../internal/store/postgres/workflow_plan.go)（`approval_required`）、[workflow_loss.go](../internal/store/postgres/workflow_loss.go)（失联 `run_failed`）与 [workflow_review_completion.go](../internal/store/postgres/workflow_review_completion.go)（审查通过转 `awaiting_accept`）同事务写入 `inbox_items`，并将控制面 `/v2/projects/{project_id}/inbox` 接入前端，与本地 Brain 待收记忆区隔。
-- [ ] **拆分 2,938 行 `tui_linux.go` 并升级 VT / 渲染链路**：按 Owner 拍板的交互形态（纯终端 vs 终端+轻 Web），拆解渲染/输入/抽屉/工作流模块；纯终端路线需替换手写 SGR 拼接与全屏无 diff 重绘（加单元格级 diff + 16ms 帧合并 + `\x1b[?2026h` 同步输出）。
+- [ ] **轻量本地 Web 工作台 MVP（阶段 2 待立项）**：在阶段 1（[agent-runtime-skills-daemon.md](planning/agent-runtime-skills-daemon.md)）API 冻结后立项，提供 Projects & Issue 子任务树、Agents/Runtimes/Skills 编排页、6 类决策 Inbox、Split Diff 一键签收与远端 `ssh attach` 入口。
+- [ ] **顶层 Personal Agent 助理形态（阶段 3 待立项）**：复用阶段 1 的 `scope='global'` Agent 原语 + 受控跨项目调度工具 + 知识库挂载，提供跨项目常驻对话助理。
 - [ ] **收口 `bean-server` 残留客户端子命令并加依赖门禁**：评估剥离 [cmd/bean-server/main.go](../cmd/bean-server/main.go) 中的 `mux`/`qbase`/`worker`/`init`/`projects` 等子命令，在 CI 新增依赖守卫脚本（强制 `cmd/bean`、`cmd/bean-worker` 零 `pgx/v5`，收口后禁止 `cmd/bean-server` 引入 `internal/mux`）。
+- [ ] **评估 `internal/mux` 长期定位与 `tui_linux.go` 瘦身**：待阶段 2 Web 工作台上线后，决定 `tui_linux.go`（2,938 行）是否拆小维护或缩减为纯 Worker Headless PTY + SSH Attach 组件。
 
 ## 3. P1/P2 · 文档漂移与仓库卫生
 
@@ -25,7 +25,8 @@
 
 ## 4. 已转活跃计划（指针）
 
-- [repo-kb-and-openspec](planning/repo-kb-and-openspec.md)：建立仓内 `.dev/` LLM Wiki 与 OpenSpec 文档治理骨架（当前闭环 `KB-01`）。
+- [repo-kb-and-openspec](planning/repo-kb-and-openspec.md)：建立仓内 `.dev/` LLM Wiki 与 OpenSpec 文档治理骨架（闭环 `KB-01`）。
+- [agent-runtime-skills-daemon](planning/agent-runtime-skills-daemon.md)：阶段 1——`Runtime`、`Skill`、具名 `Agent` 点名指派、DeepSeek API / CodeBuddy 驱动、`bean-worker daemon` 自动拉单执行与 Inbox 漏触发补齐（闭环 `SPEC-01`，承接原 `bean-worker daemon` 自动抢单与 3 处 Inbox 同事务补齐项）。
 
 ## 登记约定
 

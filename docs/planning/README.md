@@ -40,6 +40,7 @@
 
 ## 4. 当前活跃计划
 
-- [repo-kb-and-openspec.md](repo-kb-and-openspec.md)：建立仓内 `.dev/` LLM Wiki 与 OpenSpec 文档治理骨架（闭环 `KB-01`）。
+- [repo-kb-and-openspec.md](repo-kb-and-openspec.md)：建立仓内 `.dev/` LLM Wiki 与 OpenSpec 文档治理骨架（闭环 `KB-01`，工程验收通过待合入 `master`）。
+- [agent-runtime-skills-daemon.md](agent-runtime-skills-daemon.md)：阶段 1 详细设计 Spec——`Runtime`、`Skill`、具名 `Agent` 点名指派、DeepSeek API / CodeBuddy 驱动与 `bean-worker daemon` 自动执行闭环（闭环 `SPEC-01`，叠层基于 `KB-01`，待 Owner 确认后拆切片实施）。
 
 > 注：`pr10/stage3-steers`（`run_steers` 队列与 Worker WAL）在 `docs/planning/` 体系建立前已独立起草分支，待合入 `master` 时补齐 `docs/spec/workflow-and-inbox.md` 回写。
