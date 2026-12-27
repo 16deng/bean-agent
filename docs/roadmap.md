@@ -25,11 +25,11 @@ BeanAgent 定位为 **可自由编排的多 Agent 异步工程工作台 + 个人
 
 > 详细设计 Spec（Schema / API / 驱动 / 状态机 / 切片）：[agent-runtime-skills-daemon.md](planning/agent-runtime-skills-daemon.md)
 
-- **目标**：把底层从“抽象 `role` 公海抢单 + 半截 `daemon`”升级为对齐 Multica 心智的“**Runtime 自动登记 → 具名 Agent（固定模型 + 思考强度 + Skills + 禁原生编排）→ Issue 点名指派 → `bean-worker daemon` 自动拉单执行 + 热会话保鲜 + Outbox 交卷**”，原生支持 **DeepSeek API（内置极薄执行器）** 与 **CodeBuddy CLI**，并兼容 Codex / Claude Code / Custom Runtime。
+- **目标**：把底层从“抽象 `role` 公海抢单 + 半截 `daemon`”升级为对齐 Multica 心智的“**Runtime 自动登记 → 具名 Agent（固定模型 + 思考强度 + Skills + 禁原生编排）→ `quick-issues` / 正式方案点名指派 → `bean-worker daemon` 自动拉单执行 + 热会话保鲜 + Outbox 交卷**”，直接复用外部成熟 Harness（如 **Claude Code 接 DeepSeek 兼容端点**、**CodeBuddy CLI**、**Codex AppServer**、**OpenCode / Pi / Custom**）。
 - **退出条件**：
   1. `bean_v2_runtimes`、`bean_v2_skills`、`bean_v2_agents`、`bean_v2_agent_skills`、`bean_v2_issue_sessions` 迁移落地，完全向后兼容既有 `bean_v2_plans` / `bean_v2_issues` / `bean_v2_runs`；
   2. 用户可创建不同专职 Agent（如架构/调度 Agent、DeepSeek 开发 Agent、独立审核 Agent）并挂载 `SKILL.md` 技能包；
-  3. Issue 支持点名指派 `assigned_agent_id` 与 `fast`/`strict` 审批开关；同 Issue 内自动续热会话，配置/Skill 变更触发 `config_sha256` 失效重开，跨 Issue 默认干净上下文不串味；
+  3. Issue 支持点名指派 `assigned_agent_id`、`quick-issues` 单任务直建直派与 `fast`/`strict` 审批开关；同 Issue 内自动续热会话，配置/Skill 变更触发 `config_sha256` 失效重开，跨 Issue 默认干净上下文不串味；
   4. `bean-worker daemon` 真实跑通「自动登记 Runtime → 定向拉单 → Worktree 隔离 + Skill 物化不污染 `git diff` → 预取上下文 + 知识库注入 → 禁原生编排执行 → 心跳/Outbox 写回」闭环；
   5. 补齐 `workflow_plan.go`（`approval_required`）、`workflow_loss.go`（失联 `run_failed`）与 `workflow_review_completion.go`（审查通过转 `awaiting_accept`）的同事务 Inbox 触发。
 
@@ -53,7 +53,8 @@ BeanAgent 定位为 **可自由编排的多 Agent 异步工程工作台 + 个人
 
 - **已确认决策**：
   - 交互形态采用「**轻量本地 Web 工作台（对齐 Multica） + 无头 `bean-worker daemon` + 按需 SSH 接管真终端**」；
-  - 首批干活执行驱动优先支持 **DeepSeek API（内置极薄执行器）** 与 **CodeBuddy CLI**，同时兼容 Codex / Claude Code / Custom Runtime。
+  - **直接复用外部成熟 Harness**（不自研内置大模型 Tool-Calling 循环）：首批重点打通 **Claude Code（兼跑 DeepSeek Anthropic 兼容端点）**、**CodeBuddy CLI** 与 **Codex AppServer**，并兼容 OpenCode / Pi / Antigravity (`agy`) / Custom CLI；模型凭据仅存 Worker 本机环境/配置，绝不入库；
+  - 支持 `POST /v2/projects/{project_id}/quick-issues` 日常单任务直建直派（与正式多 Issue 方案互不覆盖）。
 - **仍保留在后续切片拍板的次级决策**：
   - `internal/mux` 交互式 TUI 在 Web 工作台落地后，是仅止血 P0 作为轻量终端备用，还是进一步缩减为纯 Worker Headless PTY + SSH Attach 模块；
   - 客户端是否额外投入支持 macOS 原生 PTY，或明确聚焦 Linux / WSL 运行端 + 跨平台 Web 前端。

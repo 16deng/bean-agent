@@ -26,7 +26,7 @@
 ## 4. 已转活跃计划（指针）
 
 - [repo-kb-and-openspec](planning/repo-kb-and-openspec.md)：建立仓内 `.dev/` LLM Wiki 与 OpenSpec 文档治理骨架（闭环 `KB-01`）。
-- [agent-runtime-skills-daemon](planning/agent-runtime-skills-daemon.md)：阶段 1——`Runtime`、`Skill`、具名 `Agent` 点名指派、DeepSeek API / CodeBuddy 驱动、`bean-worker daemon` 自动拉单执行与 Inbox 漏触发补齐（闭环 `SPEC-01`，承接原 `bean-worker daemon` 自动抢单与 3 处 Inbox 同事务补齐项）。
+- [agent-runtime-skills-daemon](planning/agent-runtime-skills-daemon.md)：阶段 1——`Runtime`、`Skill`、具名 `Agent` 点名指派、`quick-issues`、外部 Harness 复用驱动、`bean-worker daemon` 自动拉单执行与 Inbox 漏触发补齐（闭环 `SPEC-01`，承接原 `bean-worker daemon` 自动抢单与 3 处 Inbox 同事务补齐项）。
 
 ## 登记约定
 
