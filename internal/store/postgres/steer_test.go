@@ -232,7 +232,7 @@ func TestRunSteerConcurrentCapAllowsOneOfFive(t *testing.T) {
 		t.Fatalf("concurrent 9+5 accepted=%d fallback=%d, want 1/4", queued, fallback)
 	}
 	list, err := s.ListRunSteers(ctx, "owner", workflowProject, run.RunID, run.Attempt)
-	if err != nil || len(list) != domain.MaxRunSteersPerAttempt+concurrent {
+	if err != nil || len(list) != domain.MaxRunSteersPerAttempt-1+concurrent {
 		t.Fatalf("list after concurrency len=%d err=%v", len(list), err)
 	}
 	accepted, degraded := 0, 0
