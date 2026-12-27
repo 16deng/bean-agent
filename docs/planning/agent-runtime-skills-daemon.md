@@ -60,7 +60,7 @@ CREATE TABLE bean_v2_runtimes (
     driver text NOT NULL CHECK (driver IN (
         'deepseek_api', 'codebuddy', 'codex', 'claude', 'agy', 'custom'
     )),
-    display_name text NOT NULL CHECK (char_length(btrim(display_name)) BETWEEN 1 AND 128),
+    display_name text NOT NULL CHECK (char_length(display_name) <= 128 AND char_length(btrim(display_name)) > 0),
     -- 仅存非敏感执行参数（命令路径、默认只读标志等）；API Key / Token 严禁入库，仅由 Worker 本机环境变量持有
     config_json jsonb NOT NULL DEFAULT '{}' CHECK (
         jsonb_typeof(config_json) = 'object' AND pg_column_size(config_json) <= 16384
@@ -83,11 +83,10 @@ CREATE INDEX bean_v2_runtimes_device_idx ON bean_v2_runtimes (device, status);
 -- 2. Skill：平台级可复用专业技能包（SKILL.md + 可选受限参考文件）
 CREATE TABLE bean_v2_skills (
     skill_id text PRIMARY KEY CHECK (skill_id ~ '^[a-z0-9][a-z0-9_-]{0,63}$'),
-    name text NOT NULL CHECK (char_length(btrim(name)) BETWEEN 1 AND 128),
+    name text NOT NULL CHECK (char_length(name) <= 128 AND char_length(btrim(name)) > 0),
     description text NOT NULL DEFAULT '' CHECK (char_length(description) <= 500),
-    skill_md text NOT NULL CHECK (
-        octet_length(skill_md) BETWEEN 1 AND 65536 AND position(chr(0) in skill_md) = 0
-    ),
+    -- PostgreSQL text 类型本身禁止 NUL(0x00) 字节，Go 领域层同步显式拒绝 NUL
+    skill_md text NOT NULL CHECK (octet_length(skill_md) BETWEEN 1 AND 65536),
     -- 可选附属只读参考文件（相对路径 -> UTF-8 文本，总上限 512 KiB，拒绝绝对路径与 ..）
     files_json jsonb NOT NULL DEFAULT '{}' CHECK (
         jsonb_typeof(files_json) = 'object' AND pg_column_size(files_json) <= 524288
@@ -102,16 +101,14 @@ CREATE TABLE bean_v2_skills (
 -- 3. Agent：用户在工作台配置的具名专职员工（强绑定唯一 Runtime）
 CREATE TABLE bean_v2_agents (
     agent_id text PRIMARY KEY CHECK (agent_id ~ '^[a-z0-9][a-z0-9_-]{0,63}$'),
-    display_name text NOT NULL CHECK (char_length(btrim(display_name)) BETWEEN 1 AND 128),
+    display_name text NOT NULL CHECK (char_length(display_name) <= 128 AND char_length(btrim(display_name)) > 0),
     scope text NOT NULL DEFAULT 'project' CHECK (scope IN ('project', 'global')),
     -- scope='project' 时可限定默认归属项目（NULL 表示跨项目可指派）；scope='global' 为阶段 3 Personal Agent 预留
     project_id text REFERENCES bean_projects(project_id) ON DELETE CASCADE,
     runtime_id text NOT NULL REFERENCES bean_v2_runtimes(runtime_id),
-    model text NOT NULL CHECK (char_length(btrim(model)) BETWEEN 1 AND 128),
+    model text NOT NULL CHECK (char_length(model) <= 128 AND char_length(btrim(model)) > 0),
     reasoning_effort text CHECK (reasoning_effort IN ('low', 'medium', 'high', 'max')),
-    system_prompt text NOT NULL DEFAULT '' CHECK (
-        octet_length(system_prompt) <= 32768 AND position(chr(0) in system_prompt) = 0
-    ),
+    system_prompt text NOT NULL DEFAULT '' CHECK (octet_length(system_prompt) <= 32768),
     disable_native_orchestrator boolean NOT NULL DEFAULT true,
     allow_dispatch_subissues boolean NOT NULL DEFAULT false,
     read_only boolean NOT NULL DEFAULT false,
@@ -128,7 +125,8 @@ CREATE TABLE bean_v2_agents (
     created_by text NOT NULL CHECK (created_by = 'owner'),
     created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-    CHECK (scope <> 'global' OR project_id IS NULL)
+    CHECK (scope <> 'global' OR project_id IS NULL),
+    CHECK (NOT (read_only AND allow_dispatch_subissues))
 );
 
 CREATE INDEX bean_v2_agents_runtime_idx ON bean_v2_agents (runtime_id) WHERE enabled;
@@ -164,7 +162,10 @@ CREATE TABLE bean_v2_issue_sessions (
 ALTER TABLE bean_v2_issues
     ADD COLUMN assigned_agent_id text REFERENCES bean_v2_agents(agent_id),
     ADD COLUMN reviewer_agent_id text REFERENCES bean_v2_agents(agent_id),
-    ADD COLUMN approval_mode text NOT NULL DEFAULT 'strict' CHECK (approval_mode IN ('fast', 'strict'));
+    ADD COLUMN approval_mode text NOT NULL DEFAULT 'strict' CHECK (approval_mode IN ('fast', 'strict')),
+    ADD CONSTRAINT bean_v2_issues_distinct_review_agent CHECK (
+        assigned_agent_id IS NULL OR reviewer_agent_id IS NULL OR assigned_agent_id <> reviewer_agent_id
+    );
 
 -- bean_v2_runs：冻结本次派工/执行实际生效的 Agent、模型、思考强度与配置指纹
 ALTER TABLE bean_v2_runs
@@ -174,11 +175,26 @@ ALTER TABLE bean_v2_runs
         reasoning_effort_snapshot IN ('low', 'medium', 'high', 'max')
     ),
     ADD COLUMN agent_config_sha256 text CHECK (agent_config_sha256 ~ '^[0-9a-f]{64}$');
+
+-- inbox_items：支持计划起草期（bean_v2_issues 尚未物化前）的计划级 approval_required 建单
+-- 既有 FOREIGN KEY (project_id, issue_id) 采用默认 MATCH SIMPLE，issue_id 为 NULL 时不触发 Issue 外键，
+-- 转由 inbox_items_plan_fk 强校验 (project_id, plan_revision) 存在于 bean_v2_plans。
+ALTER TABLE inbox_items
+    ALTER COLUMN issue_id DROP NOT NULL,
+    ADD COLUMN plan_revision int CHECK (plan_revision >= 1),
+    ADD CONSTRAINT inbox_items_plan_fk
+        FOREIGN KEY (project_id, plan_revision)
+        REFERENCES bean_v2_plans(project_id, revision) ON DELETE CASCADE,
+    ADD CONSTRAINT inbox_items_target_check CHECK (
+        (kind = 'approval_required' AND (issue_id IS NOT NULL OR plan_revision IS NOT NULL))
+        OR (kind <> 'approval_required' AND issue_id IS NOT NULL)
+    );
 ```
 
 **向后兼容说明**：
 - 现有 `bean_v2_issues.role` 完整保留。当 `assigned_agent_id IS NULL` 时，沿用原有按 `role` 匹配的逻辑；当 `assigned_agent_id IS NOT NULL` 时，Run 入队即冻结 `target_agent_id`、`model_snapshot`、`reasoning_effort_snapshot` 与 `agent_config_sha256`，仅允许绑定该 `agent.runtime_id` 且设备一致的 Worker 认领（真正实现“点名派给谁，就谁来干”）。
-- 审查防自审铁律自动延续：当配置了 `reviewer_agent_id` 时，校验 `reviewer_agent.agent_id <> execute_agent.agent_id`；`strict` 模式下继续强制执行设备与审查设备隔离。
+- 审查防自审铁律自动延续：当配置了 `reviewer_agent_id` 时，由数据库约束与业务逻辑双校验 `reviewer_agent_id <> assigned_agent_id`；`strict` 模式下继续强制执行设备与审查设备隔离。
+- `inbox_items` 同步兼容：`DraftWorkflowPlan` 阶段 `bean_v2_issues` 尚未物化，切片 2 同步扩展 `domain.InboxItem` 与 `createInboxItemTx` 支持可选 `PlanRevision`（`approval_required` 允许以 `plan_revision` 替代 `issue_id` 建单，其余 5 类仍强要求 `issue_id NOT NULL`）。
 
 ---
 
@@ -247,7 +263,7 @@ ALTER TABLE bean_v2_runs
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **`deepseek_api`**<br>（主力干活推荐） | **内置极薄 Go Tool-Calling 执行器**（直连 DeepSeek / OpenAI 兼容 HTTP API，零外部 CLI 进程启动） | 请求体固定 `model`（如 `deepseek-chat` / `deepseek-reasoner`）；支持自定义 `DEEPSEEK_BASE_URL` 与本机 `DEEPSEEK_API_KEY` | **`hard`（物理不存在）**：内置工具集只提供 `read_file` / `write_file` / `edit_file` / `list_files` / `run_command`（只读 Agent 仅给读工具），**压根不注册任何 sub-agent 工具** | HTTP/2 Keep-Alive 连接池常驻；按 `(issue_id, agent_id)` 将对话历史保存在 Worker 本地私有目录，同 Issue 续聊直接复用稳定前缀吃满 DeepSeek Context Caching；`config_sha256` 变更立刻丢弃旧历史 | 直接拼接进稳定 System Prefix（位于仓库 `AGENTS.md` 之后、任务背景之前），不污染仓库文件 |
 | **`codebuddy`**<br>（主力 CLI 支持） | 托管本机 `codebuddy` CLI（沿用 [workspace-codebuddy-worker.md](../workspace-codebuddy-worker.md) 实战经验） | 固定传 `--model <model>` 与 `--effort <effort>`；沿用本机已登录态或 `CODEBUDDY_API_KEY` / `CODEBUDDY_AUTH_TOKEN` | **`tool_filter`**：固定传 `--setting-sources none` 关闭用户/项目外部 hooks 与后台任务，并以最小受控工具集启动，禁用原生子任务编排 | 同 Issue 传原生会话恢复标志并经 `config_sha256` Freshness Gate 校验；若恢复失败自动清旧 `session_id` 无感重开 | 物化到独立只读技能目录并通过系统提示/受控路径引用，同时确保不进入 Worktree `git diff` |
-| **`codex`** | 复用 [internal/adapter/codex/session.go](../../internal/adapter/codex/session.go) `codex app-server` + [warm_pool.go](../../internal/workerengine/warm_pool.go) | `-c model=<model>` + `-c model_reasoning_effort=<val>`（`max -> xhigh`） | **`hard`**：沿用既有 `-c features.multi_agent=false` 硬禁用原生多 Agent | 进程级单槽无上下文 `WarmPool`（`thread/start` 与 `turn/start` 分离）；同 Issue 复用 `thread_id` | 通过受控开发者指令 + Worktree 外只读技能目录注入 |
+| **`codex`** | 复用 [internal/adapter/codex/session.go](../../internal/adapter/codex/session.go) `codex app-server` + [warm_pool.go](../../internal/workerengine/warm_pool.go) | `-c model=<model>` + `-c model_reasoning_effort=<val>`（`max -> xhigh`） | **`hard`**：沿用既有 `--disable multi_agent` 硬禁用原生多 Agent | 进程级单槽无上下文 `WarmPool`（`thread/start` 与 `turn/start` 分离）；同 Issue 复用 `thread_id` | 通过受控开发者指令 + Worktree 外只读技能目录注入 |
 | **`claude` / `agy` / `custom`** | 托管原生 CLI（参考 [internal/mux/harness.go](../../internal/mux/harness.go) `HarnessProfile`） | 按 Profile 声明传 `--model` / `--effort` | **`tool_filter` / `soft`**：Claude Code 传 `--disallowedTools Task,Agent`；未知 `custom` CLI 诚实标 `soft` | 支持 `--resume <session_id>` 的 CLI 经 Freshness Gate 续聊；不支持则走新进程 | 按工具约定物化至 Worktree 排除路径（`.git/info/exclude` 登记），提交补丁前自动剔除 |
 
 ### 4.1 为什么强烈建议给 `deepseek_api` 做内置极薄 Go 执行器？
