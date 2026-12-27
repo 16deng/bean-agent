@@ -8,10 +8,7 @@ CREATE TABLE run_steers (
     attempt int NOT NULL CHECK (attempt >= 1),
     issue_id text NOT NULL,
     actor text NOT NULL CHECK (actor IN ('owner', 'main')),
-    content text NOT NULL CHECK (
-        char_length(content) BETWEEN 1 AND 2000
-        AND position(chr(0) in content) = 0
-    ),
+    content text NOT NULL CHECK (char_length(content) BETWEEN 1 AND 2000),
     status text NOT NULL CHECK (status IN (
         'queued', 'fallback_queued', 'written_to_pty', 'delivery_unknown'
     )),
