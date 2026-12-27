@@ -148,6 +148,17 @@ func (h *HeadlessSession) WriteInput(data []byte) error {
 	return h.session.WriteInput(data)
 }
 
+// Attached reports whether an interactive operator is currently attached to
+// this headless PTY over the local attach socket.
+func (h *HeadlessSession) Attached() bool {
+	if h == nil || h.attach == nil {
+		return false
+	}
+	h.attach.clientMu.Lock()
+	defer h.attach.clientMu.Unlock()
+	return h.attach.active != nil
+}
+
 // Resize updates the PTY dimensions and reported status geometry.
 func (h *HeadlessSession) Resize(rows, cols int) error {
 	if rows < 1 || rows > 500 || cols < 1 || cols > 1000 {

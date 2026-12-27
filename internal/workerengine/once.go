@@ -185,7 +185,7 @@ func (o OnceOptions) execute(ctx context.Context, device client.DeviceClient, se
 	var runErr error
 	if o.PTY {
 		runErr = runAttempt(ctx, func(ctx context.Context, request domain.WorkflowStartRequest, m domain.WorkflowExecuteManifest, upstream []domain.WorkflowUpstreamPatch, brief TaskBrief) (domain.WorkflowDeliveryEvidence, error) {
-			return runWorkflowPTY(ctx, device, o.ProjectID, request, root, m, upstream, o.Command, brief.Env()...)
+			return runWorkflowPTY(ctx, device, o.ProjectID, request, root, stateDir, m, upstream, o.Command, brief.Env()...)
 		})
 	} else {
 		runErr = workspace.WithWorkflowCommand(ctx, o.Command, func(command workspace.WorkflowCommand) error {
