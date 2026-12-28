@@ -2,7 +2,7 @@
 
 > 返回技术索引：[Index.md](Index.md) ｜ 现行契约：[workflow-and-inbox.md](../../docs/spec/workflow-and-inbox.md)
 
-## 1. 嵌入式 SQL 迁移清单（`master` @ `4edb66e5`，共 11 份）
+## 1. 嵌入式 SQL 迁移清单（`master` @ `4edb66e5` 基线 11 份 + 切片 1 新增第 12 份）
 
 [internal/store/postgres/core.go](../../internal/store/postgres/core.go) 通过 `//go:embed *.sql` 加载全部迁移，启动时在 [migrations.go](../../internal/store/postgres/migrations.go) 的 `applyMigrations` 中先获取 `pg_advisory_xact_lock(1760123401)` 串行化迁移，并将每份 SQL 的 SHA-256 存入 `bean_migration_digests`；若已有同名迁移内容变化，直接抛 `MigrationDigestError` 拒绝启动。
 
@@ -19,15 +19,17 @@
 | 9 | [zzz_rd03_run_status.sql](../../internal/store/postgres/zzz_rd03_run_status.sql) | `bean_v2_run_status`（执行 attempt 最新 Agent 探测态、`attach_session`、PTY 行列） |
 | 10 | [zzz_rd04_brain_sync.sql](../../internal/store/postgres/zzz_rd04_brain_sync.sql) | `bean_v2_brain`（按项目乐观锁 `revision` + 有界 JSONB `<= 98304` 字节） |
 | 11 | [zzz_rd05_inbox.sql](../../internal/store/postgres/zzz_rd05_inbox.sql) | `inbox_items`（6 类白名单、部分唯一索引 `inbox_items_active_dedupe`、Smart Snooze 约束） |
+| 12 | [zzz_rd07_agent_runtime_skills.sql](../../internal/store/postgres/zzz_rd07_agent_runtime_skills.sql) | `bean_v2_runtimes`、`bean_v2_skills`、`bean_v2_agents`、`bean_v2_agent_skills`、`bean_v2_issue_sessions`，以及 `bean_v2_plans`/`bean_v2_issues`/`bean_v2_runs`/`inbox_items` 向后兼容增量列（避开 `pr10` 占用的 `zzz_rd06_*`） |
 
 ## 2. 全局偏序锁与事务隔离铁律
 
 BeanAgent 一次状态流转跨设备、项目、Issue、Run、Delivery 多张表维护强不变式，**不用 `SKIP LOCKED`**，而是通过**全局严格偏序锁**防死锁：
 
 1. **线程/设备层（如涉及换主或设备吊销）**：`SELECT ... FROM bean_v2_thread WHERE id='main' FOR UPDATE`（[core.go](../../internal/store/postgres/core.go) `lockThread` / [device.go](../../internal/store/postgres/device.go)）。
-2. **项目层**：`SELECT project_id FROM bean_projects WHERE project_id=$1 FOR UPDATE`（[workflow_plan.go](../../internal/store/postgres/workflow_plan.go) `lockWorkflowProject`）。
-3. **计划 / 任务 / 执行 / 交付层**：`FOR UPDATE OF i, r` 或 `FOR UPDATE OF i, r, d`（如 [workflow_claim.go](../../internal/store/postgres/workflow_claim.go)、[workflow_completion.go](../../internal/store/postgres/workflow_completion.go)、[workflow_accept.go](../../internal/store/postgres/workflow_accept.go)、[workflow_loss.go](../../internal/store/postgres/workflow_loss.go)）。
-4. **只读固定上游快照**：对上游交付或共享笔记加 `FOR SHARE`（如 [workflow_run.go](../../internal/store/postgres/workflow_run.go) 冻结 `upstream_deliveries_json`、[workflow_knowledge.go](../../internal/store/postgres/workflow_knowledge.go) 核对共享笔记）。
+2. **Runtime / Skill / Agent 层（切片 1 扩展）**：按 `bean_v2_thread` → `bean_v2_runtimes(runtime_id 升序)` → `bean_v2_skills(skill_id 升序)` → `bean_v2_agents(agent_id 升序)` → `bean_projects(project_id)` 加锁；Skill 更新先锁 Skill 再按 `agent_id` 升序锁绑定 Agent 级联刷新 `config_sha256`，Agent 写入先锁 Runtime 与全部目标 Skill（升序）再写 Agent 与 `bean_v2_agent_skills`（[runtime.go](../../internal/store/postgres/runtime.go)、[skill.go](../../internal/store/postgres/skill.go)、[agent.go](../../internal/store/postgres/agent.go)）。
+3. **项目层**：`SELECT project_id FROM bean_projects WHERE project_id=$1 FOR UPDATE`（[workflow_plan.go](../../internal/store/postgres/workflow_plan.go) `lockWorkflowProject`）。
+4. **计划 / 任务 / 执行 / 交付层**：`FOR UPDATE OF i, r` 或 `FOR UPDATE OF i, r, d`（如 [workflow_claim.go](../../internal/store/postgres/workflow_claim.go)、[workflow_completion.go](../../internal/store/postgres/workflow_completion.go)、[workflow_accept.go](../../internal/store/postgres/workflow_accept.go)、[workflow_loss.go](../../internal/store/postgres/workflow_loss.go)）。
+5. **只读固定上游快照**：对上游交付或共享笔记加 `FOR SHARE`（如 [workflow_run.go](../../internal/store/postgres/workflow_run.go) 冻结 `upstream_deliveries_json`、[workflow_knowledge.go](../../internal/store/postgres/workflow_knowledge.go) 核对共享笔记）。
 
 **事务隔离选择**：
 - 写事务统一使用 `pgx.ReadCommitted`，确保等锁唤醒后立刻读取刚刚提交的最新状态（如刚被吊销的设备、刚被替换的方案），避免 `RepeatableRead` 下大面积序列化冲突。
@@ -51,6 +53,7 @@ BeanAgent 一次状态流转跨设备、项目、Issue、Run、Delivery 多张�
 | 项目笔记与 qbase | `PUT .../notes/{alias}`（仅 owner）· `PUT .../notes/{alias}/qbase-import`（仅 owner）· `GET .../notes/{alias}/versions/{version}`（仅 owner）· `GET .../notes`（owner/main）· `GET .../notes/{alias}/versions/{version}/qbase-source`（owner/main） | owner / owner,main | [workflow_notes.go](../../internal/control/workflow_notes.go) |
 | 中央 Brain 同步 | `GET /v2/projects/{project_id}/brain` · `PUT /v2/projects/{project_id}/brain`（要求 `If-Match` 整数版本号） | owner | [brain.go](../../internal/control/brain.go) |
 | 6 类决策 Inbox | `POST .../inbox` · `GET .../inbox` · `POST .../inbox/wake` · `POST .../inbox/{item_id}/snooze` · `POST .../inbox/{item_id}/resolve` | owner/main | [inbox.go](../../internal/control/inbox.go) |
+| Runtime / Skill / Agent | `PUT /v2/runtimes/{runtime_id}`（仅 Device 票据）· `PATCH /v2/runtimes/{runtime_id}/status`（仅 owner）· `GET /v2/runtimes` · `PUT/DELETE /v2/skills/{skill_id}`（仅 owner）· `GET /v2/skills` · `GET /v2/skills/{skill_id}` · `PUT/DELETE /v2/agents/{agent_id}`（仅 owner）· `GET /v2/agents` · `GET /v2/agents/{agent_id}` | Device / owner / owner,main | [agent_runtime.go](../../internal/control/agent_runtime.go) |
 
 ## 4. 决策 Inbox 同事务联动现状（重要缺口）
 
