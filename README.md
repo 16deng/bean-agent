@@ -90,7 +90,7 @@ flowchart LR
     subgraph Exec["执行层（零 PostgreSQL 依赖 · 支持跨机）"]
         Worker["bean-worker\n(私有隔离树 · 30s 心跳 · 原子 Outbox · PTY / SSH Attach)"]:::exec
         Harness["外部 Coding Harnesses\n(阶段 1 统一驱动：Claude / DeepSeek 端点 · CodeBuddy · Codex · OpenCode)"]:::planned
-        Worker <--> Harness
+        Worker <-.->|"阶段 1 · 统一驱动"| Harness
     end
 
     CLI <-->|"HTTP / Bearer Token"| Server
@@ -141,8 +141,8 @@ flowchart LR
 | :--- | :--- | :--- |
 | **多端并发写与 TOCTOU 漂移** | 放弃 `SKIP LOCKED` 猜赌，全链路 `ReadCommitted` + **全局严格偏序锁**；方案批准绑定规范化 JSON 的 SHA-256，全链路校验 `(revision, digest)`，失配一律 `409`；启动校验 `bean_migration_digests` 禁止篡改历史迁移 | [workflow_claim.go](internal/store/postgres/workflow_claim.go) · [migrations.go](internal/store/postgres/migrations.go) |
 | **失租竞态与断网重跑大模型** | 后台 30s 心跳守卫在退出时严格按 `stop() → wait → context.Cause` 回收，控制面拒签永远覆盖并发完成的 `work`；交卷走**目录锁 + `.saving-*` 原子改名 + `sha256` 墓碑**本地 Outbox，断网仅补交 HTTP | [heartbeat.go](internal/workerengine/heartbeat.go) · [outbox/workflow.go](internal/outbox/workflow.go) |
-| **越界修改与覆盖用户手改** | 借助 `WithWorkflowBase` 在私有临时仓签出隔离工作树，交卷前后双端逐路径校验（拒绝 `..`、绝对路径、`.git`）+ **无网络沙箱**跑完 `checks`；合入主工作区遇手改冲突自动切新分支保留交付 | [workflow_edits.go](internal/workspace/workflow_edits.go) · [workflow_completion.go](internal/store/postgres/workflow_completion.go) |
-| **多 Agent 注意力过载** | 常规日志不打扰，仅 **6 类人类决策事件**（`approval_required` / `agent_blocked` / `awaiting_accept` / `review_failed` / `run_failed` / `pr_attention`）与状态变更同事务写入 `inbox_items`，配合活跃去重索引与 Smart Snooze | [zzz_rd05_inbox.sql](internal/store/postgres/zzz_rd05_inbox.sql) · [inbox.go](internal/store/postgres/inbox.go) |
+| **越界修改与覆盖用户手改** | 借助 `WithWorkflowBase` 在私有临时仓签出隔离工作树，交卷前后双端逐路径校验（拒绝 `..`、绝对路径、`.git`）+ **无网络沙箱**跑完 `checks`；合入主工作区遇手改冲突自动切新分支保留交付 | [workflow_edits.go](internal/workspace/workflow_edits.go) · [workflow_completion.go](internal/store/postgres/workflow_completion.go) · [deliver_linux.go](internal/mux/deliver_linux.go) |
+| **多 Agent 注意力过载** | 常规日志不打扰，以 **6 类人类决策白名单**（`approval_required` / `agent_blocked` / `awaiting_accept` / `review_failed` / `run_failed` / `pr_attention`）+ 活跃去重索引 + Smart Snooze 收口高信号提醒；核心执行失败 / 阻塞 / 审查拒绝 / 无审查待签路径已同事务写入 `inbox_items`（其余 3 处触发与 `pr_attention` 随阶段 1 / 4 补齐） | [zzz_rd05_inbox.sql](internal/store/postgres/zzz_rd05_inbox.sql) · [inbox.go](internal/store/postgres/inbox.go) |
 | **知识注入污染与安全逃逸** | Central Brain 永不污染业务仓库（单卡 ≤ 1536B / 单项目 ≤ 15 张 / `If-Match` 乐观锁同步）；`qbase` 采用 POSIX `openat` + `O_NOFOLLOW` + `Nlink == 1` 防符号/硬链接逃逸；任务知识按 8192B 预算**超限报错、绝不硬截断规则文本** | [card.go](internal/brain/card.go) · [vault_unix.go](internal/qbase/vault_unix.go) |
 | **严格鉴权与最小授权面** | `owner` / `main` / `worker` / `Device` 四角色隔离，全部令牌独立且 ≥ 32 字节，请求体默认 16 KiB + `DisallowUnknownFields`；本地 MCP 工具桥**严禁暴露方案批准与交付签收工具** | [control/http.go](internal/control/http.go) · [mcp/server.go](internal/mcp/server.go) |
 
@@ -167,7 +167,7 @@ flowchart LR
 | :--- | :--- | :--- |
 | 执行完成但控制面断网 / 返回 `UNKNOWN` | 重跑大模型或直接丢交付 | 交付先经目录锁原子写入 `sha256` + `completion.json`，恢复连接后按同一幂等键纯 HTTP 补交，确认后保留 `sha256` 墓碑防重复 |
 | Worker 进程僵死或心跳超时失联 | 任务永远卡在 `running` 或被盲目自动重试 | 服务端失联巡检加锁复核后转 `needs_check`，待人工核对已停机后通过 `execute-retry` 沿用精确原上游输入重试 |
-| 失联旧 Worker 复活并尝试写回旧结果 | 静默覆盖新版本代码 | 服务端校验最新 Attempt，对迟到交付返回 `409` 并归档留证，绝不覆盖当前活跃交付 |
+| 失联旧 Worker 复活并尝试写回旧结果 | 静默覆盖新版本代码 | 服务端按 Attempt 与状态校验：对已标 `needs_check` 或所属方案已 `superseded` 的迟到交付仅归档留证（返回 `200` 但绝不修改活跃状态或 `current_delivery_id`）；若已存在更新 Attempt 或状态不符则直接返回 `409`（`wrong_state`）拒绝写回 |
 | 签收合入补丁时开发者已修改同一文件 | `git apply` 强盖手改或报错丢失补丁 | 自动保留用户主工作区手改，并切出独立分支落盘本次已签收交付 |
 
 </details>
