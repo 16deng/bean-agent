@@ -89,9 +89,9 @@ flowchart LR
 | 阶段 | 状态 | 核心目标 | 详细设计 / 追踪 |
 | :--- | :--- | :--- | :--- |
 | **阶段 1** | **设计定稿 · 切片推进中** | `Runtime` 自动登记 + `SKILL.md` 技能库 + 具名 `Agent` 点名指派 + `quick-issues` 单任务直建 + 单进程多槽 `bean-worker daemon` 自动拉单执行 + 外部 Harness 统一驱动（Claude/DeepSeek 兼容端点、CodeBuddy、Codex、OpenCode 等）+ 热会话 Freshness Gate + 补齐 3 处 Inbox 同事务触发 | [SPEC-01 详细设计](docs/planning/agent-runtime-skills-daemon.md) |
-| **阶段 2** | 规划中 | 轻量本地 `127.0.0.1` Web 工作台（对齐 Multica 体验）：Projects/Issue 子任务树、Agents & Skills 编排、6 类决策 Inbox、Split Diff 一键签收、敏感路径自动升 `strict`、远端 `ssh attach` 入口 | [Roadmap 阶段 2](docs/roadmap.md) · [Backlog](docs/backlog.md) |
-| **阶段 3** | 规划中 | 顶层 **Personal Agent**（`scope='global'` 跨项目个人技术助理，复用同一套 Agent/Skill/知识库/受控调度工具原语）与 `qbase` 自动切块归档 | [Roadmap 阶段 3](docs/roadmap.md) |
-| **阶段 4** | 规划中 | `issue_prs`（GitHub ETag 条件轮询防乱序）、`systemd`/`launchd` 自启、`bean-server` 过渡子命令收口与终端底座治理 | [Roadmap 阶段 4](docs/roadmap.md) · [Backlog](docs/backlog.md) |
+| **阶段 2** | 规划中 | 轻量本地 `127.0.0.1` Web 工作台（对齐 Multica 体验）：Projects/Issue 子任务树看板、Agents/Runtimes/Skills 编排、6 类决策 Inbox、Split Diff 一键签收与返工评注、项目知识库（Brain / `qbase`）挂载视图、远端 `ssh attach` 入口 | [Roadmap 阶段 2](docs/roadmap.md) · [Backlog](docs/backlog.md) |
+| **阶段 3** | 规划中 | 顶层 **Personal Agent**（`scope='global'` 跨项目个人技术助理，复用同一套 Agent/Skill/知识库/受控调度工具原语，不拥有替 Owner 审批高风险方案或自动签收的越权工具） | [Roadmap 阶段 3](docs/roadmap.md) |
+| **阶段 4** | 规划中 | `issue_prs`（GitHub ETag 轮询防乱序）、`qbase` 自动章节切块与归档、`systemd`/`launchd` 自启、`bean-server` 过渡子命令收口与终端底座治理 | [Roadmap 阶段 4](docs/roadmap.md) · [Backlog](docs/backlog.md) |
 
 > 当前说明：现行 `bean-worker daemon` 基线仅定时轮询 `eligible-runs`，完整自动认领与外部 Harness 驱动按阶段 1 切片逐步落地；完整运行端与 PostgreSQL 集成测试聚焦 **Linux / WSL**。
 
