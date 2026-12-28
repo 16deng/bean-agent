@@ -90,7 +90,7 @@ flowchart LR
     subgraph Exec["执行层（零 PostgreSQL 依赖 · 支持跨机）"]
         Worker["bean-worker\n(私有隔离树 · 30s 心跳 · 原子 Outbox · PTY / SSH Attach)"]:::exec
         Harness["外部 Coding Harnesses\n(阶段 1 统一驱动：Claude / DeepSeek 端点 · CodeBuddy · Codex · OpenCode)"]:::planned
-        Worker <-.->|"阶段 1 · 统一驱动"| Harness
+        Worker -.->|"阶段 1 · 统一驱动"| Harness
     end
 
     CLI <-->|"HTTP / Bearer Token"| Server
