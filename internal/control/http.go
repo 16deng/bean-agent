@@ -1,6 +1,7 @@
 package control
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,22 @@ import (
 )
 
 type action func(http.ResponseWriter, *http.Request, string) (any, error)
+
+type deviceTicketKey struct{}
+
+func deviceTicketFromRequest(r *http.Request) string {
+	ticket, _ := r.Context().Value(deviceTicketKey{}).(string)
+	return ticket
+}
+
+type routeAccess int
+
+const (
+	accessOwnerMain routeAccess = iota
+	accessWorker
+	accessDevice
+)
+
 type handler struct {
 	store         *postgres.Store
 	keys          map[string][32]byte
@@ -54,6 +71,7 @@ func NewWithWorkflowAdmission(s *postgres.Store, owner, main, worker string, hos
 	h.registerWorkflowNotes(mux)
 	h.registerBrain(mux)
 	h.registerInbox(mux)
+	h.registerAgentRuntime(mux)
 	mux.HandleFunc("POST /v2/projects/{project_id}/eligible-runs", h.route(http.StatusOK, true, h.listWorkflowEligibleRuns))
 	mux.HandleFunc("PUT /v2/projects/{project_id}/runs/{run_id}/claim", h.route(http.StatusOK, true, h.claimWorkflowExecute))
 	mux.HandleFunc("PUT /v2/projects/{project_id}/runs/{run_id}/attempts/{attempt}/review-claim", h.route(http.StatusOK, true, h.claimWorkflowReview))
@@ -88,6 +106,18 @@ func (h handler) auth(success int, fn action) http.HandlerFunc {
 	return h.route(success, false, fn)
 }
 func (h handler) route(success int, worker bool, fn action) http.HandlerFunc {
+	mode := accessOwnerMain
+	if worker {
+		mode = accessWorker
+	}
+	return h.serve(success, mode, fn)
+}
+
+func (h handler) deviceRoute(success int, fn action) http.HandlerFunc {
+	return h.serve(success, accessDevice, fn)
+}
+
+func (h handler) serve(success int, mode routeAccess, fn action) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		values := r.Header.Values("Authorization")
 		if len(values) != 1 {
@@ -106,6 +136,13 @@ func (h handler) route(success int, worker bool, fn action) http.HandlerFunc {
 				return
 			}
 			actor = "worker"
+			if mode == accessOwnerMain {
+				jsonReply(w, 403, map[string]string{"error": string(domain.Denied)})
+				return
+			}
+			// Device-only routes recover the verified ticket for store-side
+			// lockWorkflowDevice identity derivation.
+			r = r.WithContext(context.WithValue(r.Context(), deviceTicketKey{}, ticket))
 		} else {
 			var err error
 			actor, r, err = h.authenticate(r)
@@ -113,14 +150,14 @@ func (h handler) route(success int, worker bool, fn action) http.HandlerFunc {
 				jsonReply(w, 500, map[string]string{"error": "internal_error"})
 				return
 			}
-		}
-		if actor == "" {
-			jsonReply(w, 401, map[string]string{"error": "unauthenticated"})
-			return
-		}
-		if (actor == "worker") != worker {
-			jsonReply(w, 403, map[string]string{"error": string(domain.Denied)})
-			return
+			if actor == "" {
+				jsonReply(w, 401, map[string]string{"error": "unauthenticated"})
+				return
+			}
+			if mode == accessDevice || (actor == "worker") != (mode == accessWorker) {
+				jsonReply(w, 403, map[string]string{"error": string(domain.Denied)})
+				return
+			}
 		}
 		v, err := fn(w, r, actor)
 		if err != nil {
@@ -142,7 +179,7 @@ func (h handler) route(success int, worker bool, fn action) http.HandlerFunc {
 					code = 403
 				case domain.Missing:
 					code = 404
-				case domain.AlreadyPaired, domain.ReviewRequired, domain.Unapproved, domain.Stale, domain.Pending, domain.Changed, domain.WrongState, domain.BadArtifact, domain.KeyConflict, domain.WrongAttempt, domain.KnowledgeBudget, domain.LateArchived, domain.FollowBlocked, domain.FollowObservationBlocked:
+				case domain.AlreadyPaired, domain.ReviewRequired, domain.Unapproved, domain.Stale, domain.Pending, domain.Changed, domain.WrongState, domain.BadArtifact, domain.KeyConflict, domain.InUse, domain.WrongAttempt, domain.KnowledgeBudget, domain.LateArchived, domain.FollowBlocked, domain.FollowObservationBlocked:
 					code = 409
 				case domain.Unavailable:
 					code = 501
